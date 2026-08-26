@@ -1,0 +1,67 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# artio-drd (Go) — two-cluster HDFS test harness configuration
+#
+# This is the PRIMARY continuous replication path. The Java/Spark daemon that
+# artio-dr.yaml configures owns the bounded work — seed, catch-up, DistCp rescue.
+#
+# They SHARE the ZooKeeper namespace on purpose: the watermark node is the
+# handoff. Java seeds and catches up, writes the watermark, and stops; artio-drd
+# reads it and takes over continuous replication. That shared contract is why
+# Watermarks serializes as exactly three fields. Run only ONE at a time — the
+# Go daemon refuses to start on an uninitialized watermark rather than silently
+# replicating from zero.
+#
+#   docker compose -f docker/test/docker-compose.yml up -d artio-drd
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+      hms:      thrift://primary-hms:9083
+
+    eventSource:
+      # The Go daemon polls the NameNode's getEditsFromTxid RPC directly — the
+      # same inotify stream the Java daemon consumes, without a Spark hop.
+      pollIntervalMs: 1000
+      hmsBatchSize: 1000
+
+    sinks:
+      - name: dr-cluster
+        copy:
+          kind:     HDFS
+          namenode: hdfs://dr-nn:8020
+          # No encryption zones in this harness; a real key-disjoint DR sets
+          # kmsUrl/kmsSpn and requireEncryption so a missing zone fails closed.
+          requireEncryption: false
+        metadata:
+          # Replays the primary's notification log into the DR metastore.
+          # Without this block the daemon replicates data only and reports
+          # HDFS_LIVE rather than LIVE.
+          kind: HMS
+          hms:  thrift://dr-hms:9083
+          # Table and partition locations name the primary in the source
+          # metadata; PREFIX repoints them at the DR cluster so DR does not
+          # register tables whose storage still points across the link.
+          locationMode: PREFIX
+          sourcePrefix: hdfs://primary-nn:8020
+          targetPrefix: hdfs://dr-nn:8020
+
+    zk:
+      # The same namespace the Java tier seeds into — this node IS the handoff.
+      connect:   zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    admin:
+      httpPort: 8080
+
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/warehouse/**/_temporary/**"
+        - "/warehouse/**/*._COPYING_"

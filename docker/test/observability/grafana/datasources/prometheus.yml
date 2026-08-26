@@ -1,0 +1,10 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    # The shipped dashboard templates its datasource as ${DS_PROMETHEUS}; giving
+    # this datasource that uid lets the dashboard load byte-for-byte as shipped.
+    uid: DS_PROMETHEUS
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true

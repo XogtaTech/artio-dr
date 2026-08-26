@@ -1,0 +1,58 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# artio-drd (Go) — Google Cloud Storage sink, native JSON API
+#
+# GCS is reachable two ways. Setting accessKeyId/secretAccessKey selects the
+# S3-compatible XML API with HMAC interoperability keys, which is what the Go
+# tier used to be limited to. Anything else selects the native JSON API:
+#
+#   authType: serviceAccount   a service-account key file (serviceAccountKey,
+#                              or GOOGLE_APPLICATION_CREDENTIALS)
+#   authType: metadata         workload identity — no key material on disk
+#   authType: none             sends no credential; emulator only
+#
+# Leave authType unset and the credential decides, mirroring Google's own
+# application-default chain: an HMAC key means HMAC, a key file means service
+# account, nothing means workload identity. An existing HMAC configuration
+# therefore keeps working without being edited.
+#
+#   docker compose -f docker/test/docker-compose.yml --profile gcs up -d
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+
+    eventSource:
+      pollIntervalMs: 1000
+
+    sinks:
+      - name: gcs-cold
+        copy:
+          kind:   GCS
+          bucket: artio-dr
+          prefix: primary-prod
+          # Emulator only. Against real GCS, drop `endpoint` and set
+          # authType: serviceAccount with a mounted key, or authType: metadata
+          # under workload identity.
+          endpoint: http://artio-fakegcs:4443
+          authType: none
+          sourcePrefix: hdfs://primary-nn:8020
+
+    zk:
+      connect:   zookeeper:2181
+      namespace: /artio/dr-gcs
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    admin:
+      httpPort: 8080
+
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/warehouse/**/_temporary/**"
+        - "/warehouse/**/*._COPYING_"

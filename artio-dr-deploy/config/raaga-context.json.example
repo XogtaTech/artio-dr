@@ -1,0 +1,14 @@
+{
+  "tenant_id": "xogta",
+  "project_id": "disaster-recovery",
+  "dataset_id": "dr.service",
+  "correlation_id": "019-daily-assurance",
+  "causation_id": "019-scheduler-dispatch",
+  "trace_id": "trace-01",
+  "environment_id": "onprem-prod",
+  "identity_audit_handle": "sha256:identity-audit-record",
+  "component_version": "0.1.0",
+  "definition_version": "git:abc123",
+  "retention_class": "audit-7y",
+  "classification": "INTERNAL"
+}

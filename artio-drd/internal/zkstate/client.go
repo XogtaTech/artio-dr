@@ -1,0 +1,321 @@
+package zkstate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-zookeeper/zk"
+)
+
+const (
+	electionPath  = "election"
+	watermarkPath = "watermarks"
+)
+
+type Watermarks struct {
+	LastHDFSTxID   int64     `json:"lastHdfsTxId"`
+	LastHMSEventID int64     `json:"lastHmsEventId"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (watermarks Watermarks) WithHDFS(txID int64, updatedAt time.Time) Watermarks {
+	watermarks.LastHDFSTxID = txID
+	watermarks.UpdatedAt = updatedAt
+	return watermarks
+}
+
+func (watermarks Watermarks) WithHMS(eventID int64, updatedAt time.Time) Watermarks {
+	watermarks.LastHMSEventID = eventID
+	watermarks.UpdatedAt = updatedAt
+	return watermarks
+}
+
+type Client struct {
+	connection    *zk.Conn
+	namespace     string
+	watermarkMu   sync.Mutex
+	candidatePath string
+	connected     atomic.Bool
+	role          atomic.Value
+	done          chan struct{}
+	lost          chan struct{}
+	lostOnce      atomic.Bool
+	acl           []zk.ACL
+}
+// Connect joins the ensemble and the leader election.
+//
+// digestAuth is an optional "user:password" credential: when set, the session
+// authenticates with ZooKeeper's digest scheme and every node this client
+// creates — election candidates, watermarks — carries a digest ACL instead of
+// world-read-all. Watermarks name transaction ids and event ids; leaving them
+// writable by any principal that can reach the ensemble lets anyone rewrite
+// the replication checkpoint, so secured deployments should always set this.
+func Connect(ctx context.Context, servers, namespace string, sessionTimeout, connectionTimeout time.Duration, digestAuth ...string) (*Client, error) {
+	serverList := splitServers(servers)
+	if len(serverList) == 0 {
+		return nil, errors.New("ZooKeeper server list is empty")
+	}
+	client := &Client{
+		acl: zk.WorldACL(zk.PermAll),
+	}
+	if len(digestAuth) > 0 && strings.TrimSpace(digestAuth[0]) != "" {
+		user, password, found := strings.Cut(digestAuth[0], ":")
+		if !found || user == "" {
+			return nil, errors.New("ZooKeeper digestAuth must be user:password")
+		}
+		client.acl = zk.DigestACL(zk.PermAll, user, password)
+	}
+	connection, events, err := zk.Connect(serverList, sessionTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("connect to ZooKeeper: %w", err)
+	}
+	client.connection = connection
+	client.namespace = cleanNamespace(namespace)
+	client.done = make(chan struct{})
+	client.lost = make(chan struct{})
+
+	if len(digestAuth) > 0 && strings.TrimSpace(digestAuth[0]) != "" {
+		if err := connection.AddAuth("digest", []byte(digestAuth[0])); err != nil {
+			connection.Close()
+			return nil, fmt.Errorf("ZooKeeper digest auth: %w", err)
+		}
+	}
+	client.role.Store("PASSIVE")
+
+	timer := time.NewTimer(connectionTimeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			connection.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+			connection.Close()
+			return nil, errors.New("timed out connecting to ZooKeeper")
+		case event, ok := <-events:
+			if !ok {
+				connection.Close()
+				return nil, errors.New("ZooKeeper event stream closed during connection")
+			}
+			if event.State == zk.StateHasSession {
+				client.connected.Store(true)
+				if err := client.joinElection(); err != nil {
+					connection.Close()
+					return nil, err
+				}
+				go client.monitorSession(events)
+				go client.monitorElection()
+				return client, nil
+			}
+		}
+	}
+}
+
+func (client *Client) Connected() bool { return client.connected.Load() }
+
+func (client *Client) Role() string {
+	role, _ := client.role.Load().(string)
+	return role
+}
+
+func (client *Client) Lost() <-chan struct{} { return client.lost }
+
+func (client *Client) ReadWatermarks() (Watermarks, error) {
+	client.watermarkMu.Lock()
+	defer client.watermarkMu.Unlock()
+	return client.readWatermarks()
+}
+
+func (client *Client) readWatermarks() (Watermarks, error) {
+	payload, _, err := client.connection.Get(client.fullPath(watermarkPath))
+	if errors.Is(err, zk.ErrNoNode) {
+		return Watermarks{LastHDFSTxID: -1, LastHMSEventID: -1, UpdatedAt: time.Unix(0, 0).UTC()}, nil
+	}
+	if err != nil {
+		return Watermarks{}, fmt.Errorf("read ZooKeeper watermarks: %w", err)
+	}
+	var watermarks Watermarks
+	if err := json.Unmarshal(payload, &watermarks); err != nil {
+		return Watermarks{}, fmt.Errorf("decode ZooKeeper watermarks: %w", err)
+	}
+	return watermarks, nil
+}
+
+func (client *Client) WriteWatermarks(watermarks Watermarks) error {
+	client.watermarkMu.Lock()
+	defer client.watermarkMu.Unlock()
+	return client.writeWatermarks(watermarks)
+}
+
+func (client *Client) UpdateHDFSWatermark(txID int64, updatedAt time.Time) error {
+	client.watermarkMu.Lock()
+	defer client.watermarkMu.Unlock()
+	watermarks, err := client.readWatermarks()
+	if err != nil {
+		return err
+	}
+	return client.writeWatermarks(watermarks.WithHDFS(txID, updatedAt))
+}
+
+func (client *Client) UpdateHMSWatermark(eventID int64, updatedAt time.Time) error {
+	client.watermarkMu.Lock()
+	defer client.watermarkMu.Unlock()
+	watermarks, err := client.readWatermarks()
+	if err != nil {
+		return err
+	}
+	return client.writeWatermarks(watermarks.WithHMS(eventID, updatedAt))
+}
+
+func (client *Client) writeWatermarks(watermarks Watermarks) error {
+	payload, err := json.Marshal(watermarks)
+	if err != nil {
+		return err
+	}
+	watermarksPath := client.fullPath(watermarkPath)
+	_, err = client.connection.Set(watermarksPath, payload, -1)
+	if errors.Is(err, zk.ErrNoNode) {
+		_, err = client.connection.Create(watermarksPath, payload, 0, client.acl)
+		if errors.Is(err, zk.ErrNodeExists) {
+			_, err = client.connection.Set(watermarksPath, payload, -1)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("write ZooKeeper watermarks: %w", err)
+	}
+	return nil
+}
+
+func (client *Client) Close() {
+	select {
+	case <-client.done:
+	default:
+		close(client.done)
+	}
+	client.connected.Store(false)
+	client.role.Store("PASSIVE")
+	client.connection.Close()
+}
+
+func (client *Client) joinElection() error {
+	if err := ensurePath(client.connection, client.namespace, client.acl); err != nil {
+		return err
+	}
+	electionRoot := client.fullPath(electionPath)
+	if err := ensurePath(client.connection, electionRoot, client.acl); err != nil {
+		return err
+	}
+	candidatePath, err := client.connection.Create(
+		electionRoot+"/candidate-",
+		[]byte{},
+		zk.FlagEphemeral|zk.FlagSequence,
+		client.acl,
+	)
+	if err != nil {
+		return fmt.Errorf("join ZooKeeper leader election: %w", err)
+	}
+	client.candidatePath = candidatePath
+	return nil
+}
+
+func (client *Client) monitorSession(events <-chan zk.Event) {
+	for {
+		select {
+		case <-client.done:
+			return
+		case event, ok := <-events:
+			if !ok {
+				client.connected.Store(false)
+				client.role.Store("PASSIVE")
+				return
+			}
+			switch event.State {
+			case zk.StateHasSession, zk.StateConnected:
+				client.connected.Store(true)
+			case zk.StateDisconnected, zk.StateExpired, zk.StateAuthFailed:
+				client.connected.Store(false)
+				client.role.Store("PASSIVE")
+				if event.State == zk.StateExpired || event.State == zk.StateAuthFailed {
+					if client.lostOnce.CompareAndSwap(false, true) {
+						close(client.lost)
+					}
+					return
+				}
+			}
+		}
+	}
+}
+
+func (client *Client) monitorElection() {
+	root := client.fullPath(electionPath)
+	for {
+		children, _, watch, err := client.connection.ChildrenW(root)
+		if err != nil {
+			client.role.Store("PASSIVE")
+			select {
+			case <-client.done:
+				return
+			case <-time.After(250 * time.Millisecond):
+				continue
+			}
+		}
+		sort.Strings(children)
+		candidate := path.Base(client.candidatePath)
+		if len(children) > 0 && children[0] == candidate && client.connected.Load() {
+			client.role.Store("ACTIVE")
+		} else {
+			client.role.Store("PASSIVE")
+		}
+		select {
+		case <-client.done:
+			return
+		case <-watch:
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func (client *Client) fullPath(name string) string {
+	return path.Join(client.namespace, name)
+}
+
+func ensurePath(connection *zk.Conn, value string, acl []zk.ACL) error {
+	current := ""
+	for _, segment := range strings.Split(strings.Trim(value, "/"), "/") {
+		if segment == "" {
+			continue
+		}
+		current += "/" + segment
+		_, err := connection.Create(current, nil, 0, acl)
+		if err != nil && !errors.Is(err, zk.ErrNodeExists) {
+			return fmt.Errorf("create ZooKeeper path %s: %w", current, err)
+		}
+	}
+	return nil
+}
+
+func splitServers(value string) []string {
+	var servers []string
+	for _, server := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(server); trimmed != "" {
+			servers = append(servers, trimmed)
+		}
+	}
+	return servers
+}
+
+func cleanNamespace(value string) string {
+	cleaned := path.Clean("/" + strings.TrimSpace(value))
+	if cleaned == "/" {
+		return "/artio/dr"
+	}
+	return cleaned
+}

@@ -1,0 +1,36 @@
+# Native-arch Hadoop 3.3.6 image for the Artio DR two-cluster test harness.
+#
+# Deliberately NOT platform-pinned: the Hadoop distribution is pure Java, so
+# this builds and runs natively on arm64 (Apple Silicon) as well as amd64.
+# Hadoop's bundled native libs are x86-only and simply stay unused — HDFS
+# logs one "unable to load native-hadoop library" warning and proceeds.
+FROM eclipse-temurin:11-jdk-jammy
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    HADOOP_VERSION=3.3.6 \
+    HADOOP_HOME=/opt/hadoop \
+    HADOOP_CONF_DIR=/etc/hadoop/conf \
+    HDFS_NAMENODE_USER=root \
+    HDFS_DATANODE_USER=root \
+    HDFS_SECONDARYNAMENODE_USER=root
+
+ENV PATH=$PATH:$HADOOP_HOME/bin:$HADOOP_HOME/sbin
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+        curl netcat-openbsd procps less vim-tiny python3 && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL "https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz" \
+        -o /tmp/hadoop.tgz && \
+    tar -xzf /tmp/hadoop.tgz -C /opt && \
+    mv /opt/hadoop-${HADOOP_VERSION} ${HADOOP_HOME} && \
+    rm -f /tmp/hadoop.tgz && \
+    mkdir -p ${HADOOP_CONF_DIR} /hadoop/dfs/name /hadoop/dfs/data
+
+# hadoop-env.sh must know JAVA_HOME; the base image sets it in the environment
+# but Hadoop's shell scripts re-read it from the conf dir.
+RUN echo "export JAVA_HOME=${JAVA_HOME}" >> ${HADOOP_HOME}/etc/hadoop/hadoop-env.sh && \
+    echo "export HADOOP_CONF_DIR=${HADOOP_CONF_DIR}" >> ${HADOOP_HOME}/etc/hadoop/hadoop-env.sh
+
+WORKDIR ${HADOOP_HOME}

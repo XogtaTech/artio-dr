@@ -1,0 +1,64 @@
+# Artio DR daemon image for the two-cluster test harness.
+#
+# The daemon JVM is also the Spark driver (client mode). In this harness Spark
+# runs with master=local[*], so copy tasks execute in-process rather than on
+# DataNode executors — the data path through CopyPartitionExecutor and
+# HdfsCopySink is identical, only the placement differs from production YARN.
+#
+# Classpath order matters: the shaded daemon jar ships Hadoop 3.3.6 and must
+# precede the Spark distribution's bundled Hadoop 3.3.4 jars.
+FROM eclipse-temurin:17-jdk-jammy
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    SPARK_VERSION=3.5.1 \
+    SPARK_HOME=/opt/spark \
+    ARTIO_HOME=/opt/artio-dr
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+        curl netcat-openbsd procps python3 && \
+    rm -rf /var/lib/apt/lists/*
+
+# Spark arrives via COPY instead of archive.apache.org: that host serves
+# 100-500 KB/s at best and has stalled harness builds for half an hour. The
+# distribution is extracted once from any prior daemon image into
+# docker/test/_spark/ (git-ignored) and shipped in through the context.
+COPY docker/test/_spark /opt/spark
+
+# Spark's own Hadoop jars would otherwise shadow the daemon's Hadoop 3.3.6.
+# Dropping them keeps exactly one Hadoop on the classpath.
+RUN rm -f ${SPARK_HOME}/jars/hadoop-client-api-*.jar \
+          ${SPARK_HOME}/jars/hadoop-client-runtime-*.jar
+
+RUN mkdir -p ${ARTIO_HOME}/lib /etc/artio-dr \
+             /artio-dr/audit-spill /artio-dr/seed-stage /artio-dr/editlog-stage /artio-dr/work
+
+COPY artio-dr-core/target/artio-dr-core-0.1.0-SNAPSHOT-all.jar ${ARTIO_HOME}/lib/artio-dr-core-all.jar
+COPY artio-dr-spark/target/artio-dr-spark-0.1.0-SNAPSHOT.jar    ${ARTIO_HOME}/lib/artio-dr-spark.jar
+
+WORKDIR ${ARTIO_HOME}
+
+# --add-opens: Spark 3.5 on Java 11+ needs deep reflection into java.base for
+# its unsafe-based serializers and memory management.
+ENV JAVA_OPTS="--add-opens=java.base/java.lang=ALL-UNNAMED \
+--add-opens=java.base/java.lang.invoke=ALL-UNNAMED \
+--add-opens=java.base/java.lang.reflect=ALL-UNNAMED \
+--add-opens=java.base/java.io=ALL-UNNAMED \
+--add-opens=java.base/java.net=ALL-UNNAMED \
+--add-opens=java.base/java.nio=ALL-UNNAMED \
+--add-opens=java.base/java.util=ALL-UNNAMED \
+--add-opens=java.base/java.util.concurrent=ALL-UNNAMED \
+--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED \
+--add-opens=java.base/sun.nio.ch=ALL-UNNAMED \
+--add-opens=java.base/sun.nio.cs=ALL-UNNAMED \
+--add-opens=java.base/sun.security.action=ALL-UNNAMED \
+--add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+
+# HADOOP_CONF_DIR leads the classpath: Hadoop's Configuration discovers
+# core-site.xml/hdfs-site.xml from the classpath, not from the env var. Without
+# it fs.defaultFS falls back to file:/// and every source read resolves against
+# the local filesystem instead of the primary NameNode.
+CMD ["/bin/bash", "-c", "\
+exec java $JAVA_OPTS \
+  -cp \"$HADOOP_CONF_DIR:$ARTIO_HOME/lib/artio-dr-core-all.jar:$ARTIO_HOME/lib/artio-dr-spark.jar:$SPARK_HOME/jars/*\" \
+  com.xogtatech.artio.dr.daemon.ArtioDrDaemon /etc/artio-dr/artio-dr.yaml"]

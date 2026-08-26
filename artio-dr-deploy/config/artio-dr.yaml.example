@@ -1,0 +1,448 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Artio DR — Near-Real-Time Hadoop Sync Daemon
+# Example configuration file
+#
+# Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# Artio DR syncs a Hadoop cluster to one or more targets in near-real-time:
+#   - Another Hadoop cluster (traditional DR)
+#   - Object storage: S3, ADLS Gen2, GCS, MinIO (cold backup / cloud migration)
+#   - Multiple targets simultaneously (fanout)
+#
+# The daemon combines a lean control plane (Java, runs on edge nodes) with a
+# Spark copy engine (runs on YARN, submitted by the daemon via direct sc.parallelize
+# dispatch — no intermediate JSON files). One audit row per dispatched batch is
+# recorded to a relational database (Postgres / MySQL / Oracle / SQL Server),
+# typically sharing the HMS database instance.
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    # ── Source cluster ───────────────────────────────────────────────────
+    primary:
+      namenode:   hdfs://primary-nn.example.com:8020
+      hms:        thrift://primary-hms.example.com:9083
+      nameservice: primary-ns
+      # Required when source files are inside HDFS encryption zones:
+      # kmsUrl:     https://primary-kms.example.com:16000/kms
+      # kmsSpn:     HTTP/primary-kms.example.com
+
+    # ── HDFS event source ────────────────────────────────────────────────
+    # EDIT_LOG  — reads directly from JournalNodes (recommended, higher throughput)
+    # INOTIFY   — uses HDFS Inotify API (fallback for non-QJM clusters)
+    eventSource:
+      kind: EDIT_LOG
+      # Go continuous path uses NameNode getEditsFromTxid for retained + live edits.
+      pollIntervalMs: 1000
+      # Hold each operation for a window before applying it (the Go daemon's
+      # counterpart to delay.windowMs). Lets a file settle so it crosses once
+      # in its final state, groups a burst into one dispatch, and drops work
+      # superseded inside the window. Measured on a 64 MB `hdfs dfs -put`:
+      # without a window the ._COPYING_ staging file crosses in full and the
+      # renamed file crosses again — 128 MB and two copy tasks for one file.
+      # delayWindowMs: 300000
+      # Maximum HMS notifications fetched per call once the HMS adapter is wired.
+      hmsBatchSize: 1000
+      journalNodes:
+        - hdfs://jn1.example.com:8485
+        - hdfs://jn2.example.com:8485
+        - hdfs://jn3.example.com:8485
+
+    # ── Target sinks ─────────────────────────────────────────────────────
+    # Multiple sinks = parallel fanout. Each task executes against every sink.
+    # Each sink has a copy: block (data files) and an optional metadata: block
+    # (HMS/Glue/manifest replay for HMS events).
+    sinks:
+      # Traditional HDFS DR target
+      #
+      # KEY-DISJOINT ENCRYPTION (ransomware isolation): when primary and DR
+      # deliberately use different KMS instances/keys, the copy path
+      # decrypts with the primary key and re-encrypts with the DR key —
+      # that happens automatically when the target path is inside a DR-side
+      # encryption zone. The two properties below make it fail-fast if the
+      # zone is missing or keyed wrong (otherwise data would silently land
+      # in PLAINTEXT on DR):
+      - name: dr-cluster-primary
+        # Optional: narrow what THIS sink takes. Omitted, it takes everything
+        # the cluster-wide filter admits. This is how one tree goes to Azure
+        # and another to GCS while both also go to the DR cluster — three
+        # sinks, two narrowed, one left open. Sinks may overlap freely.
+        # filter:
+        #   includeGlobs: ['/warehouse/finance/**']
+        copy:
+          kind:         HDFS
+          namenode:     hdfs://dr-nn.example.com:8020
+          sourcePrefix: hdfs://primary-nn.example.com:8020
+          # Other prefixes the SAME primary answers to — an HA nameservice
+          # alongside a host:port. The metastore stores whichever spelling the
+          # writing client used, and a location under an unlisted alias reaches
+          # DR still naming the primary.
+          # sourceAliases:
+          #   - hdfs://nameservice1
+          # Optional path prepended to every source path on this target.
+          # targetRoot: /mirror/primary
+          # Go key-disjoint encryption settings (fail closed when required):
+          # kmsUrl:            https://dr-kms.example.com:16000/kms
+          # kmsSpn:            HTTP/dr-kms.example.com
+          # requireEncryption: true
+          # expectedEzKey:     dr-key   # fails the write if the DR zone uses
+          #                             # a different key — proves the target
+          #                             # zone is the intended one, not merely
+          #                             # that some zone exists
+          # hadoop.artio.dr.sink.ezCheckPath:   hdfs://dr-nn.example.com:8020/warehouse
+          # hadoop.artio.dr.sink.expectedEzKey: dr-warehouse-key
+        metadata:
+          kind:         HMS                                         # MANIFEST | HMS | GLUE | NOOP
+          hms:          thrift://dr-hms.example.com:9083
+          # Location rewriting — two modes:
+          #
+          # PREFIX (default): literal replacement. Brittle when locations
+          # carry nameservice variants (hdfs://cluster-a vs cluster-a:8020
+          # vs nameservice1 all meaning the same cluster).
+          sourcePrefix: hdfs://primary-nn.example.com:8020
+          targetPrefix: hdfs://dr-nn.example.com:8020
+          #
+          # RELATIVE (recommended for HDFS-to-HDFS DR): strip
+          # hdfs://<authority> entirely so the metastore stores /data/...
+          # and every cluster resolves against its own fs.defaultFS —
+          # portable at failover, immune to nameservice variants, zero
+          # rewriting needed when you fail over. Object-store locations
+          # (s3a://, abfss://) are never stripped. stripAuthorities confines
+          # stripping on federated estates (empty = any hdfs authority; a
+          # bare name also matches name:port).
+          # locationMode:     RELATIVE
+          # stripAuthorities: [cluster-a, nameservice1]
+          # Caveat: tools that demand fully-qualified URIs from the
+          # metastore will see relative ones — pick per estate.
+
+      # Cold backup to S3 (parallel target)
+      #
+      # CLOUD RANSOMWARE PROTECTION: for immutability-protected targets
+      # (S3 Object Lock, Azure immutable blob policies) set writeMode: WORM.
+      # WORM never overwrites, renames, or deletes objects: changed files
+      # land at generation-suffixed keys (<path>@g<txId>) and every logical
+      # operation (COPY/DELETE/RENAME/SET_ATTRS) is recorded in append-only
+      # JSONL journal objects. Restore = replay journals in txId order.
+      # Encryption is per-sink: each sink builds its own FileSystem with its
+      # own conf, so two sinks can hit the same bucket with different
+      # SSE-KMS keys safely.
+      - name: s3-cold-backup
+        copy:
+          kind:         S3
+          bucket:       artio-backup-prod
+          prefix:       primary-prod/
+          sourcePrefix: hdfs://primary-nn.example.com:8020
+          region:       us-east-1
+          # hadoop.artio.dr.sink.writeMode:       WORM
+          # hadoop.artio.dr.sink.wormJournalDir:  s3a://artio-backup-prod/_artio_worm_journal
+          # IMPORTANT: the journal prefix MUST be covered by the SAME
+          # immutability policy as the data (Object Lock / immutable policy
+          # scope includes _artio_worm_journal/). Journal entries are
+          # hash-chained so in-object tampering is detectable at restore
+          # time, but only the store policy prevents whole-object deletion.
+          # Restore/point-in-time recovery: see WormRestoreTool
+          # (--mode plan | materialize, --as-of-txid for pre-attack restore).
+          # hadoop.fs.s3a.encryption.algorithm:   SSE-KMS
+          # hadoop.fs.s3a.encryption.key:         arn:aws:kms:us-east-1:...:key/dr-only-key
+          # Credentials from Vault — never inline:
+          # hadoop.fs.s3a.access.key: vault:secret/data/artio-dr/s3-backup#access_key
+          # hadoop.fs.s3a.secret.key: vault:secret/data/artio-dr/s3-backup#secret_key
+          #
+          # PRIVATE CONNECTIVITY (regulated networks): the data plane rides
+          # Direct Connect / ExpressRoute + private endpoints — NOT an egress
+          # proxy. Point the connector at the interface-endpoint DNS:
+          # hadoop.fs.s3a.endpoint:            https://bucket.vpce-...-s3.us-east-1.vpce.amazonaws.com
+          # hadoop.fs.s3a.path.style.access:   "true"     # often required via VPCE
+          # ABFS: no endpoint option needed — the account FQDN resolves to the
+          #   private endpoint via conditional DNS forwarding.
+          # GCS:  Private Service Connect — override fs.gs.storage.root.url.
+          # Glue metadata sink: set `endpoint:` in the metadata block to the
+          #   Glue VPC-endpoint DNS.
+          #
+          # A proxy, if present at all, is scoped to the CREDENTIAL plane
+          # (OAuth token endpoints like login.microsoftonline.com that have
+          # no private-endpoint story). Set JVM proxy properties on the
+          # daemon/executors ONLY in that case — and note that Vault-supplied
+          # static keys remove the STS/IMDS dependency entirely, so S3 sinks
+          # typically need no proxy at all.
+          # Credentials: IAM instance profile / env / explicit — see docs
+        metadata:
+          kind:           MANIFEST
+          manifestPrefix: s3a://artio-backup-prod/_manifests/
+
+      # Optional: cloud-migration target with AWS Glue Data Catalog
+      # - name: glue-analytics
+      #   copy:
+      #     kind:         S3
+      #     bucket:       analytics-lake
+      #     prefix:       hive/
+      #     sourcePrefix: hdfs://primary-nn.example.com:8020
+      #     region:       us-east-1
+      #   metadata:
+      #     kind:         GLUE
+      #     region:       us-east-1
+      #     catalogId:    "123456789012"     # AWS account ID; omit for default
+      #     sourcePrefix: hdfs://primary-nn.example.com:8020
+      #     targetPrefix: s3a://analytics-lake/hive
+
+    # ── Spark dispatch engine ────────────────────────────────────────────
+    spark:
+      # "yarn" (production) | "local[*]" (dev) | "none" (control-plane only)
+      master:     yarn
+      deployMode: client
+
+      # Window during which one SparkContext lives. On expiry the daemon stops
+      # it cleanly (YARN sees SUCCEEDED) and creates a new one. YARN never has
+      # to kill the job — from the outside replication looks continuous.
+      windowMs: 1800000                   # 30 minutes
+
+      yarnQueue:              artio_dr
+      maxExecutors:           50
+      bandwidthMbPerExecutor: 50
+
+      # Per-partition thread pool size inside each Spark task.
+      # Total in-flight copies = numPartitions × partitionConcurrency.
+      partitionConcurrency: 4
+
+      # Extra Spark properties (passed through to SparkConf)
+      # confProps:
+      #   spark.locality.wait: 10s
+      #   spark.executor.memory: 4g
+
+    # ── Audit subsystem ──────────────────────────────────────────────────
+    # One row per dispatched batch is written to an RDBMS. At scale this adds
+    # only a few GB/day of write load, so the HMS database instance can host
+    # it alongside HMS itself with no operational drama.
+    audit:
+      enabled: true
+
+      # Driver loading mode:
+      #   SHARED_WITH_HMS — use the JDBC driver already on the daemon classpath
+      #                     because HMS has it. Recommended when riding on the
+      #                     HMS database instance. `driverClasspath` ignored.
+      #   SEPARATE        — operator supplies JDBC driver JAR path(s) below.
+      #                     Use when audit goes to a different DB instance than
+      #                     HMS.
+      mode: SHARED_WITH_HMS
+
+      # JDBC URL — Postgres shown. MySQL: jdbc:mysql://...; Oracle: jdbc:oracle:thin:@...;
+      # SQL Server: jdbc:sqlserver://...
+      # Note: include the schema/database selector — for Postgres use ?currentSchema=artio_dr.
+      jdbcUrl:  jdbc:postgresql://hms-db.example.com:5432/metastore?currentSchema=artio_dr
+      username: artio_dr_user
+      password: "${ARTIO_DR_DB_PASSWORD}"
+
+      # Required when mode = SEPARATE (operator provides driver):
+      # driverClasspath:
+      #   - /opt/artio-dr/drivers/postgresql-42.6.0.jar
+      #
+      # Optional explicit class name (inferred from URL by default):
+      # driverClassName: org.postgresql.Driver
+
+      # Schema name in the target database
+      schema: artio_dr
+
+      # Connection holder sizing. Batched async INSERTs = modest pool works fine.
+      poolSize:        2
+      borrowTimeoutMs: 5000
+
+      # Async writer tuning
+      queueCapacity:   100000
+      flushMaxRows:    1000
+      flushIntervalMs: 1000
+
+      # Failure spill: when a single batch has more failed txIds than this
+      # threshold, per-task detail is written to HDFS as JSONL instead of
+      # inline JSON in the DB row. Keeps DB row size bounded at any failure scale.
+      inlineFailureThreshold: 50
+      spill:
+        enabled: true
+        dir:     /artio-dr/audit-spill
+
+    # ── ZooKeeper ────────────────────────────────────────────────────────
+    zk:
+      connect:   zk1.example.com:2181,zk2.example.com:2181,zk3.example.com:2181
+      namespace: /artio/dr
+      sessionTimeoutMs:    15000
+      connectionTimeoutMs: 10000
+
+    # ── HDFS work directory (daemon state) ───────────────────────────────
+    hdfs:
+      workDir: /artio-dr
+
+    # ── Delay buffer (ordering + batching; every op replicated) ──────────
+    delay:
+      windowMs: 300000
+      # Per-database overrides, e.g. low-latency ingest / long-window archive
+      # overrides:
+      #   ingest_db: 120000
+      #   warehouse: 600000
+
+    correlation:
+      windowMs: 5000
+
+    checkpoint:
+      intervalEvents: 100
+      intervalMs:     1000
+
+    # ── Catch-up subsystem (three-path) ──────────────────────────────────
+    # Runs once at daemon startup, before live replication begins. Picks
+    # one of three paths based on persisted watermark and edit-log retention:
+    #
+    #   Path 1: FSImage seeding   — initial deployment (no prior watermark)
+    #   Path 2: Edit log replay   — watermark within retention window
+    #   Path 3: DistCp rescue     — retention exceeded; last resort
+    #
+    # All paths emit events into the same SparkCopyDispatcher as steady-state,
+    # bypassing the DelayBuffer (catch-up events are already in txId order).
+    catchup:
+      # ── Path 1: FSImage seeding ──
+      # Operator runs `hdfs oiv -i <fsimage> -o <tsv> -p Delimited` offline
+      # and uploads the resulting TSV to `stagingDir`. Daemon picks it up on
+      # first startup when no watermark is persisted.
+      fsimage:
+        stagingDir:      /artio-dr/seed-stage
+        includePaths:    [/warehouse, /user/hive/warehouse]
+        excludePaths:    [/tmp, /user/hive/warehouse/_temporary]
+
+      # ── Path 2: Edit log replay ──
+      # source: STANDBY_NN_DIR — default. Reads edits_NNN-MMM segment files
+      #                          from the standby NameNode's current/ dir.
+      #                          Operator grants read access via NFS mount or
+      #                          HDFS path. Uses only public Hadoop API.
+      #
+      # source: JN_RPC         — advanced opt-in. Talks to JournalNodes via
+      #                          QJournalProtocol RPC. Uses Hadoop @Private
+      #                          API — minor version upgrades may require
+      #                          recompilation.
+      editLog:
+        source:           STANDBY_NN_DIR
+        standbyNameNodeEditsDir: hdfs://standby-nn.example.com/dfs/nn/current
+        # For JN_RPC: bare host[:port] defaults to http://host:8480; supply
+        # full https:// URLs on TLS clusters (default HTTPS port 8481).
+        # journalNodes:   [jn-01:8485, jn-02:8485, jn-03:8485]
+        # REQUIRED for JN_RPC: the journal storage-info string, validated by
+        # the JN's /getJournal servlet. Compose from any JournalNode's
+        # <journal.dir>/<nameservice>/current/VERSION file as
+        # layoutVersion;namespaceID;clusterID;cTime — e.g.:
+        # storageInfo:    "-66;1443021123;CID-8b9c...;1690000000000"
+        stagingDir:       /artio-dr/editlog-stage
+        segmentsPerBatch: 8
+
+      # ── Path 3: DistCp rescue ──
+      # Shells out to `hadoop distcp -update`. Triggered only when edit log
+      # retention is exhausted. Disable with enabled=false if you want the
+      # daemon to fail loud instead — some orgs prefer operator review.
+      distcp:
+        enabled:        true
+        bandwidthMb:    100
+        mappers:        50
+        # extraArgs:    []   # appended to the `hadoop distcp` command line
+
+    # ── HMS behaviour ────────────────────────────────────────────────────
+    hms:
+      acidAction: SKIP_AND_ALERT
+
+    # ── Admin + metrics ──────────────────────────────────────────────────
+    admin:
+      httpPort: 8080
+
+    # Prometheus scrape endpoint. The daemon exposes /metrics on this port.
+    # Add the following to your prometheus.yml to scrape:
+    #
+    #   scrape_configs:
+    #     - job_name: artio-dr
+    #       scrape_interval: 30s
+    #       static_configs:
+    #         - targets: ['artio-dr-node-01:9090', 'artio-dr-node-02:9090']
+    #
+    # Pair with artio-dr-deploy/prometheus/artio-dr-alerts.yml for alerts and
+    # artio-dr-deploy/grafana/artio-dr-overview.json for the overview dashboard.
+    metrics:
+      port: 9090
+
+    # ── Vault (credential resolution) ────────────────────────────────────
+    # Optional. When configured, any string value in this file of the form
+    #   vault:<full-api-path>#<field>
+    # is replaced at daemon startup by the secret read from HashiCorp Vault.
+    # One mechanism covers every credential: S3 keys, ABFS OAuth secrets,
+    # Glue access keys, the audit DB password. No secret lives in this file.
+    #
+    # Notes:
+    #   - Include the KV v2 'data/' segment in paths
+    #     (secret/data/artio-dr/...); KV v1 and generic mounts work as-is.
+    #   - AppRole role_id/secret_id come from FILES (Vault-Agent / CI
+    #     injection pattern), never inline.
+    #   - The daemon token is renewed in the background at 2/3 TTL.
+    #   - Resolution failures ABORT startup with the exact YAML location —
+    #     a daemon with an unresolved credential must not limp into runtime.
+    #   - Rotation: bounded Spark windows + a daemon restart pick up rotated
+    #     static secrets; dynamic secrets engines (aws/, database/) are a
+    #     roadmap item.
+    # vault:
+    #   addr:         https://vault.example.com:8200
+    #   authMethod:   APPROLE            # APPROLE | TOKEN
+    #   roleIdFile:   /etc/artio-dr/vault/role_id
+    #   secretIdFile: /etc/artio-dr/vault/secret_id
+    #   # namespace:  my-namespace      # Vault Enterprise only
+    #   # tokenFile:  /etc/artio-dr/vault/token   # for authMethod: TOKEN
+
+    # ── Kerberos ─────────────────────────────────────────────────────────
+    # Optional; omit on simple-auth (dev) clusters. On secured clusters the
+    # daemon logs in from this keytab at startup and renews the TGT in the
+    # background for the life of the process. All Hadoop/HMS clients inherit
+    # the identity automatically.
+    #
+    # REQUIRED PRIVILEGES for the principal:
+    #   - HDFS superuser on the PRIMARY cluster: the inotify API
+    #     (HdfsAdmin.getInotifyEventStream) is superuser-only.
+    #   - Write access on the DR cluster; superuser on DR too if you want
+    #     ownership (chown) preserved on copied files — setOwner is a
+    #     superuser call. Without it, permissions still replicate but files
+    #     are owned by this principal.
+    # kerberos:
+    #   principal: artio-dr/_HOST@EXAMPLE.COM
+    #   keytab: /etc/security/keytabs/artio-dr.keytab
+    #   krb5Conf: /etc/krb5.conf
+
+    # ── Preparation-stage path filter ────────────────────────────────────
+    # Optional. When absent or empty, every event replicates (the original
+    # "exact mirror" behavior). When configured, the same filter is applied
+    # uniformly at every ingestion pipeline — live Inotify, live HMS,
+    # FSImage seeding, edit-log replay, and DistCp rescue. One config, one
+    # behavior, no per-pipeline drift.
+    #
+    # Matching semantics:
+    #   - A path is included if (a) no include globs are set, OR (b) it
+    #     matches at least one include glob.
+    #   - A path matching any exclude glob is rejected.
+    #   - For HDFS RENAME events, the rename is kept if EITHER the source
+    #     or the destination path is included — so moves-into-scope and
+    #     moves-out-of-scope are both handled correctly.
+    #
+    # Glob syntax:
+    #   *   — any sequence of characters, not crossing '/'
+    #   **  — any sequence of characters, including '/'
+    #   ?   — a single character, not '/'
+    #   all other characters are literal (including regex metacharacters)
+    #
+    # Drops to the filter are counted in metric artio_dr_events_filtered_total.
+    # If this counter is non-zero in production, filtering is active.
+    filter:
+      # NOTE: this filter scopes BOTH planes, but they are matched in
+      # different namespaces. HDFS events carry filesystem paths
+      # (/warehouse/sales.db/...); metastore events carry
+      # /db[/table[/partition]] (/sales/orders). A filter written only
+      # in filesystem terms excludes every metadata event, and the
+      # daemon then replicates data alone while reporting healthy.
+      # Watch artio_dr_metadata_events_filtered_total.
+      includeGlobs:
+        - /warehouse/**
+        - /user/hive/warehouse/**
+      excludeGlobs:
+        - /warehouse/**/_temporary/**
+        - /warehouse/**/.hive-staging_*/**
+        - /warehouse/**/staging_*
+        - /user/hive/warehouse/**/_temporary/**

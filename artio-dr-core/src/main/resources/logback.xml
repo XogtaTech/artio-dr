@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration scan="true" scanPeriod="30 seconds">
+
+    <!-- Artio DR logging. Console appender for systemd journal capture; file appender
+         can be enabled by setting -Dartio.dr.log.dir=/var/log/artio-dr at runtime. -->
+
+    <property name="LOG_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+        </encoder>
+    </appender>
+
+    <!-- Reduce noise from known-chatty libraries -->
+    <logger name="org.apache.zookeeper"                  level="WARN"/>
+    <logger name="org.apache.curator"                    level="INFO"/>
+    <logger name="org.apache.hadoop"                     level="WARN"/>
+    <logger name="org.apache.hive"                       level="WARN"/>
+    <logger name="com.sun.net.httpserver"                level="WARN"/>
+
+    <!-- Our code is INFO by default; set -Dartio.dr.log.level=DEBUG for verbose -->
+    <logger name="com.xogtatech.artio.dr"                level="${artio.dr.log.level:-INFO}"/>
+
+    <!-- Conditional blocks must wrap a whole <root>: logback rejects an <if>
+         nested inside <root> and abandons the element, which would leave the
+         daemon with no appender at all. Requires janino on the classpath;
+         without it logback skips every <if> and the daemon logs nothing, so
+         janino is a runtime dependency of artio-dr-core rather than optional. -->
+    <if condition='isDefined("artio.dr.log.dir")'>
+        <then>
+            <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+                <file>${artio.dr.log.dir}/artio-dr.log</file>
+                <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                    <fileNamePattern>${artio.dr.log.dir}/artio-dr.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                    <maxFileSize>100MB</maxFileSize>
+                    <maxHistory>30</maxHistory>
+                    <totalSizeCap>10GB</totalSizeCap>
+                </rollingPolicy>
+                <encoder><pattern>${LOG_PATTERN}</pattern></encoder>
+            </appender>
+            <root level="INFO">
+                <appender-ref ref="CONSOLE"/>
+                <appender-ref ref="FILE"/>
+            </root>
+        </then>
+        <else>
+            <root level="INFO">
+                <appender-ref ref="CONSOLE"/>
+            </root>
+        </else>
+    </if>
+</configuration>

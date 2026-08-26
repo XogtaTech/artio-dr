@@ -1,0 +1,61 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Artio DR Daemon — systemd unit
+#
+# Install:
+#   cp artio-dr-daemon.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now artio-dr-daemon
+#
+# Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.
+# ═══════════════════════════════════════════════════════════════════════════
+
+[Unit]
+Description=Artio DR — Near-Real-Time Hadoop Disaster Recovery Daemon
+Documentation=https://xogtatech.com/artio-dr
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artio
+Group=artio
+
+# Working directory for heap dumps and JVM temp files
+WorkingDirectory=/var/lib/artio-dr
+
+# Hadoop / Kerberos configuration
+Environment="HADOOP_CONF_DIR=/etc/hadoop/conf"
+Environment="HIVE_CONF_DIR=/etc/hive/conf"
+
+# JVM tuning — adjust based on cluster size
+# Heap sized for in-memory catchup ring buffer (100K events) + correlation state
+Environment="JAVA_OPTS=-Xms2g -Xmx4g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \
+  -XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/var/lib/artio-dr/heapdumps \
+  -Dartio.dr.log.dir=/var/log/artio-dr \
+  -Dartio.dr.log.level=INFO"
+
+ExecStart=/usr/bin/java $JAVA_OPTS \
+    -jar /opt/artio-dr/artio-dr-core-0.1.0-all.jar \
+    /etc/artio-dr/artio-dr.yaml
+
+# Graceful shutdown — daemon handles SIGTERM via shutdown hook.
+# 90s allows drain of in-flight events + ZK leader lock release.
+KillSignal=SIGTERM
+TimeoutStopSec=90s
+
+# Restart policy
+Restart=on-failure
+RestartSec=10s
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/artio-dr /var/log/artio-dr
+
+# Resource limits
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

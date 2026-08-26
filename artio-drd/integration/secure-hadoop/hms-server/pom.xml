@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Isolated classpath for the kerberized test metastore. Hive 3.1.3 and
+  Hadoop 3.4.1 disagree about guava/protobuf in one JVM, so the HMS never
+  shares a classpath with the MiniDFS fixture: it runs as a forked process
+  whose -cp is exactly this module's dependencies.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <groupId>com.xogtatech.artio</groupId>
+  <artifactId>kerberized-hms-server</artifactId>
+  <version>0.1.0</version>
+
+  <properties>
+    <hive.version>3.1.3</hive.version>
+    <hadoop.version>3.4.1</hadoop.version>
+    <maven.compiler.release>11</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+
+  <dependencies>
+    <dependency>
+      <groupId>org.apache.hive</groupId>
+      <artifactId>hive-metastore</artifactId>
+      <version>${hive.version}</version>
+    </dependency>
+    <!-- HiveConf needs JobConf at init; hive-metastore marks Hadoop provided.
+         Pinned ABOVE the transitive versions because hive-hcatalog-server-
+         extensions mediates ancient 2.7.x jars onto the classpath otherwise. -->
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-common</artifactId>
+      <version>${hadoop.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-auth</artifactId>
+      <version>${hadoop.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hadoop</groupId>
+      <artifactId>hadoop-mapreduce-client-core</artifactId>
+      <version>${hadoop.version}</version>
+    </dependency>
+
+    <!-- PartitionExpressionForMetastore (the default expression proxy) -->
+    <dependency>
+      <groupId>org.apache.hive</groupId>
+      <artifactId>hive-exec</artifactId>
+      <version>${hive.version}</version>
+      <exclusions>
+        <!-- pull their weight and are not needed for metastore operation -->
+        <exclusion><groupId>org.apache.calcite</groupId><artifactId>calcite-core</artifactId></exclusion>
+        <exclusion><groupId>org.apache.calcite</groupId><artifactId>calcite-linq4j</artifactId></exclusion>
+        <exclusion><groupId>org.apache.hive</groupId><artifactId>hive-llap-tez</artifactId></exclusion>
+        <exclusion><groupId>org.apache.parquet</groupId><artifactId>parquet-hadoop-bundle</artifactId></exclusion>
+        <exclusion><groupId>org.apache.orc</groupId><artifactId>orc-core</artifactId></exclusion>
+      </exclusions>
+    </dependency>
+    <!-- DbNotificationListener moved here in Hive 3 -->
+    <dependency>
+      <groupId>org.apache.hive.hcatalog</groupId>
+      <artifactId>hive-hcatalog-server-extensions</artifactId>
+      <version>${hive.version}</version>
+    </dependency>
+    <!-- Notification log backing store -->
+    <dependency>
+      <groupId>org.apache.derby</groupId>
+      <artifactId>derby</artifactId>
+      <version>10.14.2.0</version>
+    </dependency>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <version>1.7.36</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <version>3.7.1</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>

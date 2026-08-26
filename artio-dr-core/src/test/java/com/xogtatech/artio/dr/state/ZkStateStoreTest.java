@@ -1,0 +1,192 @@
+/*
+ * Copyright 2026 xogtatech.com
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+package com.xogtatech.artio.dr.state;
+
+import com.xogtatech.artio.dr.common.DaemonPhase;
+import com.xogtatech.artio.dr.common.Watermarks;
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.CuratorFrameworkFactory;
+import org.apache.curator.retry.RetryOneTime;
+import org.apache.curator.test.TestingServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Integration tests for {@link ZkStateStore} against a real in-process ZooKeeper
+ * via {@code curator-test}. No mocking — the whole point of the state store is
+ * its interaction with ZK semantics, so we test that for real.
+ */
+class ZkStateStoreTest {
+
+    private TestingServer      zk;
+    private CuratorFramework   curator;
+    private ZkStateStore       store;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        zk = new TestingServer();
+        curator = CuratorFrameworkFactory.builder()
+                .connectString(zk.getConnectString())
+                .namespace("artio/dr/test")
+                .retryPolicy(new RetryOneTime(100))
+                .build();
+        curator.start();
+        curator.blockUntilConnected();
+        store = new ZkStateStore(curator);
+        store.start();
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        if (curator != null) curator.close();
+        if (zk != null) zk.close();
+    }
+
+    @Test
+    void readsUninitializedWatermarksWhenAbsent() throws Exception {
+        Watermarks w = store.readWatermarks();
+        assertThat(w.isInitialized()).isFalse();
+        assertThat(w.getLastHdfsTxId()).isEqualTo(Watermarks.UNINITIALIZED);
+        assertThat(w.getLastHmsEventId()).isEqualTo(Watermarks.UNINITIALIZED);
+    }
+
+    @Test
+    void roundTripsWatermarksThroughZk() throws Exception {
+        Watermarks original = Watermarks.uninitialized()
+                .withHdfsTxId(12345L)
+                .withHmsEventId(678L);
+        store.writeWatermarks(original);
+
+        Watermarks read = store.readWatermarks();
+        assertThat(read.getLastHdfsTxId()).isEqualTo(12345L);
+        assertThat(read.getLastHmsEventId()).isEqualTo(678L);
+        assertThat(read.isInitialized()).isTrue();
+    }
+
+    // ── Regression: concurrent watermark advancement must not lose updates ──
+
+    /**
+     * Regression: the HDFS poller and HMS poller both checkpoint through this
+     * store. The old read-then-write pattern raced: two threads could both
+     * read the same watermarks and each write back only its own stream's
+     * advance, silently reverting the other's. The atomic advance methods
+     * plus the internal lock must preserve BOTH streams' progress.
+     */
+    @Test
+    void concurrentAdvancesDoNotLoseUpdates() throws Exception {
+        store.writeWatermarks(Watermarks.uninitialized());
+
+        int iterations = 200;
+        Thread hdfsThread = new Thread(() -> {
+            for (long i = 1; i <= iterations; i++) {
+                try { store.advanceHdfsTxId(i); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }
+        }, "test-hdfs-poller");
+        Thread hmsThread = new Thread(() -> {
+            for (long i = 1; i <= iterations; i++) {
+                try { store.advanceHmsEventId(i); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }
+        }, "test-hms-poller");
+
+        hdfsThread.start();
+        hmsThread.start();
+        hdfsThread.join(30_000);
+        hmsThread.join(30_000);
+
+        Watermarks final_ = store.readWatermarks();
+        assertThat(final_.getLastHdfsTxId())
+                .as("HDFS watermark must reach %d despite concurrent HMS advances", iterations)
+                .isEqualTo(iterations);
+        assertThat(final_.getLastHmsEventId())
+                .as("HMS watermark must reach %d despite concurrent HDFS advances", iterations)
+                .isEqualTo(iterations);
+    }
+
+    /** Watermark advances are monotonic — a stale/lower value must be ignored. */
+    @Test
+    void advancesAreMonotonic() throws Exception {
+        store.writeWatermarks(Watermarks.uninitialized());
+        store.advanceHdfsTxId(100);
+        store.advanceHdfsTxId(50);    // stale — must not regress
+        store.advanceHmsEventId(200);
+        store.advanceHmsEventId(150); // stale — must not regress
+
+        Watermarks w = store.readWatermarks();
+        assertThat(w.getLastHdfsTxId()).isEqualTo(100);
+        assertThat(w.getLastHmsEventId()).isEqualTo(200);
+    }
+
+    @Test
+    void phaseDefaultsToStartingWhenAbsent() throws Exception {
+        assertThat(store.readPhase()).isEqualTo(DaemonPhase.STARTING);
+    }
+
+    @Test
+    void phaseTransitionsAreDurable() throws Exception {
+        store.writePhase(DaemonPhase.SEEDING);
+        assertThat(store.readPhase()).isEqualTo(DaemonPhase.SEEDING);
+
+        store.writePhase(DaemonPhase.LIVE);
+        assertThat(store.readPhase()).isEqualTo(DaemonPhase.LIVE);
+    }
+
+    @Test
+    void sparkAppIdLifecycle() throws Exception {
+        assertThat(store.readSparkAppId()).isNull();
+
+        store.writeSparkAppId("application_1700000000000_0042");
+        assertThat(store.readSparkAppId()).isEqualTo("application_1700000000000_0042");
+
+        store.clearSparkAppId();
+        assertThat(store.readSparkAppId()).isNull();
+
+        // idempotent clear
+        store.clearSparkAppId();
+    }
+
+    @Test
+    void acidExclusionsAreIdempotentAndCountable() throws Exception {
+        assertThat(store.countAcidExcluded()).isZero();
+        assertThat(store.isAcidExcluded("db1", "legacy_acid")).isFalse();
+
+        store.markAcidExcluded("db1", "legacy_acid");
+        assertThat(store.isAcidExcluded("db1", "legacy_acid")).isTrue();
+        assertThat(store.countAcidExcluded()).isEqualTo(1);
+
+        // Idempotent — marking again should not raise or inflate count
+        store.markAcidExcluded("db1", "legacy_acid");
+        assertThat(store.countAcidExcluded()).isEqualTo(1);
+
+        store.markAcidExcluded("db1", "another_acid");
+        store.markAcidExcluded("db2", "yet_another");
+        assertThat(store.countAcidExcluded()).isEqualTo(3);
+    }
+
+    @Test
+    void stateSurvivesFreshStoreInstance() throws Exception {
+        store.writeWatermarks(Watermarks.uninitialized()
+                .withHdfsTxId(9999L).withHmsEventId(111L));
+        store.writePhase(DaemonPhase.LIVE);
+        store.markAcidExcluded("db", "t");
+
+        // Simulate daemon restart: new store on same Curator+ZK namespace
+        ZkStateStore fresh = new ZkStateStore(curator);
+        fresh.start();
+
+        assertThat(fresh.readWatermarks().getLastHdfsTxId()).isEqualTo(9999L);
+        assertThat(fresh.readPhase()).isEqualTo(DaemonPhase.LIVE);
+        assertThat(fresh.isAcidExcluded("db", "t")).isTrue();
+    }
+}

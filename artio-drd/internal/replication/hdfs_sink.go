@@ -1,0 +1,369 @@
+package replication
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"path"
+	"time"
+
+	"github.com/colinmarc/hdfs/v2"
+)
+
+type HDFSFileSystem interface {
+	Open(string) (io.ReadCloser, error)
+	Create(string) (io.WriteCloser, error)
+	MkdirAll(string, os.FileMode) error
+	RemoveAll(string) error
+	Rename(string, string) error
+	Stat(string) (os.FileInfo, error)
+	ReadDir(string) ([]os.FileInfo, error)
+	Chmod(string, os.FileMode) error
+	Chown(string, string, string) error
+	Chtimes(string, time.Time, time.Time) error
+}
+
+type HDFSClientAdapter struct {
+	Client *hdfs.Client
+}
+
+func (adapter HDFSClientAdapter) Open(name string) (io.ReadCloser, error) {
+	return adapter.Client.Open(name)
+}
+
+func (adapter HDFSClientAdapter) Create(name string) (io.WriteCloser, error) {
+	writer, err := adapter.Client.Create(name)
+	if err != nil {
+		return nil, err
+	}
+	return &replicatingWriter{FileWriter: writer}, nil
+}
+
+func (adapter HDFSClientAdapter) MkdirAll(name string, mode os.FileMode) error {
+	return adapter.Client.MkdirAll(name, mode)
+}
+
+func (adapter HDFSClientAdapter) RemoveAll(name string) error { return adapter.Client.RemoveAll(name) }
+func (adapter HDFSClientAdapter) Rename(oldPath, newPath string) error {
+	return adapter.Client.Rename(oldPath, newPath)
+}
+func (adapter HDFSClientAdapter) Stat(name string) (os.FileInfo, error) {
+	return adapter.Client.Stat(name)
+}
+func (adapter HDFSClientAdapter) ReadDir(name string) ([]os.FileInfo, error) {
+	return adapter.Client.ReadDir(name)
+}
+func (adapter HDFSClientAdapter) Chmod(name string, mode os.FileMode) error {
+	return adapter.Client.Chmod(name, mode)
+}
+func (adapter HDFSClientAdapter) Chown(name, user, group string) error {
+	return adapter.Client.Chown(name, user, group)
+}
+func (adapter HDFSClientAdapter) Chtimes(name string, accessTime, modificationTime time.Time) error {
+	return adapter.Client.Chtimes(name, accessTime, modificationTime)
+}
+
+type replicatingWriter struct {
+	*hdfs.FileWriter
+}
+
+func (writer *replicatingWriter) Close() error {
+	for attempt := 0; attempt < 20; attempt++ {
+		err := writer.FileWriter.Close()
+		if err == nil || !hdfs.IsErrReplicating(err) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return errors.New("HDFS block replication did not complete")
+}
+
+type HDFSSink struct {
+	Source     HDFSFileSystem
+	Target     HDFSFileSystem
+	TargetRoot string
+
+	// Name labels this sink's bytes on the metrics endpoint. Observer is
+	// optional; both are unused when it is nil.
+	Name     string
+	Observer Observer
+}
+
+func (sink HDFSSink) Apply(ctx context.Context, operation Operation) error {
+	if sink.Source == nil || sink.Target == nil {
+		return errors.New("source and target HDFS clients are required")
+	}
+	// Normalised once, here, so every branch below works in cluster-local
+	// terms. The daemon reads from exactly one primary, so an authority on an
+	// incoming path names that primary and carries no information the client
+	// needs — while leaving it in place both misdirects the read and folds the
+	// cluster name into the DR namespace.
+	operation.SourcePath = hdfsPathOf(operation.SourcePath)
+	operation.DestPath = hdfsPathOf(operation.DestPath)
+	switch operation.Kind {
+	case OperationCopy:
+		return sink.copy(ctx, operation)
+	case OperationDelete:
+		return ignoreNotExist(sink.Target.RemoveAll(sink.targetPath(operation.SourcePath)))
+	case OperationMkdir:
+		return sink.Target.MkdirAll(sink.targetPath(operation.DestPath), 0o755)
+	case OperationRename:
+		return sink.rename(ctx, operation)
+	case OperationSetAttrs:
+		return sink.setAttrs(operation.SourcePath)
+	case OperationSubtreeSync:
+		return sink.syncSubtree(ctx, operation)
+	default:
+		return fmt.Errorf("unsupported HDFS operation %s", operation.Kind)
+	}
+}
+
+func (sink HDFSSink) syncSubtree(ctx context.Context, operation Operation) error {
+	info, err := sink.Source.Stat(operation.SourcePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat subtree source %s: %w", operation.SourcePath, err)
+	}
+	if !info.IsDir() {
+		return sink.copy(ctx, Operation{TxID: operation.TxID, Kind: OperationCopy, SourcePath: operation.SourcePath, FileSize: info.Size()})
+	}
+	if err := sink.Target.MkdirAll(sink.targetPath(operation.SourcePath), info.Mode().Perm()); err != nil {
+		return err
+	}
+	children, err := sink.Source.ReadDir(operation.SourcePath)
+	if err != nil {
+		return fmt.Errorf("list subtree source %s: %w", operation.SourcePath, err)
+	}
+	for _, child := range children {
+		childPath := path.Join(operation.SourcePath, child.Name())
+		if err := sink.syncSubtree(ctx, Operation{TxID: operation.TxID, Kind: OperationSubtreeSync, SourcePath: childPath}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (sink HDFSSink) setAttrs(sourcePath string) error {
+	info, err := sink.Source.Stat(sourcePath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat metadata source %s: %w", sourcePath, err)
+	}
+	targetPath := sink.targetPath(sourcePath)
+	// Attribute stamping is best-effort, matching the documented contract and
+	// the Java engine: setOwner/setPermission are superuser-only on HDFS, and
+	// non-superuser DR principals are a supported deployment. A denied
+	// attribute must degrade to a log, never halt replication.
+	if err := sink.Target.Chmod(targetPath, info.Mode().Perm()); err != nil {
+		logAttrFailure("chmod", targetPath, err)
+	}
+	if owner, ok := info.(interface {
+		Owner() string
+		OwnerGroup() string
+	}); ok {
+		if err := sink.Target.Chown(targetPath, owner.Owner(), owner.OwnerGroup()); err != nil {
+			logAttrFailure("chown", targetPath, err)
+		}
+	}
+	accessTime := info.ModTime()
+	if accessed, ok := info.(interface{ AccessTime() time.Time }); ok {
+		accessTime = accessed.AccessTime()
+	}
+	if err := sink.Target.Chtimes(targetPath, accessTime, info.ModTime()); err != nil {
+		logAttrFailure("chtimes", targetPath, err)
+	}
+	return nil
+}
+
+// logAttrFailure reports a best-effort attribute failure without failing the
+// operation. Wired to the standard Go logger; the daemon's structured logging
+// can replace this later without touching the sink contract.
+func logAttrFailure(operation, targetPath string, err error) {
+	log.Printf("artio-dr: SET_ATTRS %s denied for %s: %v (continuing — attribute replication is best-effort)", operation, targetPath, err)
+}
+
+func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
+	source, err := sink.Source.Open(operation.SourcePath)
+	if err != nil {
+		// A source the primary confirms is gone is a skip, not a failure:
+		// `hdfs dfs -put` streams through a ._COPYING_ staging name whose
+		// CLOSE precedes the rename into place, and a delete landing inside
+		// the same window removes files outright. The superseding RENAME or
+		// UNLINK later in this stream converges the target either way.
+		// Absence is verified against the primary rather than inferred from
+		// the error, so a permissions or network failure still fails the
+		// batch — matching the Java engine's and ObjectSink's semantics.
+		if sink.sourceConfirmedGone(operation.SourcePath) {
+			log.Printf("artio-dr: COPY %s skipped — the primary confirms the path no longer exists "+
+				"(a later event in this stream supersedes it)", operation.SourcePath)
+			return nil
+		}
+		return fmt.Errorf("open source %s: %w", operation.SourcePath, err)
+	}
+	defer source.Close()
+
+	targetPath := sink.targetPath(operation.SourcePath)
+	temporaryPath := fmt.Sprintf("%s.artio-tx-%d", targetPath, operation.TxID)
+	if err := sink.Target.MkdirAll(path.Dir(targetPath), 0o755); err != nil {
+		return fmt.Errorf("create target parent: %w", err)
+	}
+	if err := ignoreNotExist(sink.Target.RemoveAll(temporaryPath)); err != nil {
+		return fmt.Errorf("clear temporary target: %w", err)
+	}
+	target, err := sink.Target.Create(temporaryPath)
+	if err != nil {
+		return fmt.Errorf("create temporary target %s: %w", temporaryPath, err)
+	}
+	written, copyErr := io.Copy(target, &contextReader{ctx: ctx, reader: source})
+	closeErr := target.Close()
+	if copyErr != nil {
+		_ = sink.Target.RemoveAll(temporaryPath)
+		return fmt.Errorf("copy %s: %w", operation.SourcePath, copyErr)
+	}
+	if closeErr != nil {
+		_ = sink.Target.RemoveAll(temporaryPath)
+		return fmt.Errorf("close temporary target: %w", closeErr)
+	}
+	if err := sink.verifyLanded(temporaryPath, written); err != nil {
+		_ = sink.Target.RemoveAll(temporaryPath)
+		return err
+	}
+	if err := sink.commitCopy(temporaryPath, targetPath, operation.TxID); err != nil {
+		return err
+	}
+	// Counted after the commit, so the total reflects bytes that are actually
+	// readable at the target rather than bytes pushed at it.
+	observe(sink.Observer).BytesTransferred(sink.Name, written)
+	return nil
+}
+
+// verifyLanded confirms the target holds every byte that was read.
+//
+// Block checksums cannot serve here: when the two sites hold different
+// encryption keys the ciphertext differs by design, which is why distcp needs
+// -skipcrccheck for a key-disjoint copy. Length survives, because HDFS
+// transparent encryption preserves it, so the comparison is still meaningful.
+//
+// The read count is the reference rather than the source's current size: the
+// primary moves while replication runs behind it, and a file appended to since
+// the event was raised is not a fault.
+func (sink HDFSSink) verifyLanded(temporaryPath string, written int64) error {
+	info, err := sink.Target.Stat(temporaryPath)
+	if err != nil {
+		return fmt.Errorf("stat copied %s: %w", temporaryPath, err)
+	}
+	if info.Size() != written {
+		return fmt.Errorf(
+			"copy %s landed short: read %d bytes, target holds %d",
+			temporaryPath, written, info.Size())
+	}
+	return nil
+}
+
+// sourceConfirmedGone asks the primary whether a path really is absent. Any
+// stat error other than NotExist keeps the failure fatal — an unverifiable
+// absence must never be waved through as a vanished file.
+func (sink HDFSSink) sourceConfirmedGone(sourcePath string) bool {
+	_, err := sink.Source.Stat(sourcePath)
+	return os.IsNotExist(err)
+}
+
+func (sink HDFSSink) commitCopy(temporaryPath, targetPath string, txID int64) error {
+	backupPath := fmt.Sprintf("%s.artio-prev-tx-%d", targetPath, txID)
+	if err := ignoreNotExist(sink.Target.RemoveAll(backupPath)); err != nil {
+		return fmt.Errorf("clear target backup: %w", err)
+	}
+	hadTarget := false
+	if _, err := sink.Target.Stat(targetPath); err == nil {
+		hadTarget = true
+		if err := sink.Target.Rename(targetPath, backupPath); err != nil {
+			return fmt.Errorf("preserve previous target: %w", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect previous target: %w", err)
+	}
+	if err := sink.Target.Rename(temporaryPath, targetPath); err != nil {
+		if hadTarget {
+			if rollbackErr := sink.Target.Rename(backupPath, targetPath); rollbackErr != nil {
+				return fmt.Errorf("commit target: %v; rollback previous target: %w", err, rollbackErr)
+			}
+		}
+		return fmt.Errorf("commit target %s: %w", targetPath, err)
+	}
+	if hadTarget {
+		if err := ignoreNotExist(sink.Target.RemoveAll(backupPath)); err != nil {
+			return fmt.Errorf("remove target backup: %w", err)
+		}
+	}
+	return nil
+}
+
+func (sink HDFSSink) rename(ctx context.Context, operation Operation) error {
+	sourcePath := sink.targetPath(operation.SourcePath)
+	destinationPath := sink.targetPath(operation.DestPath)
+	if err := sink.Target.MkdirAll(path.Dir(destinationPath), 0o755); err != nil {
+		return err
+	}
+	if err := sink.Target.Rename(sourcePath, destinationPath); err != nil {
+		if _, sourceErr := sink.Target.Stat(sourcePath); !os.IsNotExist(sourceErr) {
+			return err
+		}
+		if _, destinationErr := sink.Target.Stat(destinationPath); destinationErr == nil {
+			// Already renamed — a replay of an operation that landed before the
+			// watermark advanced.
+			return nil
+		}
+		// Neither path is on the target: the source was never copied here.
+		//
+		// That is reachable in normal operation. `hdfs dfs -put` writes to a
+		// "._COPYING_" name and renames it into place, and that staging name is
+		// filtered out — so the file arrives as a SUBTREE_SYNC of the
+		// destination. If the file is renamed again on the primary before the
+		// daemon replays that sync, the sync finds nothing and correctly skips,
+		// and this rename then has no source to move.
+		//
+		// The data is at the destination on the primary, so copy it from there.
+		// syncSubtree already does the right thing for a file, a directory, or
+		// a path that has since vanished too.
+		return sink.syncSubtree(ctx, Operation{
+			TxID:       operation.TxID,
+			Kind:       OperationSubtreeSync,
+			SourcePath: operation.DestPath,
+		})
+	}
+	return nil
+}
+
+func (sink HDFSSink) targetPath(sourcePath string) string {
+	// Cluster-local first: path.Join would otherwise fold a qualified source
+	// into the target namespace as "/root/hdfs:/nn:8020/warehouse/x".
+	return path.Join("/", sink.TargetRoot, hdfsPathOf(sourcePath))
+}
+
+func ignoreNotExist(err error) error {
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (reader *contextReader) Read(payload []byte) (int, error) {
+	select {
+	case <-reader.ctx.Done():
+		return 0, reader.ctx.Err()
+	default:
+		return reader.reader.Read(payload)
+	}
+}

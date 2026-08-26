@@ -1,0 +1,161 @@
+# ════════════════════════════════════════════════════════════════════════════
+# Artio DR — Dual Cluster Configuration (Primary + DR)
+# Docker Compose Environment
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    # ── Source cluster (Primary) ───────────────────────────────────────────────────
+    primary:
+      namenode:   hdfs://primary-nn:8020
+      hms:        thrift://primary-hms:9083
+      nameservice: primary-ns
+      kmsUrl:     https://primary-kms:16000/kms
+      kmsSpn:     HTTP/primary-kms@EXAMPLE.COM
+
+    # ── HDFS event source ────────────────────────────────────────────────
+    eventSource:
+      kind: EDIT_LOG
+      pollIntervalMs: 1000
+      hmsBatchSize: 1000
+      journalNodes:
+        - primary-jn:8485
+
+    # ── Target sinks ─────────────────────────────────────────────────────
+    sinks:
+      # Traditional HDFS DR target with KEY-DISJOINT ENCRYPTION
+      - name: dr-cluster-primary
+        copy:
+          kind:         HDFS
+          namenode:     hdfs://dr-nn:8020
+          sourcePrefix: hdfs://primary-nn:8020
+          targetRoot:   /mirror/primary
+          # Go key-disjoint encryption settings (fail closed when required):
+          kmsUrl:            https://dr-kms:16000/kms
+          kmsSpn:            HTTP/dr-kms@EXAMPLE.COM
+          requireEncryption: true
+          hadoop.artio.dr.sink.ezCheckPath:   hdfs://dr-nn:8020/warehouse
+          hadoop.artio.dr.sink.expectedEzKey: dr-warehouse-key
+        metadata:
+          kind:         HMS
+          hms:          thrift://dr-hms:9083
+          locationMode: RELATIVE
+          stripAuthorities: [primary-ns, dr-ns]
+
+      # Cold backup to S3 (optional - requires AWS credentials)
+      # - name: s3-cold-backup
+      #   copy:
+      #     kind:         S3
+      #     bucket:       artio-backup-prod
+      #     prefix:       primary-prod/
+      #     sourcePrefix: hdfs://primary-nn:8020
+      #     region:       us-east-1
+      #     hadoop.artio.dr.sink.writeMode:       WORM
+      #     hadoop.artio.dr.sink.wormJournalDir:  s3a://artio-backup-prod/_artio_worm_journal
+      #   metadata:
+      #     kind:           MANIFEST
+      #     manifestPrefix: s3a://artio-backup-prod/_manifests/
+
+    # ── Spark dispatch engine ────────────────────────────────────────────
+    spark:
+      master:     yarn
+      deployMode: client
+      windowMs: 1800000                   # 30 minutes
+      yarnQueue:  artio_dr
+      maxExecutors: 50
+      bandwidthMbPerExecutor: 50
+      partitionConcurrency: 4
+
+    # ── Audit subsystem ──────────────────────────────────────────────────
+    audit:
+      enabled: true
+      mode: SHARED_WITH_HMS
+      jdbcUrl:  jdbc:postgresql://postgres:5432/artio_dr
+      username: hive
+      password: "${ARTIO_DR_DB_PASSWORD}"
+      schema: artio_dr
+      poolSize: 2
+      borrowTimeoutMs: 5000
+      queueCapacity: 100000
+      flushMaxRows: 1000
+      flushIntervalMs: 1000
+      inlineFailureThreshold: 50
+      spill:
+        enabled: true
+        dir: /artio-dr/audit-spill
+
+    # ── ZooKeeper ────────────────────────────────────────────────────────
+    zk:
+      connect: zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    # ── HDFS work directory (daemon state) ───────────────────────────────
+    hdfs:
+      workDir: /artio-dr
+
+    # ── Delay buffer (ordering + batching; every op replicated) ──────────
+    delay:
+      windowMs: 300000
+      overrides:
+        ingest_db: 120000
+        warehouse: 600000
+
+    correlation:
+      windowMs: 5000
+
+    checkpoint:
+      intervalEvents: 100
+      intervalMs: 1000
+
+    # ── Catch-up subsystem (three-path) ──────────────────────────────────
+    catchup:
+      fsimage:
+        stagingDir: /artio-dr/seed-stage
+        includePaths: [/warehouse, /user/hive/warehouse]
+        excludePaths: [/tmp, /user/hive/warehouse/_temporary]
+      editLog:
+        source: STANDBY_NN_DIR
+        standbyNameNodeEditsDir: hdfs://primary-nn:8020/dfs/nn/current
+        stagingDir: /artio-dr/editlog-stage
+        segmentsPerBatch: 8
+      distcp:
+        enabled: true
+        bandwidthMb: 100
+        mappers: 50
+
+    # ── HMS behaviour ────────────────────────────────────────────────────
+    hms:
+      acidAction: SKIP_AND_ALERT
+
+    # ── Admin + metrics ──────────────────────────────────────────────────
+    admin:
+      httpPort: 8080
+
+    metrics:
+      port: 9090
+
+    # ── Vault (credential resolution) ────────────────────────────────────
+    # vault:
+    #   addr: https://vault.example.com:8200
+    #   authMethod: APPROLE
+    #   roleIdFile: /etc/artio-dr/vault/role_id
+    #   secretIdFile: /etc/artio-dr/vault/secret_id
+
+    # ── Kerberos ─────────────────────────────────────────────────────────
+    kerberos:
+      principal: artio-dr/_HOST@EXAMPLE.COM
+      keytab: /etc/security/keytabs/artio-dr.service.keytab
+      krb5Conf: /etc/krb5.conf
+
+    # ── Preparation-stage path filter ────────────────────────────────────
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+        - "/user/hive/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/user/hive/warehouse/_temporary/**"
+        - "/user/hive/warehouse/*/.hive-staging/**"

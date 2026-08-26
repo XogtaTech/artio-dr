@@ -1,0 +1,65 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# artio-drd (Go) — ADLS Gen2 sink
+#
+# A second daemon instance replicating the same primary into an Azure Data Lake
+# container instead of a DR HDFS cluster. It runs on its own ZooKeeper namespace
+# so it does not contend with the HDFS-sink daemon for leadership — the two are
+# independent mirrors of one source, not two halves of one mirror.
+#
+# The endpoint points at Azurite. Against a real account, drop `endpoint` and
+# the client derives https://<account>.blob.core.windows.net.
+#
+#   docker compose -f docker/test/docker-compose.yml --profile drd-adls up -d
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+
+    eventSource:
+      pollIntervalMs: 1000
+
+    sinks:
+      - name: adls-cold
+        copy:
+          kind:      ADLS
+          account:   devstoreaccount1
+          container: artio-dr
+          prefix:    primary-prod
+          # Emulator only. A real deployment omits this and authenticates with
+          # authType: oauth plus a service principal, which is the default.
+          endpoint:   http://artio-azurite:10000/devstoreaccount1
+          authType:   sharedKey
+          # Azurite's published development key. Real credentials belong in the
+          # environment (AZURE_STORAGE_KEY) or a secret store, never in YAML.
+          accountKey: Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==
+          sourcePrefix: hdfs://primary-nn:8020
+          # Server-side rename over the DFS endpoint. On a hierarchical-namespace
+          # account a renamed directory becomes one metadata call instead of a
+          # full re-copy — the difference between seconds and hours for a large
+          # table. Off here because Azurite has no DFS endpoint: the client
+          # detects that, logs it once, and falls back to copy-then-delete.
+          #
+          # Enable against a real hierarchical-namespace account, where the
+          # DFS endpoint renames a whole subtree as one metadata operation.
+          # Not yet validated against a live HNS account.
+          atomicRename: false
+
+    zk:
+      connect:   zookeeper:2181
+      namespace: /artio/dr-adls
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    admin:
+      httpPort: 8080
+
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/warehouse/**/_temporary/**"
+        - "/warehouse/**/*._COPYING_"

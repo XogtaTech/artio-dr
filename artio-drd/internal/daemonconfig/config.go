@@ -1,0 +1,583 @@
+package daemonconfig
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	defaultAdminPort      = 8080
+	defaultSessionTimeout = 15 * time.Second
+	defaultConnectTimeout = 10 * time.Second
+	defaultCopyWorkers    = 8
+)
+
+type Config struct {
+	Artio struct {
+		DR DRConfig `yaml:"dr"`
+	} `yaml:"artio"`
+}
+
+type DRConfig struct {
+	Primary     PrimaryConfig     `yaml:"primary"`
+	EventSource EventSourceConfig `yaml:"eventSource"`
+	Sinks       []SinkConfig      `yaml:"sinks"`
+	Kerberos    KerberosConfig    `yaml:"kerberos"`
+	Filter      FilterConfig      `yaml:"filter"`
+	ZK          ZKConfig          `yaml:"zk"`
+	Admin       AdminConfig       `yaml:"admin"`
+}
+
+type PrimaryConfig struct {
+	NameNode string `yaml:"namenode"`
+	HMS      string `yaml:"hms"`
+	// HMSSPN is the metastore's Kerberos service principal, used only when
+	// kerberos credentials are configured. Defaults to hive/<host>@<realm>
+	// derived from primary.hms and the daemon principal.
+	HMSSPN      string `yaml:"hmsSpn"`
+	NameService string `yaml:"nameservice"`
+	KMSURL      string `yaml:"kmsUrl"`
+	KMSSPN      string `yaml:"kmsSpn"`
+}
+
+type EventSourceConfig struct {
+	PollIntervalMS int           `yaml:"pollIntervalMs"`
+	PollInterval   time.Duration `yaml:"-"`
+	HMSBatchSize   int           `yaml:"hmsBatchSize"`
+
+	// CopyWorkers is how many file operations of one HDFS batch run at once.
+	// Operations on the same path stay strictly ordered; SUBTREE_SYNC is a
+	// barrier. Zero means the default of 8; one restores serial application.
+	CopyWorkers int `yaml:"copyWorkers"`
+
+	// MetadataGateMS bounds how stale the data plane may be before HMS replay
+	// pauses (metadata-after-data ordering). Zero defaults to three poll
+	// intervals; a negative value disables the gate entirely.
+	MetadataGateMS int           `yaml:"metadataGateMs"`
+	MetadataGate   time.Duration `yaml:"-"`
+
+	// DelayWindowMS holds each operation for a window before it is applied,
+	// matching the Java engine's delay.windowMs. The window lets a file settle
+	// so it crosses once in its final state, groups a burst into one dispatch,
+	// and drops work superseded inside it — most importantly the `._COPYING_`
+	// staging files every put and DistCp writes, whose bytes would otherwise
+	// cross to a path that never exists on DR.
+	//
+	// Zero applies each batch as it is read, which is what this daemon did
+	// before the buffer existed.
+	DelayWindowMS int           `yaml:"delayWindowMs"`
+	DelayWindow   time.Duration `yaml:"-"`
+}
+
+type SinkConfig struct {
+	Name string `yaml:"name"`
+	// Filter selects which paths reach this sink. Omitted, the sink takes
+	// everything the cluster-wide filter admits.
+	//
+	// This is what lets one tree go to Azure and another to GCS while both
+	// also go to the DR cluster: three sinks, two of them narrowed, one left
+	// open. Sinks may overlap freely.
+	Filter   FilterConfig       `yaml:"filter"`
+	Copy     HDFSCopyConfig     `yaml:"copy"`
+	Metadata MetadataSinkConfig `yaml:"metadata"`
+}
+
+// HasFilter reports whether this sink narrows what it takes.
+func (sink SinkConfig) HasFilter() bool {
+	return len(sink.Filter.IncludeGlobs) > 0 || len(sink.Filter.ExcludeGlobs) > 0
+}
+
+// CopyConfig is discriminated by Kind. HDFS uses the namenode/KMS fields; the
+// object-store kinds use the bucket fields. Keeping one struct matches the
+// engine's flat per-sink option bag and keeps the YAML shape identical across
+// both tiers.
+type HDFSCopyConfig struct {
+	// Kind is HDFS, S3, S3COMPAT, GCS or ADLS. S3 and S3COMPAT share one
+	// client; GCS can use it too, over the HMAC interoperability endpoint, or
+	// its own native JSON-API client; ADLS Gen2 has its own. All of them drive
+	// the same sink, so the object layout is identical whichever is chosen.
+	Kind              string `yaml:"kind"`
+	NameNode          string `yaml:"namenode"`
+	TargetRoot        string `yaml:"targetRoot"`
+	KMSURL            string `yaml:"kmsUrl"`
+	KMSSPN            string `yaml:"kmsSpn"`
+	RequireEncryption bool   `yaml:"requireEncryption"`
+	// ExpectedEZKey is the DR zone's KMS key name. Set it to prove the target
+	// zone is the intended one: requireEncryption only proves a zone exists,
+	// so a DR zone rebuilt against the primary's key would otherwise pass as
+	// key-disjoint. Matches the Spark sink's expectedEzKey.
+	ExpectedEZKey string `yaml:"expectedEzKey"`
+
+	// ── object-store kinds ────────────────────────────────────────────────
+	Bucket   string `yaml:"bucket"`
+	Prefix   string `yaml:"prefix"`
+	Endpoint string `yaml:"endpoint"`
+	Region   string `yaml:"region"`
+	// PathStyle addresses objects as <endpoint>/<bucket>/<key>. Required by
+	// MinIO and most S3-compatible stores; defaulted on for those kinds.
+	PathStyle *bool `yaml:"pathStyle"`
+	// SourcePrefix is stripped from HDFS paths when building object keys.
+	// Defaults to primary.namenode.
+	SourcePrefix string `yaml:"sourcePrefix"`
+
+	AccessKeyID     string `yaml:"accessKeyId"`
+	SecretAccessKey string `yaml:"secretAccessKey"`
+	SessionToken    string `yaml:"sessionToken"`
+
+	// ── ADLS Gen2 ─────────────────────────────────────────────────────────
+	// Option names match the engine's Azure sink so one YAML shape describes a
+	// target for either tier.
+	Account   string `yaml:"account"`
+	Container string `yaml:"container"`
+	// AuthType is oauth (default), sharedKey or sas.
+	AuthType   string `yaml:"authType"`
+	AccountKey string `yaml:"accountKey"`
+	SASToken   string `yaml:"sasToken"`
+
+	TenantID     string `yaml:"tenantId"`
+	ClientID     string `yaml:"clientId"`
+	ClientSecret string `yaml:"clientSecret"`
+
+	// ── GCS ───────────────────────────────────────────────────────────────
+	// ProjectId is carried for parity with the engine's GCS sink; the data
+	// path does not need it, since a bucket already identifies its project.
+	ProjectId string `yaml:"projectId"`
+	// ServiceAccountKey is a path to a service-account JSON key file, the same
+	// option the engine's GCS sink takes.
+	ServiceAccountKey string `yaml:"serviceAccountKey"`
+
+	// WriteMode is OVERWRITE (default) or WORM. WORM never overwrites, renames
+	// or deletes, which is what an immutability policy requires.
+	WriteMode string `yaml:"writeMode"`
+	// AtomicRename lets a store that supports server-side rename use it. Only
+	// ADLS Gen2 on a hierarchical-namespace account does; everything else
+	// ignores it and keeps copy-then-delete.
+	AtomicRename bool `yaml:"atomicRename"`
+	// WormJournalPrefix is required in WORM mode: deletes and renames cannot
+	// touch an object, so the journal is their only record.
+	WormJournalPrefix string `yaml:"wormJournalPrefix"`
+	// WormJournalSpoolDir, when set, mirrors every journal entry to a local
+	// fsynced file as it is recorded, so a hard kill within the flush interval
+	// cannot lose the record of deletes and renames.
+	WormJournalSpoolDir string `yaml:"wormJournalSpoolDir"`
+}
+
+// IsObjectStore reports whether this sink targets an object store rather than
+// a second HDFS cluster.
+func (c HDFSCopyConfig) IsObjectStore() bool {
+	switch strings.ToUpper(strings.TrimSpace(c.Kind)) {
+	case "S3", "S3COMPAT", "GCS", "ADLS":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsADLS reports whether this sink speaks the Azure Blob API rather than S3.
+func (c HDFSCopyConfig) IsADLS() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Kind), "ADLS")
+}
+
+// IsGCS reports whether this sink targets Google Cloud Storage, by either API.
+func (c HDFSCopyConfig) IsGCS() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Kind), "GCS")
+}
+
+// GCSAuthMode resolves how a GCS sink authenticates, mirroring Google's own
+// application-default chain so an existing configuration keeps working without
+// being edited:
+//
+//	explicit authType            wins outright
+//	an HMAC access key           the S3 interoperability path, as before
+//	a service-account key file   the native JSON API
+//	otherwise                    the metadata server, i.e. workload identity
+//
+// Returns "hmac", "serviceaccount", "metadata" or "none".
+func (c HDFSCopyConfig) GCSAuthMode() string {
+	if mode := strings.ToLower(strings.TrimSpace(c.AuthType)); mode != "" {
+		return mode
+	}
+	if c.AccessKeyID != "" {
+		return "hmac"
+	}
+	if c.ServiceAccountKey != "" || os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") != "" {
+		return "serviceaccount"
+	}
+	return "metadata"
+}
+
+// UsesS3Client reports whether this object-store sink is driven by the S3
+// client. GCS is the only kind where that depends on credentials rather than
+// on the kind alone.
+func (c HDFSCopyConfig) UsesS3Client() bool {
+	if !c.IsObjectStore() || c.IsADLS() {
+		return false
+	}
+	if c.IsGCS() {
+		return c.GCSAuthMode() == "hmac"
+	}
+	return true
+}
+
+// IsWORM reports whether the sink writes immutably.
+func (c HDFSCopyConfig) IsWORM() bool {
+	return strings.EqualFold(strings.TrimSpace(c.WriteMode), "WORM")
+}
+
+type MetadataSinkConfig struct {
+	Kind         string `yaml:"kind"`
+	HMS          string `yaml:"hms"`
+	SourcePrefix string `yaml:"sourcePrefix"`
+	// SourceAliases are the other prefixes the same primary answers to — an HA
+	// nameservice alongside a host:port, say. The metastore stores whichever
+	// spelling the writing client used, so a location under an unlisted alias
+	// is copied to DR still naming the primary.
+	SourceAliases    []string `yaml:"sourceAliases"`
+	TargetPrefix     string   `yaml:"targetPrefix"`
+	LocationMode     string   `yaml:"locationMode"`
+	StripAuthorities []string `yaml:"stripAuthorities"`
+}
+
+type KerberosConfig struct {
+	Principal string `yaml:"principal"`
+	Keytab    string `yaml:"keytab"`
+	Krb5Conf  string `yaml:"krb5Conf"`
+}
+
+type FilterConfig struct {
+	IncludeGlobs []string `yaml:"includeGlobs"`
+	ExcludeGlobs []string `yaml:"excludeGlobs"`
+}
+
+type ZKConfig struct {
+	Connect   string `yaml:"connect"`
+	Namespace string `yaml:"namespace"`
+	// DigestAuth is an optional user:password credential. When set, the
+	// session authenticates with ZooKeeper's digest scheme and created nodes
+	// carry a digest ACL rather than world-read-all.
+	DigestAuth          string        `yaml:"digestAuth"`
+	SessionTimeout      time.Duration `yaml:"-"`
+	ConnectionTimeout   time.Duration `yaml:"-"`
+	SessionTimeoutMS    int           `yaml:"sessionTimeoutMs"`
+	ConnectionTimeoutMS int           `yaml:"connectionTimeoutMs"`
+}
+
+type AdminConfig struct {
+	HTTPPort int `yaml:"httpPort"`
+}
+
+func Load(path string) (Config, error) {
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read daemon config: %w", err)
+	}
+	var config Config
+	if err := yaml.Unmarshal(payload, &config); err != nil {
+		return Config{}, fmt.Errorf("decode daemon config: %w", err)
+	}
+	config.applyDefaults()
+	if err := config.validate(); err != nil {
+		return Config{}, err
+	}
+	if err := config.Validate(); err != nil {
+		return Config{}, err
+	}
+	return config, nil
+}
+
+// validateGCSAuth checks that the credentials for the resolved GCS auth mode
+// are present, so a half-configured sink fails at load rather than as a 401
+// against a live bucket.
+func validateGCSAuth(name string, copyCfg HDFSCopyConfig) error {
+	switch copyCfg.GCSAuthMode() {
+	case "hmac":
+		if copyCfg.AccessKeyID == "" || copyCfg.SecretAccessKey == "" {
+			return fmt.Errorf(
+				"sink %s: GCS authType hmac requires accessKeyId and secretAccessKey", name)
+		}
+	case "serviceaccount":
+		if copyCfg.ServiceAccountKey == "" && os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
+			return fmt.Errorf(
+				"sink %s: GCS authType serviceAccount requires serviceAccountKey "+
+					"(or GOOGLE_APPLICATION_CREDENTIALS)", name)
+		}
+	case "metadata":
+		// Nothing to check: the credential lives in the metadata server, and
+		// whether this workload is entitled to it is not knowable from here.
+	case "none":
+		// Sends no credential at all. Real GCS rejects every request, so this
+		// exists only to point the harness at an emulator; it is never a
+		// deployable configuration.
+	default:
+		return fmt.Errorf(
+			"sink %s: GCS authType must be serviceAccount, metadata or hmac (got %q)",
+			name, copyCfg.AuthType)
+	}
+	return nil
+}
+
+// validateAzureAuth checks that the credentials for the selected Azure auth
+// mode are all present. Catching this here rather than on first copy matters:
+// a half-configured service principal otherwise surfaces as a 401 against a
+// live container, which reads like a permissions problem on the Azure side.
+func validateAzureAuth(name string, copyCfg HDFSCopyConfig) error {
+	switch strings.ToLower(strings.TrimSpace(copyCfg.AuthType)) {
+	case "", "oauth":
+		if copyCfg.TenantID == "" || copyCfg.ClientID == "" || copyCfg.ClientSecret == "" {
+			return fmt.Errorf(
+				"sink %s: ADLS authType oauth requires tenantId, clientId and clientSecret",
+				name)
+		}
+	case "sharedkey":
+		if copyCfg.AccountKey == "" {
+			return fmt.Errorf("sink %s: ADLS authType sharedKey requires accountKey", name)
+		}
+	case "sas":
+		if copyCfg.SASToken == "" {
+			return fmt.Errorf("sink %s: ADLS authType sas requires sasToken", name)
+		}
+	default:
+		return fmt.Errorf("sink %s: ADLS authType must be oauth, sharedKey or sas (got %q)",
+			name, copyCfg.AuthType)
+	}
+	return nil
+}
+
+// validate rejects sink configurations that cannot work, rather than letting
+// them fail later against a live bucket.
+func (config *Config) validate() error {
+	for _, sink := range config.Artio.DR.Sinks {
+		if !sink.Copy.IsObjectStore() {
+			continue
+		}
+		if sink.Copy.IsADLS() {
+			if sink.Copy.Account == "" || sink.Copy.Container == "" {
+				return fmt.Errorf("sink %s: ADLS requires account and container", sink.Name)
+			}
+			if err := validateAzureAuth(sink.Name, sink.Copy); err != nil {
+				return err
+			}
+		} else if sink.Copy.Bucket == "" {
+			return fmt.Errorf("sink %s: %s requires a bucket", sink.Name, sink.Copy.Kind)
+		}
+		if sink.Copy.IsGCS() {
+			if err := validateGCSAuth(sink.Name, sink.Copy); err != nil {
+				return err
+			}
+		}
+		if sink.Copy.IsWORM() && sink.Copy.WormJournalPrefix == "" {
+			return fmt.Errorf(
+				"sink %s: writeMode WORM requires wormJournalPrefix — deletes and renames "+
+					"cannot modify an object, so the journal is their only record",
+				sink.Name)
+		}
+	}
+	return nil
+}
+
+func (config *Config) applyDefaults() {
+	dr := &config.Artio.DR
+	if dr.EventSource.PollIntervalMS == 0 {
+		dr.EventSource.PollIntervalMS = 1000
+	}
+	dr.EventSource.PollInterval = time.Duration(dr.EventSource.PollIntervalMS) * time.Millisecond
+	if dr.EventSource.HMSBatchSize == 0 {
+		dr.EventSource.HMSBatchSize = 1000
+	}
+	if dr.EventSource.CopyWorkers == 0 {
+		dr.EventSource.CopyWorkers = defaultCopyWorkers
+	}
+	if dr.EventSource.DelayWindowMS > 0 {
+		dr.EventSource.DelayWindow = time.Duration(dr.EventSource.DelayWindowMS) * time.Millisecond
+	}
+	switch {
+	case dr.EventSource.MetadataGateMS > 0:
+		dr.EventSource.MetadataGate = time.Duration(dr.EventSource.MetadataGateMS) * time.Millisecond
+	case dr.EventSource.MetadataGateMS == 0:
+		dr.EventSource.MetadataGate = 3 * dr.EventSource.PollInterval
+	default:
+		// Negative: the operator disabled the ordering gate.
+		dr.EventSource.MetadataGate = -1
+	}
+	for index := range dr.Sinks {
+		copyCfg := &dr.Sinks[index].Copy
+		if copyCfg.IsObjectStore() {
+			if copyCfg.SourcePrefix == "" {
+				copyCfg.SourcePrefix = dr.Primary.NameNode
+			}
+			if copyCfg.IsADLS() {
+				if strings.TrimSpace(copyCfg.AuthType) == "" {
+					// Matches the engine's Azure sink, and is what enterprise
+					// deployments actually use.
+					copyCfg.AuthType = "oauth"
+				}
+			} else if copyCfg.UsesS3Client() && copyCfg.PathStyle == nil {
+				// AWS proper uses virtual-host addressing; everything else in
+				// this family needs path style. Only meaningful for sinks that
+				// actually go through the S3 client — it is not a concept in
+				// either the Azure or the native GCS API.
+				pathStyle := !strings.EqualFold(strings.TrimSpace(copyCfg.Kind), "S3")
+				copyCfg.PathStyle = &pathStyle
+			}
+		}
+		metadata := &dr.Sinks[index].Metadata
+		if strings.EqualFold(strings.TrimSpace(metadata.Kind), "HMS") {
+			if strings.TrimSpace(metadata.LocationMode) == "" {
+				metadata.LocationMode = "PREFIX"
+			}
+			if strings.EqualFold(metadata.LocationMode, "PREFIX") {
+				if metadata.SourcePrefix == "" {
+					metadata.SourcePrefix = dr.Primary.NameNode
+				}
+				if metadata.TargetPrefix == "" {
+					metadata.TargetPrefix = dr.Sinks[index].Copy.NameNode
+				}
+			}
+		}
+	}
+	if dr.Kerberos.Principal != "" && dr.Kerberos.Krb5Conf == "" {
+		dr.Kerberos.Krb5Conf = "/etc/krb5.conf"
+	}
+	// Derive the metastore SPN from the endpoint and the daemon's realm when
+	// Kerberos is in play and the operator did not name one. The _HOST wildcard
+	// is resolved at connection time against the actual host.
+	if dr.Primary.HMSSPN == "" && dr.Kerberos.Principal != "" && strings.TrimSpace(dr.Primary.HMS) != "" {
+		host := hostOfEndpoint(dr.Primary.HMS)
+		realm := ""
+		if idx := strings.LastIndex(dr.Kerberos.Principal, "@"); idx >= 0 {
+			realm = dr.Kerberos.Principal[idx+1:]
+		}
+		if host != "" && realm != "" {
+			dr.Primary.HMSSPN = "hive/" + host + "@" + realm
+		}
+	}
+	if dr.Admin.HTTPPort == 0 {
+		dr.Admin.HTTPPort = defaultAdminPort
+	}
+	zk := &dr.ZK
+	zk.SessionTimeout = defaultSessionTimeout
+	if zk.SessionTimeoutMS > 0 {
+		zk.SessionTimeout = time.Duration(zk.SessionTimeoutMS) * time.Millisecond
+	}
+	zk.ConnectionTimeout = defaultConnectTimeout
+	if zk.ConnectionTimeoutMS > 0 {
+		zk.ConnectionTimeout = time.Duration(zk.ConnectionTimeoutMS) * time.Millisecond
+	}
+}
+
+func (config Config) Validate() error {
+	dr := config.Artio.DR
+	var missing []string
+	if strings.TrimSpace(dr.Primary.NameNode) == "" {
+		missing = append(missing, "artio.dr.primary.namenode")
+	}
+	if strings.TrimSpace(dr.ZK.Connect) == "" {
+		missing = append(missing, "artio.dr.zk.connect")
+	}
+	if strings.TrimSpace(dr.ZK.Namespace) == "" {
+		missing = append(missing, "artio.dr.zk.namespace")
+	}
+	if len(dr.Sinks) == 0 {
+		missing = append(missing, "artio.dr.sinks")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("daemon config requires %s", strings.Join(missing, ", "))
+	}
+	if dr.Admin.HTTPPort < 1 || dr.Admin.HTTPPort > 65535 {
+		return errors.New("artio.dr.admin.httpPort must be between 1 and 65535")
+	}
+	if dr.ZK.SessionTimeout <= 0 || dr.ZK.ConnectionTimeout <= 0 {
+		return errors.New("ZooKeeper timeouts must be positive")
+	}
+	if dr.EventSource.PollInterval <= 0 {
+		return errors.New("artio.dr.eventSource.pollIntervalMs must be positive")
+	}
+	if dr.EventSource.HMSBatchSize < 1 || dr.EventSource.HMSBatchSize > 10000 {
+		return errors.New("artio.dr.eventSource.hmsBatchSize must be between 1 and 10000")
+	}
+	if (dr.Kerberos.Principal == "") != (dr.Kerberos.Keytab == "") {
+		return errors.New("artio.dr.kerberos principal and keytab must be configured together")
+	}
+	if (dr.Primary.KMSURL == "") != (dr.Primary.KMSSPN == "") {
+		return errors.New("artio.dr.primary kmsUrl and kmsSpn must be configured together")
+	}
+	if dr.Primary.KMSURL != "" && dr.Kerberos.Principal == "" {
+		return errors.New("artio.dr.primary KMS requires artio.dr.kerberos credentials")
+	}
+	if dr.ZK.DigestAuth != "" && !strings.Contains(dr.ZK.DigestAuth, ":") {
+		return errors.New("artio.dr.zk.digestAuth must be user:password")
+	}
+	if dr.EventSource.CopyWorkers < 0 || dr.EventSource.CopyWorkers > 256 {
+		return errors.New("artio.dr.eventSource.copyWorkers must be between 1 and 256")
+	}
+	if dr.EventSource.MetadataGate == -1 {
+		// Disabled deliberately; nothing to check.
+	} else if dr.EventSource.MetadataGate <= 0 {
+		return errors.New("artio.dr.eventSource.metadataGateMs must be positive, or negative to disable")
+	}
+	for index, sink := range dr.Sinks {
+		prefix := fmt.Sprintf("artio.dr.sinks[%d]", index)
+		kind := strings.ToUpper(strings.TrimSpace(sink.Copy.Kind))
+		switch kind {
+		case "HDFS", "S3", "S3COMPAT", "GCS", "ADLS":
+		default:
+			return fmt.Errorf("%s.copy.kind must be HDFS, S3, S3COMPAT, GCS or ADLS", prefix)
+		}
+		if sink.Copy.IsObjectStore() {
+			// Bucket and WORM-journal requirements are checked in validate().
+			continue
+		}
+		if strings.TrimSpace(sink.Copy.NameNode) == "" {
+			return fmt.Errorf("%s.copy.namenode is required", prefix)
+		}
+		if sink.Copy.RequireEncryption && (sink.Copy.KMSURL == "" || sink.Copy.KMSSPN == "") {
+			return fmt.Errorf("%s requires kmsUrl and kmsSpn when requireEncryption is true", prefix)
+		}
+		// Naming the key without requiring a zone leaves the plaintext hole
+		// open: with no zone at all there is no key to compare and the write
+		// would succeed.
+		if strings.TrimSpace(sink.Copy.ExpectedEZKey) != "" && !sink.Copy.RequireEncryption {
+			return fmt.Errorf("%s expectedEzKey requires requireEncryption: true", prefix)
+		}
+		if sink.Copy.KMSURL != "" && dr.Kerberos.Principal == "" {
+			return fmt.Errorf("%s KMS requires artio.dr.kerberos credentials", prefix)
+		}
+		metadataKind := strings.ToUpper(strings.TrimSpace(sink.Metadata.Kind))
+		if metadataKind == "HMS" {
+			if strings.TrimSpace(dr.Primary.HMS) == "" {
+				return errors.New("artio.dr.primary.hms is required for HMS metadata replication")
+			}
+			if strings.TrimSpace(sink.Metadata.HMS) == "" {
+				return fmt.Errorf("%s.metadata.hms is required when metadata.kind is HMS", prefix)
+			}
+			locationMode := strings.ToUpper(strings.TrimSpace(sink.Metadata.LocationMode))
+			if locationMode != "PREFIX" && locationMode != "RELATIVE" {
+				return fmt.Errorf("%s.metadata.locationMode must be PREFIX or RELATIVE", prefix)
+			}
+			if locationMode == "PREFIX" && (sink.Metadata.SourcePrefix == "" || sink.Metadata.TargetPrefix == "") {
+				return fmt.Errorf("%s.metadata PREFIX mode requires sourcePrefix and targetPrefix", prefix)
+			}
+		}
+	}
+	return nil
+}
+
+// hostOfEndpoint extracts a hostname from "host:port", "thrift://host:port"
+// or a bare host.
+func hostOfEndpoint(endpoint string) string {
+	value := strings.TrimSpace(endpoint)
+	if idx := strings.Index(value, "://"); idx >= 0 {
+		value = value[idx+3:]
+	}
+	value = strings.TrimSuffix(value, "/")
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		return strings.ToLower(host)
+	}
+	return strings.ToLower(value)
+}

@@ -1,0 +1,122 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Artio DR — two-cluster HDFS test harness configuration
+#
+# Exercises the live replication path only: HDFS inotify on the primary
+# NameNode → correlator → delay buffer → SparkCopyDispatcher → HdfsCopySink →
+# DR NameNode. Simple auth, no KMS, no encryption zones.
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+      hms:      thrift://primary-hms:9083
+
+    # Addressing for the DR cluster itself (DistCp rescue target, and the
+    # reference the catch-up strategies resolve against). The live copy path
+    # is driven by the `sinks:` list below.
+    dr:
+      namenode: hdfs://dr-nn:8020
+      hms:      thrift://dr-hms:9083
+
+    sinks:
+      - name: dr-cluster
+        copy:
+          kind:         HDFS
+          namenode:     hdfs://dr-nn:8020
+          sourcePrefix: hdfs://primary-nn:8020
+
+    spark:
+      # local[*] keeps the driver and its executors inside the daemon JVM.
+      # The copy path (CopyPartitionExecutor → HdfsCopySink) is identical to
+      # production; only executor placement differs from a YARN deployment.
+      master:     local[*]
+      deployMode: client
+      windowMs:   1800000
+      yarnQueue:  artio_dr
+      maxExecutors: 4
+      bandwidthMbPerExecutor: 50
+      conf:
+        spark.ui.enabled: "false"
+        spark.driver.host: "127.0.0.1"
+
+    zk:
+      connect:   zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    hdfs:
+      workDir: /artio-dr
+
+    # 5 minutes, matching production. The window is what makes batches
+    # meaningful: a path group accumulates five minutes of events and flushes
+    # once, so a file written and then overwritten twice dispatches as one
+    # ordered group rather than three separate batches. It is an ordering and
+    # batching control only — nothing is ever dropped or filtered here, so a
+    # longer window trades latency for batch quality, never for completeness.
+    #
+    # Consequence for the test scripts: convergence now takes just over five
+    # minutes per phase, not seconds. Set delay.windowMs lower for a quick
+    # smoke run.
+    delay:
+      windowMs: 300000
+      # The batching period — how long matured events accumulate before they
+      # dispatch together. Distinct from windowMs, which delays each event
+      # individually and therefore does not group anything: at the previous
+      # 1s default, 3000 files dispatched as 154 batches of ~19. At 5 minutes
+      # they travel as one or two, and worst-case lag becomes windowMs +
+      # batchWindowMs = 10 minutes, the accepted budget.
+      batchWindowMs: 300000
+
+    correlation:
+      windowMs: 5000
+
+    checkpoint:
+      intervalEvents: 10
+      intervalMs: 1000
+
+    catchup:
+      fsimage:
+        stagingDir:   /artio-dr/seed-stage
+        includePaths: [/warehouse]
+        excludePaths: [/tmp]
+      editLog:
+        source:     STANDBY_NN_DIR
+        # The primary NameNode's name dir, mounted read-only into this
+        # container — the harness stand-in for the standby's shared-edits
+        # location. Bridges the gap between the fsimage txId and live inotify.
+        standbyNameNodeEditsDir: file:///primary-nn-edits/current
+        stagingDir: /artio-dr/editlog-stage
+        segmentsPerBatch: 8
+      distcp:
+        enabled: false
+        bandwidthMb: 100
+        mappers: 4
+
+    distcp:
+      bandwidthMb: "100"
+      mappers: 4
+
+    hms:
+      acidAction: SKIP_AND_ALERT
+
+    admin:
+      httpPort: 8080
+
+    metrics:
+      port: 9090
+
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/warehouse/**/_temporary/**"
+        # `hdfs dfs -put` (and distcp) stage into <name>._COPYING_ and rename
+        # on completion. Left in scope, the transient path is copied and then
+        # renamed on DR — a copy that races the source's own cleanup. Excluded,
+        # the completing rename reads as a move INTO scope and the translator
+        # emits a SUBTREE_SYNC of the final path instead.
+        - "/warehouse/**/*._COPYING_"

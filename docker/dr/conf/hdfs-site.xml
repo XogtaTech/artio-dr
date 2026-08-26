@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<configuration>
+  <!-- NameNode Configuration -->
+  <property>
+    <name>dfs.namenode.name.dir</name>
+    <value>file:///hadoop/dfs/name</value>
+  </property>
+
+  <property>
+    <name>dfs.namenode.rpc-address</name>
+    <value>dr-nn:8020</value>
+  </property>
+  <property>
+    <name>dfs.namenode.http-address</name>
+    <value>dr-nn:9870</value>
+  </property>
+  <property>
+    <name>dfs.namenode.https-address</name>
+    <value>dr-nn:9871</value>
+  </property>
+
+  <!-- DataNode Configuration -->
+  <property>
+    <name>dfs.datanode.data.dir</name>
+    <value>file:///hadoop/dfs/data</value>
+  </property>
+  <property>
+    <name>dfs.datanode.address</name>
+    <value>dr-dn:9866</value>
+  </property>
+  <property>
+    <name>dfs.datanode.http.address</name>
+    <value>dr-dn:9864</value>
+  </property>
+  <property>
+    <name>dfs.datanode.ipc.address</name>
+    <value>dr-dn:9866</value>
+  </property>
+
+  <!-- JournalNode Configuration -->
+  <property>
+    <name>dfs.journalnode.edits.dir</name>
+    <value>/hadoop/dfs/journal</value>
+  </property>
+  <property>
+    <name>dfs.journalnode.rpc-address</name>
+    <value>dr-jn:8485</value>
+  </property>
+  <property>
+    <name>dfs.journalnode.http-address</name>
+    <value>dr-jn:8480</value>
+  </property>
+
+  <!-- HA Configuration -->
+  <property>
+    <name>dfs.nameservices</name>
+    <value>dr-ns</value>
+  </property>
+  <property>
+    <name>dfs.ha.namenodes.dr-ns</name>
+    <value>nn1</value>
+  </property>
+  <property>
+    <name>dfs.namenode.rpc-address.dr-ns.nn1</name>
+    <value>dr-nn:8020</value>
+  </property>
+  <property>
+    <name>dfs.namenode.http-address.dr-ns.nn1</name>
+    <value>dr-nn:9870</value>
+  </property>
+  <property>
+    <name>dfs.journalnode.shared.edits.dir</name>
+    <value>qjournal://dr-jn:8485/dr-ns</value>
+  </property>
+  <property>
+    <name>dfs.ha.automatic-failover.enabled</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.client.failover.proxy.provider.dr-ns</name>
+    <value>org.apache.hadoop.hdfs.server.namenode.ha.ConfiguredFailoverProxyProvider</value>
+  </property>
+
+  <!-- Replication -->
+  <property>
+    <name>dfs.replication</name>
+    <value>3</value>
+  </property>
+
+  <!-- Block size -->
+  <property>
+    <name>dfs.blocksize</name>
+    <value>134217728</value>
+  </property>
+
+  <!-- Encryption Zones - DR KMS (DIFFERENT KEYS!) -->
+  <property>
+    <name>dfs.encryption.key.provider.uri</name>
+    <value>kms://http@dr-kms:16000/kms</value>
+  </property>
+  <property>
+    <name>dfs.namenode.kerberos.principal</name>
+    <value>hdfs/dr-nn@EXAMPLE.COM</value>
+  </property>
+  <property>
+    <name>dfs.namenode.keytab.file</name>
+    <value>/etc/security/keytabs/hdfs.service.keytab</value>
+  </property>
+  <property>
+    <name>dfs.datanode.kerberos.principal</name>
+    <value>hdfs/dr-dn@EXAMPLE.COM</value>
+  </property>
+  <property>
+    <name>dfs.datanode.keytab.file</name>
+    <value>/etc/security/keytabs/hdfs.service.keytab</value>
+  </property>
+
+  <!-- WebHDFS -->
+  <property>
+    <name>dfs.webhdfs.enabled</name>
+    <value>true</value>
+  </property>
+
+  <!-- Inotify -->
+  <property>
+    <name>dfs.namenode.inotify.max.events.per.rpc</name>
+    <value>10000</value>
+  </property>
+
+  <!-- Permissions -->
+  <property>
+    <name>dfs.permissions.enabled</name>
+    <value>true</value>
+  </property>
+  <property>
+    <name>dfs.permissions.superusergroup</name>
+    <value>supergroup</value>
+  </property>
+</configuration>

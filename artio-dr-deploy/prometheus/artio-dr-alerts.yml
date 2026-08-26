@@ -1,0 +1,197 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Artio DR — Prometheus Alerting Rules
+#
+# Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.
+#
+# Load via prometheus.yml:
+#   rule_files:
+#     - /etc/prometheus/rules/artio-dr-alerts.yml
+#
+# All severities are opinionated. Adjust thresholds and routing in your
+# Alertmanager config to match local SLOs.
+# ═══════════════════════════════════════════════════════════════════════════
+
+groups:
+  - name: artio_dr_availability
+    interval: 30s
+    rules:
+
+      # ── Process-level ───────────────────────────────────────────────────
+      - alert: ArtioDrDaemonDown
+        expr: up{job=~".*artio.*dr.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: artio-dr
+        annotations:
+          summary: "Artio DR daemon is down on {{ $labels.instance }}"
+          description: |
+            The daemon has been unreachable for 2 minutes. Without a daemon,
+            no replication is happening. Standby daemon should have taken
+            over — check ArtioDrNoActiveLeader for the fleet-wide view.
+
+      - alert: ArtioDrNoActiveLeader
+        expr: sum(artio_dr_daemon_leader) < 1
+        for: 5m
+        labels:
+          severity: critical
+          service: artio-dr
+        annotations:
+          summary: "No Artio DR daemon has active leadership"
+          description: |
+            All daemons in the fleet are passive. No replication is
+            happening. Inspect ZooKeeper quorum health and daemon logs
+            on all nodes.
+
+      # ── Lag ─────────────────────────────────────────────────────────────
+      # Lag alerts read artio_dr_replication_lag_seconds, NOT watermark age.
+      # Watermark age measures time since the watermark last moved, which a quiet
+      # primary makes grow without bound — it fired for hours against a healthy,
+      # fully caught-up cluster whose only fault was that nobody had written.
+      # Replication lag is the age of the oldest un-replicated event, so it is 0
+      # when caught up regardless of primary activity.
+      - alert: ArtioDrReplicationLagHigh
+        expr: artio_dr_replication_lag_seconds > 600
+        for: 5m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "DR replication lag is {{ $value | humanizeDuration }}"
+          description: |
+            The oldest un-replicated event is more than 10 minutes old —
+            twice the 5-minute batching window, so beyond normal steady state.
+            Events are not being drained. Check Spark dispatch health,
+            JournalNode reachability, and the daemon log for errors.
+
+      - alert: ArtioDrReplicationLagCritical
+        expr: artio_dr_replication_lag_seconds > 1800
+        for: 5m
+        labels:
+          severity: critical
+          service: artio-dr
+        annotations:
+          summary: "DR replication lag exceeds 30 minutes"
+          description: |
+            Half the stated 60-minute RPO is already consumed. Beyond this the
+            daemon also approaches the point where edit log retention may be
+            exhausted, forcing a DistCp rescue on restart.
+            Investigate immediately.
+
+  - name: artio_dr_dispatch
+    interval: 30s
+    rules:
+
+      - alert: ArtioDrBatchFailureRateHigh
+        expr: |
+          (
+            sum(rate(artio_dr_batches_total{status=~"FAILED|PARTIAL"}[10m]))
+            /
+            sum(rate(artio_dr_batches_total[10m]))
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Batch failure rate > 5% for 10 minutes"
+          description: |
+            More than 5% of batches are failing or partial. Sample the
+            failure_sample field in artio_dr.batches for a cause.
+            Common causes: DR NameNode unreachable, object-store throttle,
+            stale Kerberos tickets.
+
+      - alert: ArtioDrSparkContextStale
+        expr: |
+          artio_dr_spark_context_window_age_seconds
+            > (artio_dr_spark_context_window_age_seconds offset 10m) + 600
+        for: 10m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Spark context has not rotated as expected"
+          description: |
+            The bounded-window SparkContext should rotate every window
+            (default 30 minutes). An overdue rotation suggests the rotator
+            thread is stuck or the context is not stopping cleanly.
+
+  - name: artio_dr_audit
+    interval: 30s
+    rules:
+
+      - alert: ArtioDrAuditDbUnhealthy
+        expr: artio_dr_audit_db_healthy == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Audit DB unhealthy for 5 minutes"
+          description: |
+            The daemon cannot commit audit rows. DR itself continues;
+            forensic audit is degraded. Check the audit DB instance
+            (HMS DB if SHARED_WITH_HMS mode) and the daemon's
+            artio_dr_audit_flush_failures_total counter.
+
+      - alert: ArtioDrAuditQueueBacklog
+        expr: artio_dr_audit_queue_depth > 50000
+        for: 10m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Audit buffer backlog > 50,000 rows"
+          description: |
+            The async audit writer's queue is filling. If sustained this
+            will trigger DROP_OLDEST and audit rows will be lost. Check
+            DB write throughput and flush failure rate.
+
+      - alert: ArtioDrAuditDropsOccurring
+        expr: rate(artio_dr_audit_rows_dropped_total[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Audit rows are being dropped"
+          description: |
+            The DROP_OLDEST policy is in effect. Audit is degraded but
+            DR continues. Investigate audit DB health and writer tuning.
+
+  - name: artio_dr_catchup
+    interval: 1m
+    rules:
+
+      - alert: ArtioDrCatchupStuck
+        expr: |
+          (artio_dr_daemon_phase == 2 or artio_dr_daemon_phase == 3)
+            unless
+          (rate(artio_dr_catchup_events_emitted_total[10m]) > 0)
+        for: 15m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "Catch-up in progress but no progress for 15 minutes"
+          description: |
+            Daemon phase is CATCHING_UP_EDIT_LOG or CATCHING_UP_DISTCP
+            but no events have been emitted in 10 minutes. Strategy may
+            be stuck. Check the daemon log for the strategy name and
+            segment IDs it was last processing.
+
+      - alert: ArtioDrDistCpRescueTriggered
+        expr: increase(artio_dr_catchup_strategy_invocations_total{strategy=~".*DistCp.*"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          service: artio-dr
+        annotations:
+          summary: "DistCp rescue strategy invoked"
+          description: |
+            DistCp rescue means edit log retention was exhausted — the
+            daemon fell far enough behind that edit-log replay wasn't
+            viable. Normal DR has resumed from the rescue, but this
+            indicates something was wrong (long outage, retention
+            misconfigured, etc.). Review the timeline and consider
+            increasing dfs.namenode.num.extra.edits.retained.

@@ -1,0 +1,144 @@
+package hdfsclient
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/colinmarc/hdfs/v2"
+	krb "github.com/jcmturner/gokrb5/v8/client"
+	"github.com/jcmturner/gokrb5/v8/spnego"
+)
+
+const maxKMSResponseBytes = 1 << 20
+
+// HTTPDoer is implemented by http.Client and gokrb5's SPNEGO client.
+type HTTPDoer interface {
+	Do(request *http.Request) (*http.Response, error)
+}
+
+// KMSClient decrypts NameNode-provided EDEKs through Hadoop KMS REST.
+type KMSClient struct {
+	baseURL *url.URL
+	http    HTTPDoer
+}
+
+// NewKMSClient creates a KMS decryptor. baseURL is the KMS service root, such
+// as https://kms.internal:16000/kms, without the /v1 API suffix.
+func NewKMSClient(baseURL string, httpClient HTTPDoer) (*KMSClient, error) {
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse KMS URL: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, errors.New("KMS URL must use http or https")
+	}
+	if parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, errors.New("KMS URL must have a host and no credentials, query, or fragment")
+	}
+	if httpClient == nil {
+		return nil, errors.New("KMS HTTP client is required")
+	}
+	parsed.Path = strings.TrimSuffix(parsed.Path, "/")
+	return &KMSClient{baseURL: parsed, http: httpClient}, nil
+}
+
+// NewSPNEGOKMSClient authenticates Hadoop KMS requests with the same Kerberos
+// credentials used for HDFS. spn is normally HTTP/<kms-fqdn>.
+func NewSPNEGOKMSClient(baseURL string, kerberosClient *krb.Client, httpClient *http.Client, spn string) (*KMSClient, error) {
+	if kerberosClient == nil || httpClient == nil || strings.TrimSpace(spn) == "" {
+		return nil, errors.New("Kerberos client, HTTP client, and KMS SPN are required")
+	}
+	return NewKMSClient(baseURL, spnego.NewClient(kerberosClient, httpClient, spn))
+}
+
+func (client *KMSClient) DecryptEDEK(info hdfs.FileEncryptionInfo) ([]byte, error) {
+	if strings.TrimSpace(info.KeyName) == "" || strings.TrimSpace(info.KeyVersionName) == "" {
+		return nil, errors.New("KMS key name and version are required")
+	}
+	endpoint, err := url.JoinPath(client.baseURL.String(), "v1", "keyversion", info.KeyVersionName, "_eek")
+	if err != nil {
+		return nil, fmt.Errorf("build KMS URL: %w", err)
+	}
+	requestURL, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("parse KMS request URL: %w", err)
+	}
+	query := requestURL.Query()
+	query.Set("eek_op", "decrypt")
+	requestURL.RawQuery = query.Encode()
+
+	payload := struct {
+		Name     string `json:"name"`
+		IV       string `json:"iv"`
+		Material string `json:"material"`
+	}{
+		Name:     info.KeyName,
+		IV:       base64.StdEncoding.EncodeToString(info.IV),
+		Material: base64.StdEncoding.EncodeToString(info.EncryptedDataKey),
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequest(http.MethodPost, requestURL.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json")
+
+	response, err := client.http.Do(request)
+	if err != nil {
+		return nil, fmt.Errorf("KMS decrypt request: %w", err)
+	}
+	defer response.Body.Close()
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxKMSResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read KMS response: %w", err)
+	}
+	if len(responseBody) > maxKMSResponseBytes {
+		return nil, errors.New("KMS response exceeds size limit")
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("KMS decrypt returned HTTP %d", response.StatusCode)
+	}
+	var result struct {
+		Material string `json:"material"`
+	}
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return nil, fmt.Errorf("decode KMS response: %w", err)
+	}
+	key, err := decodeBase64(result.Material)
+	if err != nil {
+		return nil, fmt.Errorf("decode KMS key material: %w", err)
+	}
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		return nil, fmt.Errorf("KMS returned invalid AES key length %d", len(key))
+	}
+	return key, nil
+}
+
+func decodeBase64(value string) ([]byte, error) {
+	encodings := []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	}
+	var err error
+	for _, encoding := range encodings {
+		decoded, decodeErr := encoding.DecodeString(value)
+		if decodeErr == nil {
+			return decoded, nil
+		}
+		err = decodeErr
+	}
+	return nil, err
+}

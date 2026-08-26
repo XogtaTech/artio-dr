@@ -1,0 +1,94 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Java/Spark engine — reverse-handoff scenario configuration
+#
+# Data-only variant of artio-dr.yaml used by scripts/reverse-handoff.sh.
+# Short delay windows so live-phase convergence takes seconds, not the ten
+# minutes production's five-minute window costs. The edit-log source reads
+# the primary NameNode's name dir mounted read-only — the harness stand-in
+# for the standby's shared-edits location, and exactly what a real rescue
+# engagement consumes after an extended daemon outage.
+#
+# Shares the ZooKeeper namespace with artio-drd-handoff.yaml: whichever tier
+# stops last leaves the watermark the other resumes from.
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+      # Required by config validation even when no metadata sink is
+      # configured; unreachable here because the harness runs data-only.
+      hms: thrift://primary-hms:9083
+
+    dr:
+      namenode: hdfs://dr-nn:8020
+      hms:      thrift://dr-hms:9083
+
+    sinks:
+      - name: dr-cluster
+        copy:
+          kind:         HDFS
+          namenode:     hdfs://dr-nn:8020
+          sourcePrefix: hdfs://primary-nn:8020
+
+    spark:
+      master:     local[*]
+      deployMode: client
+      windowMs:   60000
+      yarnQueue:  artio_dr
+      maxExecutors: 4
+      bandwidthMbPerExecutor: 50
+      conf:
+        spark.ui.enabled: "false"
+        spark.driver.host: "127.0.0.1"
+
+    zk:
+      connect:   zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    hdfs:
+      workDir: /artio-dr
+
+    # Seconds, not production's minutes: this scenario crosses the seam four
+    # times and would otherwise cost an hour in delay windows alone.
+    delay:
+      windowMs: 5000
+      batchWindowMs: 3000
+
+    correlation:
+      windowMs: 2000
+
+    checkpoint:
+      intervalEvents: 10
+      intervalMs: 1000
+
+    hms:
+      acidAction: SKIP_AND_ALERT
+
+    admin:
+      httpPort: 8080
+
+    metrics:
+      port: 9090
+
+    catchup:
+      fsimage:
+        stagingDir:   /artio-dr/seed-stage
+        includePaths: [/warehouse]
+        excludePaths: [/tmp]
+      editLog:
+        source:     STANDBY_NN_DIR
+        standbyNameNodeEditsDir: file:///primary-nn-edits/current
+        stagingDir: /artio-dr/editlog-stage
+        segmentsPerBatch: 8
+      distcp:
+        enabled: false
+        bandwidthMb: 100
+        mappers: 4
+
+    distcp:
+      bandwidthMb: "100"
+      mappers: 4

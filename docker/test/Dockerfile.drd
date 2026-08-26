@@ -1,0 +1,17 @@
+# artio-drd — the Go continuous control plane, for the two-cluster harness.
+#
+# This is the primary replication path: a static binary polling the NameNode's
+# getEditsFromTxid RPC and writing straight to the DR cluster. No JVM, no Spark.
+# The Java daemon in Dockerfile.daemon is the fallback tier.
+FROM golang:1.24-bookworm AS build
+WORKDIR /src
+COPY artio-drd/ ./artio-drd/
+RUN cd artio-drd && CGO_ENABLED=0 go build -mod=vendor -o /out/artio-drd ./cmd/artio-drd
+
+FROM debian:bookworm-slim
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        ca-certificates curl netcat-openbsd \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/artio-drd /usr/local/bin/artio-drd
+ENTRYPOINT ["artio-drd"]
+CMD ["run", "/etc/artio-dr/artio-drd.yaml"]

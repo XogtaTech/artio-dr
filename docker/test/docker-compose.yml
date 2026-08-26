@@ -1,0 +1,503 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# Artio DR — two-cluster HDFS test harness
+#
+# Runs a PRIMARY and a DR HDFS cluster (NameNode + DataNode each) side by side
+# on one bridge network, plus the ZooKeeper the daemon needs for HA/state and
+# a Postgres for the audit subsystem.
+#
+# Deliberately NOT Kerberized. The purpose of this harness is to exercise the
+# replication data path — inotify → correlator → delay buffer → dispatcher →
+# Spark → HdfsCopySink → DR cluster. Kerberos/KMS live in ../docker-compose.yml.
+#
+#   docker compose -f docker/test/docker-compose.yml up -d
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: artio-test
+
+services:
+
+  # ── Shared infrastructure ────────────────────────────────────────────────
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zookeeper
+    container_name: artio-test-zk
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    networks: [artio-test-net]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  postgres:
+    image: postgres:15
+    hostname: postgres
+    container_name: artio-test-pg
+    environment:
+      POSTGRES_DB: metastore
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive123
+    volumes:
+      - ./init-postgres.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    networks: [artio-test-net]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ── PRIMARY cluster ──────────────────────────────────────────────────────
+
+  primary-nn:
+    image: artio-test-hadoop:3.3.6
+    hostname: primary-nn
+    container_name: artio-test-primary-nn
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        if [ ! -d /hadoop/dfs/name/current ]; then
+          hdfs namenode -format -force -nonInteractive
+        fi
+        exec hdfs namenode
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE_MAX: 1024m
+    volumes:
+      - primary-nn-data:/hadoop/dfs/name
+      - ./primary:/etc/hadoop/conf:ro
+    networks: [artio-test-net]
+    ports:
+      - "9870:9870"    # NN web UI
+      - "8020:8020"    # NN RPC
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/ > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  primary-dn:
+    image: artio-test-hadoop:3.3.6
+    hostname: primary-dn
+    container_name: artio-test-primary-dn
+    command: ["hdfs", "datanode"]
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE_MAX: 1024m
+    volumes:
+      - primary-dn-data:/hadoop/dfs/data
+      - ./primary:/etc/hadoop/conf:ro
+    networks: [artio-test-net]
+    depends_on:
+      primary-nn:
+        condition: service_healthy
+    ports:
+      - "9864:9864"
+
+  # ── DR cluster ───────────────────────────────────────────────────────────
+
+  dr-nn:
+    image: artio-test-hadoop:3.3.6
+    hostname: dr-nn
+    container_name: artio-test-dr-nn
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        if [ ! -d /hadoop/dfs/name/current ]; then
+          hdfs namenode -format -force -nonInteractive
+        fi
+        exec hdfs namenode
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE_MAX: 1024m
+    volumes:
+      - dr-nn-data:/hadoop/dfs/name
+      - ./dr:/etc/hadoop/conf:ro
+    networks: [artio-test-net]
+    ports:
+      - "9871:9870"    # NN web UI
+      - "8021:8020"    # NN RPC
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9870/ > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  dr-dn:
+    image: artio-test-hadoop:3.3.6
+    hostname: dr-dn
+    container_name: artio-test-dr-dn
+    command: ["hdfs", "datanode"]
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE_MAX: 1024m
+    volumes:
+      - dr-dn-data:/hadoop/dfs/data
+      - ./dr:/etc/hadoop/conf:ro
+    networks: [artio-test-net]
+    depends_on:
+      dr-nn:
+        condition: service_healthy
+    ports:
+      - "9865:9864"
+
+  # ── Artio DR daemon ──────────────────────────────────────────────────────
+
+  artio-dr:
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.daemon
+    image: artio-test-daemon:0.1.0
+    hostname: artio-dr
+    container_name: artio-test-daemon
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-dr.yaml:/etc/artio-dr/artio-dr.yaml:ro
+      - ./primary:/etc/hadoop/conf:ro
+      # Stands in for the shared-edits location an operator would expose from
+      # the standby NameNode (NFS mount / shared-edits dir). Read-only: the
+      # daemon only ever parses finalized edits_NNNN-MMMM segments.
+      - primary-nn-data:/primary-nn-edits:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+      dr-nn:
+        condition: service_healthy
+    ports:
+      - "8080:8080"    # admin HTTP
+      - "9090:9090"    # prometheus metrics
+
+  # ── Hive Metastores ──────────────────────────────────────────────────────
+  #
+  # One per cluster, each on its own Postgres database. The primary's
+  # notification log is the metadata CDC source; the DR metastore is the replay
+  # target. apache/hive publishes amd64 only, so these run emulated here and are
+  # slower to start than the rest of the stack.
+  #
+  # Behind the `hms` profile — the HDFS-only tests do not need them.
+
+  primary-hms:
+    image: apache/hive:3.1.3
+    hostname: primary-hms
+    container_name: artio-test-primary-hms
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: postgres
+      HIVE_CUSTOM_CONF_DIR: /hive_custom_conf
+      # -XX:+UseMembar: under x86 emulation HotSpot's safepoint page-arming
+      # fails with "guarantee(PageArmed == 0)" and the JVM aborts mid-startup.
+      # The flag swaps that mechanism for memory barriers. Emulation-only
+      # workaround; harmless on a native amd64 host.
+      SERVICE_OPTS: "-XX:+UseMembar -Djavax.jdo.option.ConnectionURL=jdbc:postgresql://postgres:5432/metastore_primary"
+      # Skip schematool: seed-hms.sh provisions the schema. Under amd64
+      # emulation schematool intermittently core-dumps the JVM, and it has
+      # nothing to do once the schema exists.
+      IS_RESUME: "true"
+    volumes:
+      - ./primary-hive:/hive_custom_conf:ro
+    networks: [artio-test-net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "9083:9083"
+    profiles: ["hms"]
+
+  dr-hms:
+    image: apache/hive:3.1.3
+    hostname: dr-hms
+    container_name: artio-test-dr-hms
+    environment:
+      SERVICE_NAME: metastore
+      DB_DRIVER: postgres
+      HIVE_CUSTOM_CONF_DIR: /hive_custom_conf
+      # -XX:+UseMembar: under x86 emulation HotSpot's safepoint page-arming
+      # fails with "guarantee(PageArmed == 0)" and the JVM aborts mid-startup.
+      # The flag swaps that mechanism for memory barriers. Emulation-only
+      # workaround; harmless on a native amd64 host.
+      SERVICE_OPTS: "-XX:+UseMembar -Djavax.jdo.option.ConnectionURL=jdbc:postgresql://postgres:5432/metastore_dr"
+      IS_RESUME: "true"
+    volumes:
+      - ./dr-hive:/hive_custom_conf:ro
+    networks: [artio-test-net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "9084:9083"
+    profiles: ["hms"]
+
+  # ── artio-drd: the Go continuous control plane (PRIMARY path) ────────────
+  #
+  # Shares the Java daemon's ZooKeeper namespace by design: the watermark node
+  # is the handoff between the two tiers. Java seeds and catches up, then stops;
+  # artio-drd picks the watermark up and runs continuous replication. Exactly
+  # one of them may run at a time.
+  #
+  #   docker compose up -d artio-drd
+  artio-drd:
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.drd
+    image: artio-test-drd:0.1.0
+    hostname: artio-drd
+    container_name: artio-test-drd
+    environment:
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-drd.yaml:/etc/artio-dr/artio-drd.yaml:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+      dr-nn:
+        condition: service_healthy
+    ports:
+      - "8082:8080"    # admin HTTP
+    profiles: ["drd"]  # opt-in: does not start with the default `up`
+
+  # ── Reverse-handoff scenario tiers ───────────────────────────────────────
+  #
+  # scripts/reverse-handoff.sh crosses the ZooKeeper watermark seam in BOTH
+  # directions: engine seeds → drd takes over → outage → engine rescues via
+  # edit-log replay → drd resumes. Same images as the single-tier services,
+  # data-only configs with short delay windows, distinct containers so the
+  # standard services are untouched.
+  #
+  #   docker compose -f docker/test/docker-compose.yml --profile handoff build
+  #   docker/test/scripts/reverse-handoff.sh
+  artio-dr-handoff:
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.daemon
+    image: artio-test-daemon:0.1.0
+    hostname: artio-dr-handoff
+    container_name: artio-test-daemon-handoff
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-dr-handoff.yaml:/etc/artio-dr/artio-dr.yaml:ro
+      - ./primary:/etc/hadoop/conf:ro
+      - primary-nn-data:/primary-nn-edits:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+      dr-nn:
+        condition: service_healthy
+    ports:
+      - "8091:8080"    # admin HTTP (watermark + health probes)
+    profiles: ["handoff"]
+
+  artio-drd-handoff:
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.drd
+    image: artio-test-drd:0.1.0
+    hostname: artio-drd-handoff
+    container_name: artio-test-drd-handoff
+    environment:
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-drd-handoff.yaml:/etc/artio-dr/artio-drd.yaml:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+      dr-nn:
+        condition: service_healthy
+    ports:
+      - "8090:8080"    # admin HTTP
+    profiles: ["handoff"]
+
+  # ── ADLS Gen2 target ─────────────────────────────────────────────────────
+  #
+  # Azurite is Microsoft's Azure Storage emulator, and it implements the real
+  # Blob REST protocol — including Shared Key signing, which is the part most
+  # likely to be got wrong. Two bugs in the signer were caught by it that every
+  # unit test written against the spec had passed.
+  #
+  # `--loose` relaxes header validation the emulator is stricter about than the
+  # service. The account and key below are Azurite's published development
+  # credentials; they authenticate nothing but the emulator.
+  #
+  #   docker compose -f docker/test/docker-compose.yml --profile adls up -d
+  #
+  # The container must exist before the daemon starts — the sink deliberately
+  # does not create one, because a DR service principal usually has no right to:
+  #   docker compose ... exec azurite \
+  #     az storage container create --name artio-dr   # or any Azure tool
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    hostname: artio-azurite
+    container_name: artio-azurite
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--loose"]
+    networks: [artio-test-net]
+    ports:
+      - "10000:10000"
+    profiles: ["adls"]
+
+  # artio-drd replicating the same primary into an Azure container instead of a
+  # DR HDFS cluster. Its own ZooKeeper namespace, because it is an independent
+  # mirror of one source rather than half of one mirror — it does not contend
+  # with the HDFS-sink daemon for leadership.
+  artio-drd-adls:
+    image: artio-test-drd:0.1.0
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.drd
+    hostname: artio-drd-adls
+    container_name: artio-test-drd-adls
+    environment:
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-drd-adls.yaml:/etc/artio-dr/artio-drd.yaml:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+    ports:
+      - "8083:8080"
+    profiles: ["adls"]
+
+  # The same sink in WORM mode: no overwrite, no delete, every version kept at
+  # a generation suffix and every operation recorded in a hash-chained journal.
+  artio-drd-adls-worm:
+    image: artio-test-drd:0.1.0
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.drd
+    hostname: artio-drd-adls-worm
+    container_name: artio-test-drd-worm
+    environment:
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-drd-adls-worm.yaml:/etc/artio-dr/artio-drd.yaml:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+    profiles: ["adls-worm"]
+
+  # ── Google Cloud Storage target ──────────────────────────────────────────
+  #
+  # fake-gcs-server implements the JSON API, including resumable uploads — the
+  # part of the GCS protocol most likely to be got wrong, because it is stateful
+  # and a chunk sent at the wrong offset still returns a success status.
+  #
+  #   docker compose -f docker/test/docker-compose.yml --profile gcs up -d
+  #
+  # As with ADLS, the bucket must exist first and the watermark must be seeded:
+  #   ./gcs-setup.sh
+  fakegcs:
+    image: fsouza/fake-gcs-server:latest
+    hostname: artio-fakegcs
+    container_name: artio-fakegcs
+    command: ["-scheme", "http", "-host", "0.0.0.0", "-port", "4443",
+              "-public-host", "artio-fakegcs:4443"]
+    networks: [artio-test-net]
+    ports:
+      - "4443:4443"
+    profiles: ["gcs"]
+
+  # artio-drd replicating the same primary into a GCS bucket over the native
+  # JSON API. Its own ZooKeeper namespace, like the ADLS daemons.
+  artio-drd-gcs:
+    image: artio-test-drd:0.1.0
+    build:
+      context: ../..
+      dockerfile: docker/test/Dockerfile.drd
+    hostname: artio-drd-gcs
+    container_name: artio-test-drd-gcs
+    environment:
+      HADOOP_USER_NAME: root
+    volumes:
+      - ./artio-drd-gcs.yaml:/etc/artio-dr/artio-drd.yaml:ro
+    networks: [artio-test-net]
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      primary-nn:
+        condition: service_healthy
+    ports:
+      - "8084:8080"
+    profiles: ["gcs"]
+
+  # ── Observability: the surface operators actually watch ──────────────────
+  #
+  # /health is a liveness probe; the Grafana dashboard and alert rules shipped
+  # in artio-dr-deploy/ are what a DR team looks at. Both are loaded here
+  # unmodified so they are proven against real series rather than reviewed by
+  # eye — that is how the missing simpleclient_common dependency was found.
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: artio-test-prom
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=6h
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../../artio-dr-deploy/prometheus:/etc/prometheus/rules:ro
+    networks: [artio-test-net]
+    ports:
+      - "9091:9090"
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: artio-test-grafana
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_RENDERING_SERVER_URL: http://renderer:8081/render
+      GF_RENDERING_CALLBACK_URL: http://grafana:3000/
+      GF_LOG_FILTERS: rendering:debug
+    volumes:
+      - ./observability/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      # The dashboard exactly as shipped — not a copy adapted to make it work.
+      - ../../artio-dr-deploy/grafana:/var/lib/grafana/dashboards:ro
+    networks: [artio-test-net]
+    depends_on: [prometheus]
+    ports:
+      - "3001:3000"
+
+  renderer:
+    image: grafana/grafana-image-renderer:3.11.0
+    container_name: artio-test-renderer
+    networks: [artio-test-net]
+
+networks:
+  artio-test-net:
+    driver: bridge
+
+volumes:
+  primary-nn-data:
+  primary-dn-data:
+  dr-nn-data:
+  dr-dn-data:

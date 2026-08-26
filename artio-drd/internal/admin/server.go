@@ -1,0 +1,122 @@
+package admin
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Health struct {
+	HARole      string `json:"haRole"`
+	Phase       string `json:"phase"`
+	ZKConnected bool   `json:"zkConnected"`
+}
+
+type Watermarks struct {
+	LastHDFSTxID   int64     `json:"hdfsTxId"`
+	LastHMSEventID int64     `json:"hmsEventId"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type SnapshotProvider interface {
+	Health() Health
+	Watermarks() (Watermarks, error)
+}
+
+// MetricsSource renders Prometheus exposition text. Optional: when nil, no
+// /metrics endpoint is registered at all, so a scrape fails loudly with 404
+// rather than reporting an empty — and therefore healthy-looking — target.
+type MetricsSource interface {
+	Write(*strings.Builder)
+}
+
+type Server struct {
+	httpServer *http.Server
+	listener   net.Listener
+	closeOnce  sync.Once
+}
+
+func Start(address string, provider SnapshotProvider) (*Server, error) {
+	return StartWithMetrics(address, provider, nil)
+}
+
+func StartWithMetrics(address string, provider SnapshotProvider, metrics MetricsSource) (*Server, error) {
+	if provider == nil {
+		return nil, errors.New("admin snapshot provider is required")
+	}
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	if metrics != nil {
+		mux.HandleFunc("/metrics", func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet {
+				writer.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			var body strings.Builder
+			metrics.Write(&body)
+			writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			writer.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(writer, body.String())
+		})
+	}
+
+	mux.HandleFunc("/health", func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			writeJSON(writer, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		health := provider.Health()
+		status := http.StatusOK
+		if !health.ZKConnected || health.Phase != "LIVE" {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(writer, status, health)
+	})
+	mux.HandleFunc("/admin/watermark", func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodGet {
+			writeJSON(writer, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+			return
+		}
+		watermarks, err := provider.Watermarks()
+		if err != nil {
+			writeJSON(writer, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(writer, http.StatusOK, watermarks)
+	})
+
+	server := &Server{
+		httpServer: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second},
+		listener:   listener,
+	}
+	go func() {
+		_ = server.httpServer.Serve(listener)
+	}()
+	return server, nil
+}
+
+func (server *Server) Address() string {
+	return server.listener.Addr().String()
+}
+
+func (server *Server) Close() error {
+	var err error
+	server.closeOnce.Do(func() {
+		err = server.httpServer.Close()
+	})
+	return err
+}
+
+func writeJSON(writer http.ResponseWriter, status int, value any) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	_ = json.NewEncoder(writer).Encode(value)
+}

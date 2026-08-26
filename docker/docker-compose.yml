@@ -1,0 +1,437 @@
+version: '3.8'
+
+services:
+  # ──────────────────────────────────────────────────────────────────────
+  # Shared Infrastructure
+  # ──────────────────────────────────────────────────────────────────────
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zookeeper
+    container_name: artio-zk
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      ZOOKEEPER_SYNC_LIMIT: 2
+    volumes:
+      - zk-data:/var/lib/zookeeper/data
+      - zk-logs:/var/lib/zookeeper/log
+    networks:
+      - artio-net
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kdc:
+    build:
+      context: ./kdc
+      dockerfile: Dockerfile
+    hostname: kdc
+    container_name: artio-kdc
+    environment:
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - kdc-data:/var/lib/krb5kdc
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+      - ./scripts:/scripts:rw
+    networks:
+      - artio-net
+    healthcheck:
+      test: ["CMD", "kadmin.local", "-q", "list_principals"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ──────────────────────────────────────────────────────────────────────
+  # PRIMARY CLUSTER
+  # ──────────────────────────────────────────────────────────────────────
+
+  primary-nn:
+    image: hadoop-kerberos:3.3.6
+    hostname: primary-nn
+    container_name: artio-primary-nn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-primary-kerberos.sh &&
+        hdfs namenode -format -force -nonInteractive &&
+        hdfs namenode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 2048
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - primary-nn-data:/hadoop/dfs/name
+      - ./primary/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      kdc:
+        condition: service_healthy
+    ports:
+      - "9870:9870"   # NN Web UI
+      - "8020:8020"   # NN RPC
+
+  primary-dn:
+    image: hadoop-kerberos:3.3.6
+    hostname: primary-dn
+    container_name: artio-primary-dn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-primary-kerberos.sh &&
+        hdfs datanode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - primary-dn-data:/hadoop/dfs/data
+      - ./primary/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - primary-nn
+    ports:
+      - "9864:9864"   # DN Web UI
+      - "9866:9866"   # DN IPC
+
+  primary-jn:
+    image: hadoop-kerberos:3.3.6
+    hostname: primary-jn
+    container_name: artio-primary-jn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-primary-kerberos.sh &&
+        hdfs journalnode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 512
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - primary-jn-data:/hadoop/dfs/journal
+      - ./primary/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - primary-nn
+    ports:
+      - "8485:8485"   # JN RPC
+      - "18480:8480"  # JN HTTP (different from NN)
+
+  primary-kms:
+    image: hadoop-kerberos:3.3.6
+    hostname: primary-kms
+    container_name: artio-primary-kms
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-primary-kerberos.sh &&
+        hdfs kms
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - primary-kms-data:/var/lib/hadoop-kms
+      - ./primary/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - primary-nn
+    ports:
+      - "16000:16000"  # KMS HTTP
+
+  primary-hms:
+    image: apache/hive:3.1.3
+    hostname: primary-hms
+    container_name: artio-primary-hms
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-primary-kerberos.sh &&
+        schematool -dbType postgres -initSchema &&
+        hive --service metastore
+      "
+    environment:
+      HIVE_CONF_DIR: /etc/hive/conf
+      HIVE_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+      SERVICE_OPTS: "-Djavax.security.auth.useSubjectCredsOnly=false"
+    volumes:
+      - ./primary/hive-conf:/etc/hive/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - primary-nn
+      - postgres
+    ports:
+      - "9083:9083"   # HMS Thrift
+
+  # ──────────────────────────────────────────────────────────────────────
+  # DR CLUSTER (separate KMS keys for ransomware isolation)
+  # ──────────────────────────────────────────────────────────────────────
+
+  dr-nn:
+    image: hadoop-kerberos:3.3.6
+    hostname: dr-nn
+    container_name: artio-dr-nn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-dr-kerberos.sh &&
+        hdfs namenode -format -force -nonInteractive &&
+        hdfs namenode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 2048
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - dr-nn-data:/hadoop/dfs/name
+      - ./dr/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      kdc:
+        condition: service_healthy
+    ports:
+      - "9871:9870"   # NN Web UI (different port)
+      - "8021:8020"   # NN RPC (different port)
+
+  dr-dn:
+    image: hadoop-kerberos:3.3.6
+    hostname: dr-dn
+    container_name: artio-dr-dn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-dr-kerberos.sh &&
+        hdfs datanode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - dr-dn-data:/hadoop/dfs/data
+      - ./dr/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - dr-nn
+    ports:
+      - "9865:9864"   # DN Web UI
+      - "9867:9866"   # DN IPC
+
+  dr-jn:
+    image: hadoop-kerberos:3.3.6
+    hostname: dr-jn
+    container_name: artio-dr-jn
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-dr-kerberos.sh &&
+        hdfs journalnode
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 512
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - dr-jn-data:/hadoop/dfs/journal
+      - ./dr/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - dr-nn
+    ports:
+      - "8486:8485"   # JN RPC
+      - "18481:8480"  # JN HTTP (different from NN)
+
+  dr-kms:
+    image: hadoop-kerberos:3.3.6
+    hostname: dr-kms
+    container_name: artio-dr-kms
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-dr-kerberos.sh &&
+        hdfs kms
+      "
+    environment:
+      HADOOP_CONF_DIR: /etc/hadoop/conf
+      HADOOP_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+    volumes:
+      - dr-kms-data:/var/lib/hadoop-kms
+      - ./dr/conf:/etc/hadoop/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - dr-nn
+    ports:
+      - "16001:16000"  # KMS HTTP (different port)
+
+  dr-hms:
+    image: apache/hive:3.1.3
+    hostname: dr-hms
+    container_name: artio-dr-hms
+    user: "root"
+    command: >
+      bash -c "
+        /scripts/wait-for-kdc.sh &&
+        /scripts/install-kerberos-client.sh &&
+        /scripts/setup-dr-kerberos.sh &&
+        schematool -dbType postgres -initSchema &&
+        hive --service metastore
+      "
+    environment:
+      HIVE_CONF_DIR: /etc/hive/conf
+      HIVE_HEAPSIZE: 1024
+      KRB5_CONFIG: /etc/krb5.conf
+      SERVICE_OPTS: "-Djavax.security.auth.useSubjectCredsOnly=false"
+    volumes:
+      - ./dr/hive-conf:/etc/hive/conf:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      - dr-nn
+      - postgres
+    ports:
+      - "9084:9083"   # HMS Thrift (different port)
+
+  # ──────────────────────────────────────────────────────────────────────
+  # Shared Services
+  # ──────────────────────────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:15
+    hostname: postgres
+    container_name: artio-postgres
+    environment:
+      POSTGRES_DB: metastore
+      POSTGRES_USER: hive
+      POSTGRES_PASSWORD: hive123
+      POSTGRES_MULTIPLE_DATABASES: metastore,artio_dr
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./scripts/init-postgres.sh:/docker-entrypoint-initdb.d/init-postgres.sh:ro
+    networks:
+      - artio-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hive -d metastore"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ──────────────────────────────────────────────────────────────────────
+  # ARTIO DR DAEMON
+  # ──────────────────────────────────────────────────────────────────────
+
+  artio-dr:
+    build:
+      context: ..
+      dockerfile: docker/artio-dr/Dockerfile
+    hostname: artio-dr
+    container_name: artio-dr-daemon
+    command: >
+      bash -c "
+        /scripts/wait-for-clusters.sh &&
+        /opt/artio-dr/bin/artio-drd run /etc/artio-dr/artio-dr.yaml
+      "
+    environment:
+      KRB5_CONFIG: /etc/krb5.conf
+      ARTIO_DR_DB_PASSWORD: artio123
+    volumes:
+      - ../artio-drd:/opt/artio-dr:ro
+      - ./artio-dr/conf:/etc/artio-dr:ro
+      - ./scripts:/scripts:rw
+      - ./kdc/krb5.conf:/etc/krb5.conf:ro
+    networks:
+      - artio-net
+    depends_on:
+      primary-nn:
+        condition: service_started
+      primary-hms:
+        condition: service_started
+      dr-nn:
+        condition: service_started
+      dr-hms:
+        condition: service_started
+      primary-kms:
+        condition: service_started
+      dr-kms:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"   # Admin HTTP
+      - "9090:9090"   # Prometheus metrics
+
+networks:
+  artio-net:
+    driver: bridge
+
+volumes:
+  zk-data:
+  zk-logs:
+  kdc-data:
+  primary-nn-data:
+  primary-dn-data:
+  primary-jn-data:
+  primary-kms-data:
+  dr-nn-data:
+  dr-dn-data:
+  dr-jn-data:
+  dr-kms-data:
+  postgres-data:

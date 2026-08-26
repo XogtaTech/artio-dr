@@ -1,0 +1,23 @@
+# Scrapes the daemon exactly as an operator's Prometheus would, and loads the
+# alert rules shipped in artio-dr-deploy/prometheus/ unmodified — so the rules
+# are evaluated against real series rather than reviewed by eye.
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+rule_files:
+  - /etc/prometheus/rules/artio-dr-alerts.yml
+
+scrape_configs:
+  # The Java/Spark fallback tier.
+  - job_name: artio-dr
+    static_configs:
+      - targets: ['artio-dr:9090']
+
+  # The Go primary tier. Same metric names, so one dashboard covers whichever
+  # tier is running. Only one of the two replicates at a time, so the other
+  # target being down is expected — ArtioDrDaemonDown matches on job name and
+  # would otherwise page for the idle tier.
+  - job_name: artio-drd
+    static_configs:
+      - targets: ['artio-drd:8080']

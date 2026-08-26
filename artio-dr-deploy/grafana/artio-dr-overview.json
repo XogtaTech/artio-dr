@@ -1,0 +1,652 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "description": "Artio DR \u2014 operational overview. Pairs with the artio-dr-alerts.yml rules.",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "liveNow": false,
+  "panels": [
+    {
+      "type": "stat",
+      "title": "DR replication lag vs configured",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_replication_lag_seconds",
+          "legendFormat": "actual",
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "expr": "artio_dr_delay_window_seconds",
+          "legendFormat": "configured",
+          "instant": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 600
+              },
+              {
+                "color": "red",
+                "value": 1800
+              }
+            ]
+          }
+        }
+      },
+      "description": "Actual lag beside the delay window it is measured against. On the Java tier the window is a floor \u2014 every event waits it out before dispatch \u2014 so actual sitting just under configured is the system performing exactly as asked. Actual well below configured means the measurement is wrong; actual above window + batch window is the condition to act on. The Go tier has no delay buffer, so \"configured\" is absent there and its lag has no floor.",
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Daemon phase",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_daemon_phase"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "STARTING",
+                  "color": "blue"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "SEEDING",
+                  "color": "orange"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "2": {
+                  "text": "CATCHING_UP_EDIT_LOG",
+                  "color": "orange"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "3": {
+                  "text": "CATCHING_UP_DISTCP",
+                  "color": "red"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "4": {
+                  "text": "LIVE",
+                  "color": "green"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "5": {
+                  "text": "STOPPING",
+                  "color": "purple"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "HA role",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_daemon_leader"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "PASSIVE",
+                  "color": "blue"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "ACTIVE",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Audit DB healthy",
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_audit_db_healthy"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "UNHEALTHY",
+                  "color": "red"
+                }
+              }
+            },
+            {
+              "type": "value",
+              "options": {
+                "1": {
+                  "text": "OK",
+                  "color": "green"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Batch throughput (rate per status)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(artio_dr_batches_total[5m])",
+          "legendFormat": "{{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Bytes transferred per sink (5m rate)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(artio_dr_bytes_transferred_total[5m])",
+          "legendFormat": "{{sink}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "binBps"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Batch duration (p50/p95/p99)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 12
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.50, sum(rate(artio_dr_batch_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum(rate(artio_dr_batch_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum(rate(artio_dr_batch_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Audit queue depth + flush age",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 12
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_audit_queue_depth",
+          "legendFormat": "queue depth"
+        },
+        {
+          "refId": "B",
+          "expr": "artio_dr_audit_last_flush_age_seconds",
+          "legendFormat": "flush age (s)"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Copy-task failures (rate)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(artio_dr_copy_tasks_total{status=\"FAILED\"}[5m])",
+          "legendFormat": "failed tasks/s"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(artio_dr_audit_rows_dropped_total[5m])",
+          "legendFormat": "audit drops/s"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(artio_dr_metadata_replay_failures_total[5m])",
+          "legendFormat": "metadata failures/s ({{sink}})"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Catchup strategy invocations",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 20
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(artio_dr_catchup_strategy_invocations_total[1h])",
+          "legendFormat": "{{strategy}} \u2192 {{outcome}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Metadata events replayed (5m rate)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(artio_dr_metadata_events_replayed_total[5m])",
+          "legendFormat": "replayed"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(artio_dr_metadata_events_ignored_total[5m])",
+          "legendFormat": "already applied"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(artio_dr_metadata_events_filtered_total[5m])",
+          "legendFormat": "out of scope"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      },
+      "description": "Replayed is metadata landing on DR. \"already applied\" is re-delivery after a checkpoint gap, which is expected. Sustained \"out of scope\" with an empty DR metastore means the filter excludes the metadata namespace: HMS scope paths are /db/table, not HDFS paths."
+    },
+    {
+      "type": "timeseries",
+      "title": "HMS watermark (notification event id)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_watermark_hms_event_id",
+          "legendFormat": "hms event id"
+        },
+        {
+          "refId": "B",
+          "expr": "artio_dr_watermark_hdfs_tx_id",
+          "legendFormat": "hdfs txid"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      },
+      "description": "Both watermarks on one axis: the HMS notification event id and the HDFS transaction id this node has checkpointed. Flat lines while writes continue mean that plane has stopped advancing."
+    },
+    {
+      "type": "timeseries",
+      "title": "Falling behind? (Go tier)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "deriv(artio_dr_hdfs_txids_behind_estimate[5m])",
+          "legendFormat": "hdfs txids behind \u2014 slope/s"
+        },
+        {
+          "refId": "B",
+          "expr": "artio_dr_metadata_lag_seconds",
+          "legendFormat": "metadata lag (s)"
+        },
+        {
+          "refId": "C",
+          "expr": "artio_dr_metadata_gate_seconds",
+          "legendFormat": "configured metadata gate (s)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      },
+      "description": "Two ways of asking whether DR is keeping up. The HDFS series is the SLOPE of Hadoop\u2019s getTxidsBehindEstimate, not its level: the level counts edit-log transactions that never become events and is nonzero on a caught-up cluster, so only its direction means anything. Sustained positive slope = events produced faster than read. The metadata series is a true lag in seconds, because metastore events carry the primary\u2019s own timestamp. The configured metadata gate is drawn alongside so measured lag can be read against the policy that produced it. Note that this tier has no delay buffer: the Java engine\u2019s delay.windowMs, which holds each event for a window before dispatch, has no counterpart here, so lag on the Go tier is not bounded below by a configured delay."
+    },
+    {
+      "type": "timeseries",
+      "title": "Poller liveness (Go tier)",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 36
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_poll_age_seconds",
+          "legendFormat": "seconds since last completed pass"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      },
+      "description": "Seconds since a poll pass completed. Liveness, NOT lag \u2014 a pass working through a backlog resets it too. A flat climb here means the poller is stuck or failing; pair it with the backlog panel to tell apart \"stuck\" from \"behind\"."
+    },
+    {
+      "type": "timeseries",
+      "title": "Configured delay vs actual",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 44
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "artio_dr_delay_window_seconds",
+          "legendFormat": "configured delay window"
+        },
+        {
+          "refId": "B",
+          "expr": "artio_dr_delay_window_seconds + artio_dr_delay_batch_window_seconds",
+          "legendFormat": "configured worst case (window + batch)"
+        },
+        {
+          "refId": "C",
+          "expr": "artio_dr_replication_lag_seconds",
+          "legendFormat": "actual lag \u2014 Java tier"
+        },
+        {
+          "refId": "D",
+          "expr": "artio_dr_metadata_lag_seconds",
+          "legendFormat": "actual metadata lag \u2014 Go tier"
+        },
+        {
+          "refId": "E",
+          "expr": "artio_dr_metadata_gate_seconds",
+          "legendFormat": "configured metadata gate \u2014 Go tier"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 10
+          }
+        }
+      },
+      "description": "What was asked for against what is happening. On the Java tier the delay window is a floor: every event waits it out before dispatch, so actual lag sitting near the configured line is correct behaviour and lag *below* it means the measurement is wrong. Worst case is window + batch window. The Go tier has no delay buffer, so its configured lines are absent and its lag runs at whatever the poll and apply cost \u2014 the metadata gate is the only timing policy it applies. Flat configured lines with actual lag climbing above them is the condition to act on."
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": [
+    "artio",
+    "dr",
+    "hadoop"
+  ],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "label": "Prometheus",
+        "multi": false,
+        "name": "DS_PROMETHEUS",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "type": "datasource"
+      }
+    ]
+  },
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Artio DR \u2014 Overview",
+  "uid": "artio-dr-overview",
+  "version": 1,
+  "weekStart": ""
+}

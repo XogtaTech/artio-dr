@@ -1,0 +1,602 @@
+package hmsthrift
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	krbclient "github.com/jcmturner/gokrb5/v8/client"
+	"github.com/jcmturner/gokrb5/v8/crypto"
+	"github.com/jcmturner/gokrb5/v8/gssapi"
+	"github.com/jcmturner/gokrb5/v8/iana/keyusage"
+	"github.com/jcmturner/gokrb5/v8/spnego"
+	krbtypes "github.com/jcmturner/gokrb5/v8/types"
+)
+
+// SASL support for kerberized metastores.
+//
+// Hive fronts the Thrift service with TSaslTransport: during negotiation each
+// message is [1 status byte][4 payload length][payload]; afterwards messages
+// use a bare unsigned 4-byte length frame. GSSAPI exchanges Kerberos
+// AP_REQ/AP_REP tokens produced by gokrb5.
+
+const (
+	saslStatusStart    byte = 1
+	saslStatusOK       byte = 2
+	saslStatusBad      byte = 3
+	saslStatusError    byte = 4
+	saslStatusComplete byte = 5
+	maxSASLPayload          = 1 << 24 // a negotiation payload is never large
+	maxSASLFrame            = 1 << 30 // but a notification batch can be
+	maxSASLRounds           = 10      // GSSAPI needs at most three; bound anyway
+)
+
+// NewKerberosClient returns a client that authenticates to the metastore with
+// GSSAPI before speaking Thrift. The SPN must match the metastore's service
+// principal (typically "hive/_HOST@REALM"; _HOST resolves against the endpoint).
+func NewKerberosClient(endpoint string, timeout time.Duration, kerberos *krbclient.Client, spn string) (*Client, error) {
+	if kerberos == nil {
+		return nil, errors.New("hmsthrift: a Kerberos client is required")
+	}
+	if strings.TrimSpace(spn) == "" {
+		return nil, errors.New("hmsthrift: a metastore service principal is required")
+	}
+	client := NewClient(endpoint, timeout)
+	client.kerberos = kerberos
+	client.spn = spn
+	return client, nil
+}
+
+// saslGSSAPIHandshake runs the TSaslTransport negotiation and returns the
+// connection wrapped so subsequent reads/writes are framed. initToken is a
+// parameter so tests can drive the state machine without a KDC.
+func saslGSSAPIHandshake(conn net.Conn, mechanism string, initToken func() ([]byte, krbtypes.EncryptionKey, error)) (net.Conn, error) {
+	// The negotiation has no request/response structure for the deadline
+	// logic in call() to piggyback on, so bound it here: without this a
+	// server that stops answering mid-handshake hangs the caller forever.
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return nil, fmt.Errorf("hmsthrift: SASL deadline: %w", err)
+	}
+	defer func() { _ = conn.SetDeadline(time.Time{}) }() // call() re-arms per request
+
+	debug := os.Getenv("ARTIO_SASL_DEBUG") != ""
+	step := func(format string, args ...any) {
+		if debug {
+			fmt.Fprintf(os.Stderr, "artio-sasl: "+format+"\n", args...)
+		}
+	}
+
+	if err := writeSaslMessage(conn, saslStatusStart, []byte(mechanism)); err != nil {
+		return nil, fmt.Errorf("hmsthrift: SASL start: %w", err)
+	}
+	step("sent START mechanism=%s", mechanism)
+
+	// GSSAPI is client-speaks-first: send the AP_REQ immediately. Hive's
+	// metastore transport never challenges, so waiting deadlocks both ends.
+	token, key, err := initToken()
+	if err != nil {
+		return nil, fmt.Errorf("hmsthrift: SASL ticket: %w", err)
+	}
+	sessionKey := &key
+	if err := writeSaslMessage(conn, saslStatusOK, token); err != nil {
+		return nil, fmt.Errorf("hmsthrift: SASL init token: %w", err)
+	}
+	step("sent OK initToken len=%d", len(token))
+
+	layer := layerNone
+	for round := 0; round < maxSASLRounds; round++ {
+		status, payload, err := readSaslMessage(conn)
+		if err != nil {
+			return nil, fmt.Errorf("hmsthrift: SASL handshake: %w", err)
+		}
+		step("recv status=%d payloadLen=%d", status, len(payload))
+		switch status {
+		case saslStatusBad, saslStatusError:
+			return nil, fmt.Errorf("hmsthrift: SASL rejected by the server: %s",
+				strings.TrimSpace(string(payload)))
+		case saslStatusComplete:
+			// Some servers prove their identity with a final wrapped token;
+			// others send an empty COMPLETE. Verify when we can, tolerate the
+			// rest — the acceptor already authenticated us either way.
+			if len(payload) > 0 && sessionKey != nil {
+				if err := verifyAcceptorToken(payload, *sessionKey); err != nil {
+					return nil, err
+				}
+			}
+			step("handshake complete, layer=%s", describeLayers(layer))
+			return newSASLFrameConn(conn, layer, sessionKey), nil
+		case saslStatusOK:
+			switch {
+			case len(payload) == 0:
+				// Bare OK = a challenge-first server asking for our token;
+				// we have already sent it, so acknowledge and keep reading.
+				if err := writeSaslMessage(conn, saslStatusOK, nil); err != nil {
+					return nil, fmt.Errorf("hmsthrift: SASL response: %w", err)
+				}
+				step("sent OK empty (challenge answered)")
+
+			case isWrapToken(payload):
+				// Security-layer negotiation: the server wraps its proposed
+				// buffer/QOP bits, and the client answers with COMPLETE
+				// carrying its own wrapped choice.
+				answer, err := negotiateSecurityLayer(*sessionKey, payload, &layer)
+				if err != nil {
+					return nil, fmt.Errorf("hmsthrift: SASL security layer: %w", err)
+				}
+				if err := writeSaslMessage(conn, saslStatusComplete, answer); err != nil {
+					return nil, fmt.Errorf("hmsthrift: SASL layer answer: %w", err)
+				}
+				step("sent COMPLETE wrapped layer choice len=%d", len(answer))
+
+			default:
+				// An acceptor proof (AP_REP). RFC 2222 §7.2.1 requires an OK
+				// with a zero-length payload even though the mechanism
+				// produces no further token. The server blocks on it before
+				// proposing the security layer.
+				if err := writeSaslMessage(conn, saslStatusOK, nil); err != nil {
+					return nil, fmt.Errorf("hmsthrift: SASL response: %w", err)
+				}
+				step("sent OK empty (post-acceptor, RFC 2222 §7.2.1)")
+			}
+		default:
+			return nil, fmt.Errorf("hmsthrift: unexpected SASL status %d", status)
+		}
+	}
+	return nil, errors.New("hmsthrift: SASL negotiation did not complete")
+}
+
+// SASL security layers, RFC 4752 §3.1. These are the values Hadoop's
+// hadoop.rpc.protection maps onto: authentication, integrity, privacy.
+const (
+	layerNone      byte = 0x01 // authentication only
+	layerIntegrity byte = 0x02 // auth-int: every message carries a MIC
+	layerConf      byte = 0x04 // auth-conf: every message is encrypted
+)
+
+// ErrQOPUnsupported reports that the server requires a protection level this
+// client cannot speak. Callers can distinguish it from a credential failure,
+// which needs a completely different fix.
+var ErrQOPUnsupported = errors.New("unsupported SASL protection level")
+
+// describeLayers names a server's offered bitmask in the vocabulary an operator
+// sees in hadoop.rpc.protection, rather than as a number.
+func describeLayers(mask byte) string {
+	var names []string
+	if mask&layerNone != 0 {
+		names = append(names, "authentication")
+	}
+	if mask&layerIntegrity != 0 {
+		names = append(names, "integrity")
+	}
+	if mask&layerConf != 0 {
+		names = append(names, "privacy")
+	}
+	if len(names) == 0 {
+		return fmt.Sprintf("an unrecognised layer mask 0x%02x", mask)
+	}
+	return strings.Join(names, " or ")
+}
+
+// verifyAcceptorToken checks a server proof wrapped under the session key. A
+// token that does not parse as a WrapToken is ignored: acceptors differ in
+// whether they send AP_REP raw or wrapped.
+func verifyAcceptorToken(payload []byte, sessionKey krbtypes.EncryptionKey) error {
+	var token gssapi.WrapToken
+	if err := token.Unmarshal(payload, true); err != nil {
+		return nil
+	}
+	if _, err := token.Verify(sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
+		return fmt.Errorf("hmsthrift: SASL server identity check failed: %w", err)
+	}
+	return nil
+}
+
+func writeSaslMessage(conn net.Conn, status byte, payload []byte) error {
+	header := make([]byte, 5)
+	header[0] = status
+	binary.BigEndian.PutUint32(header[1:], uint32(len(payload)))
+	if _, err := conn.Write(header); err != nil {
+		return err
+	}
+	if len(payload) > 0 {
+		if _, err := conn.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readSaslMessage(conn net.Conn) (byte, []byte, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return 0, nil, err
+	}
+	length := binary.BigEndian.Uint32(header[1:])
+	if length > maxSASLPayload {
+		return header[0], nil, fmt.Errorf("SASL message length %d exceeds %d", length, maxSASLPayload)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		return header[0], nil, err
+	}
+	return header[0], payload, nil
+}
+
+// saslFrameConn is the post-handshake transport: every message is prefixed with
+// its unsigned big-endian length. It satisfies net.Conn so the existing
+// request/response code is unchanged.
+type saslFrameConn struct {
+	net.Conn
+	wbuf   []byte // outgoing message buffer; Flush frames it
+	buf    []byte // incoming frame payload
+	offset int
+
+	// layer is the negotiated SASL security layer; sessionKey wraps under it.
+	layer      byte
+	sessionKey krbtypes.EncryptionKey
+	sendSeq    uint64
+}
+
+func newSASLFrameConn(conn net.Conn, layer byte, sessionKey *krbtypes.EncryptionKey) *saslFrameConn {
+	framed := &saslFrameConn{Conn: conn, layer: layer}
+	if sessionKey != nil {
+		framed.sessionKey = *sessionKey
+	}
+	return framed
+}
+
+// wrap applies the negotiated security layer to one outgoing frame. Once a
+// layer is in force the peer expects a GSSAPI token, not bare Thrift bytes.
+func (conn *saslFrameConn) wrap(payload []byte) ([]byte, error) {
+	if conn.layer == layerNone {
+		return payload, nil
+	}
+	if conn.layer == layerConf {
+		conn.sendSeq++
+		return sealWrapToken(conn.sessionKey, conn.sendSeq, payload)
+	}
+
+	token, err := gssapi.NewInitiatorWrapToken(payload, conn.sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	// gokrb5 stamps sequence zero on every token it builds, and the checksum
+	// covers that field, so a peer with sequence detection rejects a stream
+	// that repeats it. Count here and re-sign.
+	conn.sendSeq++
+	token.SndSeqNum = conn.sendSeq
+	token.CheckSum = nil
+	if err := token.SetCheckSum(conn.sessionKey, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
+		return nil, err
+	}
+	return token.Marshal()
+}
+
+// unwrap reverses wrap for one incoming frame.
+func (conn *saslFrameConn) unwrap(frame []byte) ([]byte, error) {
+	if conn.layer == layerNone {
+		return frame, nil
+	}
+	if conn.layer == layerConf {
+		return openWrapToken(conn.sessionKey, frame)
+	}
+	var token gssapi.WrapToken
+	if err := token.Unmarshal(frame, true); err != nil {
+		return nil, fmt.Errorf("hmsthrift: unwrap frame: %w", err)
+	}
+	if _, err := token.Verify(conn.sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
+		return nil, fmt.Errorf("hmsthrift: unverifiable frame from the metastore: %w", err)
+	}
+	return token.Payload, nil
+}
+
+func (conn *saslFrameConn) Read(p []byte) (int, error) {
+	if conn.offset >= len(conn.buf) {
+		if debugSASL() {
+			fmt.Fprintln(os.Stderr, "artio-sasl: frame read: awaiting frame")
+		}
+		var header [4]byte
+		if _, err := io.ReadFull(conn.Conn, header[:]); err != nil {
+			return 0, err
+		}
+		length := binary.BigEndian.Uint32(header[:])
+		if length > maxSASLFrame {
+			return 0, fmt.Errorf("hmsthrift: SASL frame length %d exceeds %d", length, maxSASLFrame)
+		}
+		conn.buf = make([]byte, length)
+		conn.offset = 0
+		if _, err := io.ReadFull(conn.Conn, conn.buf); err != nil {
+			conn.buf = nil
+			return 0, err
+		}
+		plain, err := conn.unwrap(conn.buf)
+		if err != nil {
+			conn.buf = nil
+			return 0, err
+		}
+		conn.buf = plain
+		if len(conn.buf) == 0 {
+			return 0, io.EOF
+		}
+		if debugSASL() {
+			fmt.Fprintf(os.Stderr, "artio-sasl: frame read %d bytes head=% x\n",
+				len(conn.buf), conn.buf[:min(len(conn.buf), 8)])
+		}
+	}
+	n := copy(p, conn.buf[conn.offset:])
+	conn.offset += n
+	return n, nil
+}
+
+// Write buffers payload bytes; Flush emits them as exactly one frame. Write
+// freely and Flush once per message, as TBufferedTransport does.
+func (conn *saslFrameConn) Write(p []byte) (int, error) {
+	conn.wbuf = append(conn.wbuf, p...)
+	return len(p), nil
+}
+
+// Flush emits all buffered bytes as exactly one length-prefixed frame.
+func (conn *saslFrameConn) Flush() error {
+	if len(conn.wbuf) == 0 {
+		return nil
+	}
+	if debugSASL() {
+		fmt.Fprintf(os.Stderr, "artio-sasl: frame flush %d bytes\n", len(conn.wbuf))
+	}
+	if len(conn.wbuf) > maxSASLFrame {
+		return fmt.Errorf("hmsthrift: SASL frame of %d bytes exceeds %d", len(conn.wbuf), maxSASLFrame)
+	}
+	body, err := conn.wrap(conn.wbuf)
+	if err != nil {
+		return err
+	}
+	frame := make([]byte, 4+len(body))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(body)))
+	copy(frame[4:], body)
+	if _, err := conn.Conn.Write(frame); err != nil {
+		return err
+	}
+	conn.wbuf = conn.wbuf[:0]
+	return nil
+}
+
+// kerberosInitToken builds the real AP_REQ token from the logged-in client,
+// resolving _HOST in the SPN against the connection's host.
+func kerberosInitToken(kerberos *krbclient.Client, spnTemplate, host string) func() ([]byte, krbtypes.EncryptionKey, error) {
+	return func() ([]byte, krbtypes.EncryptionKey, error) {
+		spn := stripRealm(replaceSPNHost(spnTemplate, host))
+		ticket, key, err := kerberos.GetServiceTicket(spn)
+		if err != nil {
+			return nil, krbtypes.EncryptionKey{}, fmt.Errorf("service ticket for %s: %w", spn, err)
+		}
+		token, err := spnego.NewNegTokenInitKRB5(kerberos, ticket, key)
+		if err != nil {
+			return nil, krbtypes.EncryptionKey{}, err
+		}
+		return token.MechTokenBytes, key, nil
+	}
+}
+
+// stripRealm removes a trailing @REALM. GetServiceTicket applies the client's
+// own realm, so a pre-realm'd name yields principal@REALM@REALM.
+func stripRealm(spn string) string {
+	if idx := strings.LastIndex(spn, "@"); idx > 0 {
+		return spn[:idx]
+	}
+	return spn
+}
+
+// replaceSPNHost substitutes _HOST in a principal template with the given host.
+func replaceSPNHost(spn, host string) string {
+	idx := strings.Index(spn, "_HOST")
+	if idx < 0 {
+		return spn
+	}
+	return spn[:idx] + strings.ToLower(host) + spn[idx+len("_HOST"):]
+}
+
+func debugSASL() bool { return os.Getenv("ARTIO_SASL_DEBUG") != "" }
+
+// isWrapToken reports whether a negotiation payload carries the RFC 4121 wrap
+// token header ("05 04") rather than an ASN.1 Kerberos application tag.
+func isWrapToken(payload []byte) bool {
+	return len(payload) >= 2 && payload[0] == 0x05 && payload[1] == 0x04
+}
+
+// negotiateSecurityLayer answers the server's wrapped QOP proposal: the server
+// proposes its maximum buffer and supported layers, the client replies with
+// its own maximum and one chosen layer.
+func negotiateSecurityLayer(sessionKey krbtypes.EncryptionKey, challenge []byte, chosenLayer *byte) ([]byte, error) {
+	var serverToken gssapi.WrapToken
+	if err := serverToken.Unmarshal(challenge, true); err != nil {
+		return nil, fmt.Errorf("server layer token: %w", err)
+	}
+	if _, err := serverToken.Verify(sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
+		return nil, fmt.Errorf("server layer token verify: %w", err)
+	}
+
+	// RFC 4752 §3.1: byte 0 of the server's token is a bitmask of the security
+	// layers it will accept; bytes 1-3 are its maximum receive buffer. The
+	// client must select exactly one layer the server actually offered.
+	if len(serverToken.Payload) < 4 {
+		return nil, fmt.Errorf("server layer token is %d bytes, want 4",
+			len(serverToken.Payload))
+	}
+	offered := serverToken.Payload[0]
+
+	// Select the strongest layer both sides can speak. Selecting one the server
+	// did not offer is what produces Java's "No common protection layer between
+	// client and server"; refusing to offer one the operator requires is what
+	// keeps this client off every cluster that sets hadoop.rpc.protection.
+	choice := make([]byte, 4)
+	copy(choice, serverToken.Payload) // preserve the server's max-buffer hint
+	switch {
+	case offered&layerConf != 0:
+		choice[0] = layerConf
+	case offered&layerIntegrity != 0:
+		choice[0] = layerIntegrity
+	case offered&layerNone != 0:
+		choice[0] = layerNone
+	default:
+		return nil, fmt.Errorf(
+			"hmsthrift: metastore offers SASL protection %s, which this client "+
+				"cannot speak: %w", describeLayers(offered), ErrQOPUnsupported)
+	}
+	*chosenLayer = choice[0]
+	token, err := gssapi.NewInitiatorWrapToken(choice, sessionKey)
+	if err != nil {
+		return nil, err
+	}
+	// gokrb5 stamps sequence zero, but the checksum covers the sequence field
+	// and peer implementations track per-direction counters — replaying a
+	// literal zero on every answer reads as a replay attack. Mirror the
+	// server's counter instead.
+	token.SndSeqNum = serverToken.SndSeqNum + 1
+	token.CheckSum = nil
+	if err := token.SetCheckSum(sessionKey, keyusage.GSSAPI_INITIATOR_SEAL); err != nil {
+		return nil, err
+	}
+	return token.Marshal()
+}
+
+// ── RFC 4121 §4.2.4 wrap tokens with confidentiality ──────────────────────
+//
+// gokrb5 builds only the UNSEALED layout — header(16) || plaintext ||
+// checksum — and never sets the Sealed flag. A sealed token is a different
+// shape: the 16-octet header is appended to the plaintext, the whole thing is
+// encrypted, and the result is rotated right by (RRC + EC). Encrypting a
+// payload and posting it into an unsealed token, which is what the surrounding
+// ecosystem tends to do, produces something no Java peer will accept.
+//
+// EC and RRC are emitted as zero — no filler, no rotation, which the spec
+// permits — but a received token is un-rotated by whatever the peer chose,
+// since MIT and Java do not both pick zero.
+
+const (
+	gssTokenIDWrap0 = 0x05
+	gssTokenIDWrap1 = 0x04
+	gssFlagSealed   = 0x02
+	gssFillerByte   = 0xFF
+	gssHeaderLen    = 16
+)
+
+// sealWrapToken encrypts payload into an initiator-side sealed wrap token.
+func sealWrapToken(key krbtypes.EncryptionKey, seq uint64, payload []byte) ([]byte, error) {
+	encType, err := crypto.GetEtype(key.KeyType)
+	if err != nil {
+		return nil, err
+	}
+
+	// EC counts filler octets inserted between the payload and the trailing
+	// header, and it exists because not every cipher preserves length. A block
+	// cipher in CBC mode — 3DES, for one — pads its input, so decrypting
+	// returns more bytes than were encrypted and a receiver that assumes
+	// otherwise hands back the padding as payload. Pad deliberately, to the
+	// cipher's block size, and declare it. AES-CTS reports a block size of one
+	// and needs no filler, which is why this stayed invisible against AES.
+	extraCount := 0
+	if block := encType.GetMessageBlockByteSize(); block > 1 {
+		if remainder := (len(payload) + gssHeaderLen) % block; remainder != 0 {
+			extraCount = block - remainder
+		}
+	}
+
+	header := make([]byte, gssHeaderLen)
+	header[0], header[1] = gssTokenIDWrap0, gssTokenIDWrap1
+	header[2] = gssFlagSealed // initiator: SentByAcceptor stays clear
+	header[3] = gssFillerByte
+	binary.BigEndian.PutUint16(header[4:6], uint16(extraCount))
+	binary.BigEndian.PutUint16(header[6:8], 0)
+	binary.BigEndian.PutUint64(header[8:16], seq)
+
+	plain := make([]byte, 0, len(payload)+extraCount+gssHeaderLen)
+	plain = append(plain, payload...)
+	plain = append(plain, make([]byte, extraCount)...)
+	plain = append(plain, header...)
+
+	_, ciphertext, err := encType.EncryptMessage(key.KeyValue, plain,
+		keyusage.GSSAPI_INITIATOR_SEAL)
+	if err != nil {
+		return nil, err
+	}
+
+	// RFC 4121 §4.2.6.2: the sender rotates the encrypted data right by
+	// (RRC + EC) and the receiver rotates left by the same. Implementing only
+	// the receive half cancels out whenever EC is zero — every AES etype — so
+	// the omission hides until a padding cipher puts filler in.
+	if extraCount > 0 {
+		ciphertext = rotateRightBytes(ciphertext, extraCount)
+	}
+	return append(header, ciphertext...), nil
+}
+
+// rotateRightBytes applies the sender-side rotation.
+func rotateRightBytes(b []byte, n int) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	n %= len(b)
+	if n == 0 {
+		return b
+	}
+	out := make([]byte, len(b))
+	copy(out, b[len(b)-n:])
+	copy(out[n:], b[:len(b)-n])
+	return out
+}
+
+// openWrapToken reverses sealWrapToken for an acceptor-side token.
+func openWrapToken(key krbtypes.EncryptionKey, token []byte) ([]byte, error) {
+	return openWrapTokenWithUsage(key, token, keyusage.GSSAPI_ACCEPTOR_SEAL)
+}
+
+// openWrapTokenWithUsage is openWrapToken with the key usage supplied, so a
+// token this side sealed can be opened in a test without a live peer.
+func openWrapTokenWithUsage(key krbtypes.EncryptionKey, token []byte, usage uint32) ([]byte, error) {
+	if len(token) < gssHeaderLen {
+		return nil, fmt.Errorf("hmsthrift: wrap token is %d bytes, want at least %d",
+			len(token), gssHeaderLen)
+	}
+	if token[0] != gssTokenIDWrap0 || token[1] != gssTokenIDWrap1 {
+		return nil, fmt.Errorf("hmsthrift: not a wrap token (id %02x %02x)", token[0], token[1])
+	}
+	if token[2]&gssFlagSealed == 0 {
+		return nil, errors.New("hmsthrift: expected a sealed wrap token under auth-conf")
+	}
+	extraCount := int(binary.BigEndian.Uint16(token[4:6]))
+	rotation := int(binary.BigEndian.Uint16(token[6:8]))
+
+	data := append([]byte(nil), token[gssHeaderLen:]...)
+	if len(data) > 0 && (rotation+extraCount) > 0 {
+		data = rotateLeftBytes(data, rotation+extraCount)
+	}
+
+	plain, err := crypto.DecryptMessage(data, key, usage)
+	if err != nil {
+		return nil, fmt.Errorf("hmsthrift: decrypt wrap token: %w", err)
+	}
+	// Trailing filler and the copy of the header are not payload.
+	trailer := gssHeaderLen + extraCount
+	if len(plain) < trailer {
+		return nil, fmt.Errorf("hmsthrift: sealed token holds %d bytes, less than its %d-byte trailer",
+			len(plain), trailer)
+	}
+	return plain[:len(plain)-trailer], nil
+}
+
+// rotateLeftBytes undoes the sender's right rotation.
+func rotateLeftBytes(b []byte, n int) []byte {
+	n %= len(b)
+	if n == 0 {
+		return b
+	}
+	out := make([]byte, len(b))
+	copy(out, b[n:])
+	copy(out[len(b)-n:], b[:n])
+	return out
+}

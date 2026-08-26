@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<configuration>
+  <!-- DR KMS Configuration - SEPARATE KEY STORE for ransomware isolation -->
+  <property>
+    <name>hadoop.kms.key.provider.uri</name>
+    <value>jceks://file@/var/lib/hadoop-kms/kms.jceks</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.current.key.provider</name>
+    <value>org.apache.hadoop.crypto.key.kms.LoadBalancingKMSClientProvider</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.cache.enable</name>
+    <value>true</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.cache.timeout.ms</name>
+    <value>600000</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.cache.capacity</name>
+    <value>1000</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.blacklist.decrypt.eek</name>
+    <value>false</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.authentication.type</name>
+    <value>kerberos</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.authentication.kerberos.principal</name>
+    <value>HTTP/dr-kms@EXAMPLE.COM</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.authentication.kerberos.keytab</name>
+    <value>/etc/security/keytabs/spnego.service.keytab</value>
+  </property>
+
+  <property>
+    <name>hadoop.kms.authentication.kerberos.name.rules</name>
+    <value>RULE:[2:$1@$0](HTTP@EXAMPLE.COM)s/.*/HTTP/ DEFAULT</value>
+  </property>
+
+  <!-- ACLs -->
+  <property>
+    <name>hadoop.kms.acl.CREATE</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.DELETE</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.ROLLOVER</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.GET</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.GET_KEYS</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.GET_METADATA</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.SET_KEY_MATERIAL</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.GENERATE_EEK</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+  <property>
+    <name>hadoop.kms.acl.DECRYPT_EEK</name>
+    <value>hdfs hive artio-dr</value>
+  </property>
+
+  <!-- Audit -->
+  <property>
+    <name>hadoop.kms.audit.aggregation.window.ms</name>
+    <value>10000</value>
+  </property>
+  <property>
+    <name>hadoop.kms.audit.logger</name>
+    <value>INFO,DRFA</value>
+  </property>
+</configuration>

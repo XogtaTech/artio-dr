@@ -1,0 +1,357 @@
+package daemonruntime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/colinmarc/hdfs/v2"
+	krbclient "github.com/jcmturner/gokrb5/v8/client"
+	krbconfig "github.com/jcmturner/gokrb5/v8/config"
+	"github.com/jcmturner/gokrb5/v8/keytab"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
+)
+
+type HDFSResources struct {
+	Source   *hdfs.Client
+	Targets  []*hdfs.Client
+	Sinks    []replication.OperationSink
+	Kerberos *krbclient.Client
+
+	// ObjectSinks are the object-store sinks, tracked separately so their WORM
+	// journals can be flushed — an unflushed journal loses the record of every
+	// delete and rename in the batch.
+	ObjectSinks []*replication.ObjectSink
+}
+
+// FlushJournals writes out any buffered WORM journal entries, returning the
+// keys written so the caller can record where the audit trail landed.
+func (resources *HDFSResources) FlushJournals(ctx context.Context) ([]string, error) {
+	var written []string
+	for _, sink := range resources.ObjectSinks {
+		key, err := sink.FlushJournal(ctx)
+		if err != nil {
+			return written, err
+		}
+		if key != "" {
+			written = append(written, key)
+		}
+	}
+	return written, nil
+}
+
+// buildObjectStoreSink constructs an object-store sink, picking the backend
+// client by kind. Everything downstream of the client — key layout, WORM
+// generations, journal — is shared, so this is the only place the two clouds
+// differ.
+func buildObjectStoreSink(sinkConfig daemonconfig.SinkConfig, source *hdfs.Client,
+	observer replication.Observer) (*replication.ObjectSink, error) {
+	copyCfg := sinkConfig.Copy
+
+	var store replication.ObjectStore
+	var err error
+	switch {
+	case copyCfg.IsADLS():
+		store, err = buildAzureClient(copyCfg)
+	case copyCfg.IsGCS() && !copyCfg.UsesS3Client():
+		store, err = buildGCSClient(copyCfg)
+	default:
+		// S3, S3COMPAT, and GCS configured with HMAC interoperability keys.
+		store, err = buildS3Client(copyCfg)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	spoolPath := ""
+	if copyCfg.IsWORM() && strings.TrimSpace(copyCfg.WormJournalSpoolDir) != "" {
+		dir := strings.TrimSpace(copyCfg.WormJournalSpoolDir)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create WORM journal spool directory %s: %w", dir, err)
+		}
+		spoolPath = filepath.Join(dir,
+			sanitizeFilename(sinkConfig.Name)+".jsonl")
+	}
+
+	return &replication.ObjectSink{
+		Store:         store,
+		Name:          sinkConfig.Name,
+		Observer:      observer,
+		Reader:        replication.HDFSClientAdapter{Client: source},
+		SourcePrefix:  copyCfg.SourcePrefix,
+		Prefix:        copyCfg.Prefix,
+		WORM:          copyCfg.IsWORM(),
+		JournalPrefix: copyCfg.WormJournalPrefix,
+		AtomicRename:  copyCfg.AtomicRename,
+		SpoolPath:     spoolPath,
+	}, nil
+}
+
+// sanitizeFilename keeps a sink name from escaping the spool directory or
+// producing a path the filesystem rejects.
+func sanitizeFilename(name string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '_'
+		}
+	}, name)
+	if cleaned == "" || cleaned == "." || cleaned == ".." {
+		return "sink"
+	}
+	return cleaned
+}
+
+// buildAzureClient resolves ADLS credentials from config or, when absent, the
+// standard Azure environment variables — which is how a Vault-injected secret
+// or a pipeline-supplied SAS reaches the process without landing in YAML.
+func buildAzureClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.AzureClient, error) {
+	auth := cloud.AzureAuth(strings.ToUpper(strings.TrimSpace(copyCfg.AuthType)))
+	if auth == "" {
+		auth = cloud.AzureAuthOAuth
+	}
+	return cloud.NewAzureClient(cloud.AzureConfig{
+		Account:      copyCfg.Account,
+		Container:    copyCfg.Container,
+		Endpoint:     copyCfg.Endpoint,
+		Auth:         auth,
+		AccountKey:   orEnv(copyCfg.AccountKey, "AZURE_STORAGE_KEY"),
+		SASToken:     orEnv(copyCfg.SASToken, "AZURE_STORAGE_SAS_TOKEN"),
+		TenantID:     orEnv(copyCfg.TenantID, "AZURE_TENANT_ID"),
+		ClientID:     orEnv(copyCfg.ClientID, "AZURE_CLIENT_ID"),
+		ClientSecret: orEnv(copyCfg.ClientSecret, "AZURE_CLIENT_SECRET"),
+	})
+}
+
+func orEnv(configured, envVar string) string {
+	if configured != "" {
+		return configured
+	}
+	return os.Getenv(envVar)
+}
+
+// buildGCSClient builds the native JSON-API client. The service-account key is
+// read from the configured path or from GOOGLE_APPLICATION_CREDENTIALS, which
+// is the variable every Google tool already honours — so a key mounted by a
+// secret operator needs no Artio-specific configuration at all.
+func buildGCSClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.GCSClient, error) {
+	config := cloud.GCSConfig{
+		Bucket:   copyCfg.Bucket,
+		Endpoint: copyCfg.Endpoint,
+	}
+
+	switch copyCfg.GCSAuthMode() {
+	case "metadata":
+		config.Auth = cloud.GCSAuthMetadata
+	case "none":
+		config.Auth = cloud.GCSAuthNone
+	default:
+		keyPath := orEnv(copyCfg.ServiceAccountKey, "GOOGLE_APPLICATION_CREDENTIALS")
+		key, err := os.ReadFile(keyPath)
+		if err != nil {
+			return nil, fmt.Errorf("read GCS service account key %s: %w", keyPath, err)
+		}
+		config.Auth = cloud.GCSAuthServiceAccount
+		config.ServiceAccountJSON = key
+	}
+	return cloud.NewGCSClient(config)
+}
+
+// buildS3Client resolves S3 credentials from config or, when absent, the
+// standard AWS environment variables — which is how an ambient IAM role or a
+// Vault-injected secret reaches the process.
+func buildS3Client(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.S3Client, error) {
+	accessKey := copyCfg.AccessKeyID
+	secretKey := copyCfg.SecretAccessKey
+	sessionToken := copyCfg.SessionToken
+	if accessKey == "" {
+		accessKey = os.Getenv("AWS_ACCESS_KEY_ID")
+	}
+	if secretKey == "" {
+		secretKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
+	}
+	if sessionToken == "" {
+		sessionToken = os.Getenv("AWS_SESSION_TOKEN")
+	}
+
+	pathStyle := true
+	if copyCfg.PathStyle != nil {
+		pathStyle = *copyCfg.PathStyle
+	}
+	return cloud.NewS3Client(cloud.S3Config{
+		Endpoint:        copyCfg.Endpoint,
+		Region:          copyCfg.Region,
+		Bucket:          copyCfg.Bucket,
+		AccessKeyID:     accessKey,
+		SecretAccessKey: secretKey,
+		SessionToken:    sessionToken,
+		PathStyle:       pathStyle,
+	})
+}
+
+// BuildHDFS wires the source, targets and sinks. observer may be nil; it is
+// what the sinks report bytes through.
+func BuildHDFS(config daemonconfig.DRConfig, observer replication.Observer) (*HDFSResources, error) {
+	resources := &HDFSResources{}
+	var err error
+	if config.Kerberos.Principal != "" {
+		resources.Kerberos, err = loginKerberos(config.Kerberos)
+		if err != nil {
+			return nil, err
+		}
+	}
+	cleanupOnError := func(err error) (*HDFSResources, error) {
+		resources.Close()
+		return nil, err
+	}
+
+	sourceDecryptor, err := buildKMS(config.Primary.KMSURL, config.Primary.KMSSPN, resources.Kerberos)
+	if err != nil {
+		return cleanupOnError(fmt.Errorf("configure primary KMS: %w", err))
+	}
+	resources.Source, err = buildClient(config.Primary.NameNode, resources.Kerberos, sourceDecryptor, false, "")
+	if err != nil {
+		return cleanupOnError(fmt.Errorf("configure primary HDFS: %w", err))
+	}
+
+	for _, sinkConfig := range config.Sinks {
+		if sinkConfig.Copy.IsObjectStore() {
+			sink, err := buildObjectStoreSink(sinkConfig, resources.Source, observer)
+			if err != nil {
+				return cleanupOnError(fmt.Errorf("configure sink %s: %w", sinkConfig.Name, err))
+			}
+			resources.Sinks = append(resources.Sinks, sink)
+			resources.ObjectSinks = append(resources.ObjectSinks, sink)
+			continue
+		}
+		decryptor, err := buildKMS(sinkConfig.Copy.KMSURL, sinkConfig.Copy.KMSSPN, resources.Kerberos)
+		if err != nil {
+			return cleanupOnError(fmt.Errorf("configure sink %s KMS: %w", sinkConfig.Name, err))
+		}
+		target, err := buildClient(sinkConfig.Copy.NameNode, resources.Kerberos, decryptor,
+			sinkConfig.Copy.RequireEncryption, sinkConfig.Copy.ExpectedEZKey)
+		if err != nil {
+			return cleanupOnError(fmt.Errorf("configure sink %s HDFS: %w", sinkConfig.Name, err))
+		}
+		resources.Targets = append(resources.Targets, target)
+		resources.Sinks = append(resources.Sinks, replication.HDFSSink{
+			Source:     replication.HDFSClientAdapter{Client: resources.Source},
+			Target:     replication.HDFSClientAdapter{Client: target},
+			TargetRoot: sinkConfig.Copy.TargetRoot,
+			Name:       sinkConfig.Name,
+			Observer:   observer,
+		})
+	}
+	return resources, nil
+}
+
+func (resources *HDFSResources) Close() {
+	for _, target := range resources.Targets {
+		_ = target.Close()
+	}
+	if resources.Source != nil {
+		_ = resources.Source.Close()
+	}
+	if resources.Kerberos != nil {
+		resources.Kerberos.Destroy()
+	}
+}
+
+func loginKerberos(config daemonconfig.KerberosConfig) (*krbclient.Client, error) {
+	configuration, err := krbconfig.Load(config.Krb5Conf)
+	if err != nil {
+		return nil, fmt.Errorf("load krb5 configuration: %w", err)
+	}
+	credentials, err := keytab.Load(config.Keytab)
+	if err != nil {
+		return nil, fmt.Errorf("load Kerberos keytab: %w", err)
+	}
+	principal, realm, err := splitPrincipal(config.Principal)
+	if err != nil {
+		return nil, err
+	}
+	client := krbclient.NewWithKeytab(principal, realm, credentials, configuration, krbclient.DisablePAFXFAST(true))
+	if err := client.Login(); err != nil {
+		client.Destroy()
+		return nil, fmt.Errorf("Kerberos login: %w", err)
+	}
+	return client, nil
+}
+
+func buildClient(endpoint string, kerberos *krbclient.Client, decryptor hdfs.EDEKDecryptor,
+	requireEncryption bool, expectedEZKey string) (*hdfs.Client, error) {
+	address, host, err := parseNameNode(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	options := hdfs.ClientOptions{
+		Addresses:              []string{address},
+		UseDatanodeHostname:    true,
+		EDEKDecryptor:          decryptor,
+		RequireEncryption:      requireEncryption,
+		ExpectedEncryptionKey:  expectedEZKey,
+		DataTransferProtection: hdfs.DataTransferProtectionAuthentication,
+	}
+	if kerberos != nil {
+		options.KerberosClient = kerberos
+		options.KerberosServicePrincipleName = "hdfs/" + host
+	} else {
+		currentUser, err := user.Current()
+		if err != nil {
+			return nil, fmt.Errorf("resolve HDFS user: %w", err)
+		}
+		options.User = currentUser.Username
+		options.DataTransferProtection = ""
+	}
+	return hdfsclient.New(options)
+}
+
+func buildKMS(endpoint, spn string, kerberos *krbclient.Client) (hdfs.EDEKDecryptor, error) {
+	if endpoint == "" {
+		return nil, nil
+	}
+	if kerberos == nil {
+		return nil, errors.New("Kerberos credentials are required")
+	}
+	return hdfsclient.NewSPNEGOKMSClient(endpoint, kerberos, &http.Client{Timeout: 20 * time.Second}, spn)
+}
+
+func parseNameNode(value string) (address string, host string, err error) {
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return "", "", fmt.Errorf("parse NameNode URL: %w", err)
+	}
+	if parsed.Scheme != "hdfs" || parsed.Host == "" || parsed.Path != "" {
+		return "", "", errors.New("NameNode must be an hdfs:// authority without a path")
+	}
+	host = parsed.Hostname()
+	if host == "" {
+		return "", "", errors.New("NameNode hostname is required")
+	}
+	return parsed.Host, host, nil
+}
+
+func splitPrincipal(value string) (principal string, realm string, err error) {
+	separator := strings.LastIndex(value, "@")
+	if separator <= 0 || separator == len(value)-1 {
+		return "", "", errors.New("Kerberos principal must include @REALM")
+	}
+	hostname, err := os.Hostname()
+	if err != nil {
+		return "", "", fmt.Errorf("resolve local hostname: %w", err)
+	}
+	principal = strings.ReplaceAll(value[:separator], "_HOST", strings.ToLower(hostname))
+	return principal, value[separator+1:], nil
+}

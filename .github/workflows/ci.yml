@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-daemon:
+    name: Go daemon (build · vet · test -race)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: artio-drd/go.mod
+          cache-dependency-path: artio-drd/go.sum
+      - name: Build
+        working-directory: artio-drd
+        run: CGO_ENABLED=0 go build -mod=vendor ./...
+      - name: Vet
+        working-directory: artio-drd
+        run: go vet ./...
+      - name: Test
+        working-directory: artio-drd
+        run: go test -race -timeout 600s ./...
+
+  java-engine:
+    name: Java engine (mvn clean verify)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Verify
+        run: mvn -B -ntp clean verify

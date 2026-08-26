@@ -1,0 +1,382 @@
+# Artio DR
+
+**Continuous, event-driven disaster recovery for Hadoop — Apache 2.0.**
+
+Artio DR mirrors a primary Hadoop cluster to a DR cluster or to cloud object
+storage, driven by change events rather than scheduled scans. It is an
+open-source alternative to Cloudera BDR, Cirata LiveData Migrator, and
+hand-scheduled `distcp`.
+
+- **License:** Apache 2.0
+- **Status:** early access — see [Maturity](#maturity) before deploying.
+- **Home:** [xogtatech.com](https://xogtatech.com)
+
+---
+
+## The problem
+
+Keeping a DR cluster current means answering one question continuously: *what
+changed?* The usual answers are expensive. `distcp` re-lists the tree, or
+diffs two snapshots, and copies the difference on whatever schedule you set.
+Recovery point is then bounded by how often you can afford to run it, and a
+directory listing over a large namespace is not cheap.
+
+Artio DR reads the change events the cluster already produces:
+
+1. **HDFS NameNode inotify** — every file mutation, as a typed event
+2. **Hive Metastore notification log** — every metadata mutation
+
+No tree walk, no snapshot diff. Events are correlated and applied to the
+target, and recovery point is bounded by link throughput rather than by a scan
+interval.
+
+Both tiers hold each change for a configurable window before applying it —
+`delay.windowMs` on the Java engine, `delayWindowMs` on the Go daemon — so lag
+is bounded *below* by that window and a reading beneath it means the
+measurement is wrong rather than that replication is fast. Leaving it unset on
+the Go daemon applies changes as fast as they are polled.
+
+The window is not only about ordering. Work superseded inside it never crosses
+the link, which matters most for the staging files ordinary writes produce:
+`hdfs dfs -put` and DistCp write to a `._COPYING_` name and rename on
+completion, so without a window the staging file crosses in full and the
+renamed file crosses again. Measured on a 64 MB put: 128 MB and two copy tasks
+without a window, 64 MB and one with.
+
+### Why scheduling a copy does not get you there
+
+`distcp` is a batch job, and the batch model has a floor no schedule can go
+under.
+
+- **A run cannot overlap itself.** The interval must exceed the run duration,
+  so the recovery point is bounded below by how long one full pass takes. As
+  the namespace grows, passes lengthen until they collide with the next
+  scheduled start — at which point the schedule begins failing rather than
+  tightening. Tuning the cron does not help; the floor is the pass.
+- **Listing cost tracks the namespace, not the change.** A pass pays for every
+  path whether or not it changed. Finding ten modified files among ten million
+  costs the same as finding ten million.
+- **`-diff` avoids the walk, at a price.** Snapshot diff needs snapshottable
+  directories and an intact snapshot chain on both sides. Break the chain —
+  a missed run, a pruned snapshot — and the next pass is a full copy.
+- **Renames are expensive without it.** Outside snapshot diff a renamed
+  directory reads as a delete plus a create, and the whole subtree copies
+  again.
+- **It carries no metadata.** Hive tables and partitions are a separate
+  problem, with a separate tool and a separate schedule to keep aligned.
+
+Cloudera inherits this for HDFS: Replication Manager drives `distcp` under a
+policy scheduler. The policy layer adds sequencing constraints of its own —
+see the Hive ACID ordering above — but it cannot lower the floor, because the
+floor is the copy, not the scheduler. Reading events instead of re-deriving
+them is the only way under it, and that is the whole bet of this project.
+
+## Two engines, one product
+
+This is the part that differs most from the alternatives, which each have a
+single execution model.
+
+**`artio-drd` — the primary engine.** A static Go binary that owns the
+continuous path: tail inotify and the HMS notification log, filter, correlate,
+copy, checkpoint. It runs for years without a restart, holds leadership through
+ZooKeeper, and has no JVM, no Spark, and no YARN in the loop. Failure in this
+tier costs a checkpoint resume.
+
+**Java + Spark — the fallback and bulk engine.** Owns the bounded work the
+continuous path cannot do: initial FSImage seeding, edit-log replay after an
+outage, and `distcp` rescue when the NameNode's retained log no longer reaches
+back far enough. It also remains the continuous fallback while `artio-drd run`
+is completed. Here the daemon dispatches to Spark executors on the DataNodes
+and never touches data bytes itself.
+
+The split is by workload, not by redundancy. Steady state should be cheap and
+boring; catch-up should be able to saturate the cluster. One engine cannot be
+good at both.
+
+## Where it fits
+
+| | `distcp` | Cloudera BDR | Cirata LiveData Migrator | Artio DR |
+|---|---|---|---|---|
+| Model | Batch, scheduled by you | Scheduled replication policies | Continuous | Continuous, event-driven |
+| Change detection | Full listing, or snapshot diff | Snapshot diff for HDFS; metastore events for Hive ACID | Live interception | inotify + HMS notification log |
+| Hive metadata | None — data only | Yes | Yes | Yes (HMS, Glue, or manifest) |
+| Hive ACID tables | N/A — data only | Yes, dedicated policy (CDP Base 7.1.8+) — but not between cloud-based clusters | Yes, Hive 3 → Hive 3 or Azure SQL | **No** — skipped, see below |
+| Data path | MapReduce, across the cluster | MapReduce, across the cluster | Vendor agents | Go tier: one node. Spark tier: across DataNodes |
+| Cloud targets | Via filesystem connectors | Yes | Yes — a primary focus | S3, ADLS Gen2, GCS, incl. WORM |
+| Licence | Apache 2.0 | Proprietary | Proprietary | Apache 2.0 |
+| Platform requirement | Hadoop | Cloudera subscription | Cirata licence | Any Hadoop 3.x + ZooKeeper |
+| Support | Community | Vendor | Vendor | Community |
+| Maturity | ~15 years | Mature | Mature | Early access |
+
+The two models trade differently, and it is worth seeing the trade whole.
+Cloudera's Hive ACID path is a `DUMP` on the source into an HDFS staging
+directory, then a `LOAD` on the target, with incremental dumps driven by
+metastore events — the same signal Artio DR reads. That staging round-trip
+costs capacity on the source and an extra write and read of the data, and it
+is also what makes transactionally consistent ACID replication possible.
+Artio DR applies changes straight to the target, staging no intermediate copy
+of the data (it writes under a temporary name on the target for atomicity,
+then renames) — and it does not replicate ACID tables. Same trade, seen from
+either side.
+
+The rows for other products come from their published documentation as of
+August 2026, not from a benchmark we have run against them. Check them against
+the current vendor docs before relying on the comparison — in particular
+[Cloudera's Replication Manager support matrix](https://docs.cloudera.com/cdp-private-cloud-upgrade/latest/release-guide/topics/cdpdc-compatibility-matrix-bdr.html)
+[Cloudera's Hive ACID replication limitations](https://docs.cloudera.com/cdp-private-cloud-base/7.1.9/replication-manager/topics/rm-dc-hive-on-tez.html),
+[Cirata's metadata migration docs](https://docs.cirata.com/live-data-migrator/docs/3.0/migrate-metadata/),
+and [Cloudera on encryption keys and zones](https://docs-archive.cloudera.com/documentation/enterprise/5-14-x/topics/sg_hdfs_encryption_keys_zones.html)
+for the `distcp` behaviour described under encryption below.
+
+## What it does well
+
+- **Recovery point is set by how fast changes can be applied, not by a scan
+  interval.** Change detection costs one event, not a namespace listing. On
+  the Java tier the floor is the configured delay window; on the Go tier there
+  is no such floor.
+- **Metadata and data move together, from one stream.** HDFS mutations and HMS
+  notifications are correlated into ordered path groups, so a partition's files
+  and its metastore entry land coherently — and a database arrives as a whole.
+  The policy-based model splits that: Cloudera requires a Hive ACID policy for
+  a database to *complete* before the external-table policy for that same
+  database is created, so its managed and external halves represent different
+  points in time, and an operator owns the ordering per database. Weigh that
+  against the ACID exclusion below — Artio DR carries fewer table types, but
+  what it carries moves as one stream.
+- **No vendor platform underneath.** Vanilla Hadoop 3.x. No Cloudera Manager,
+  no proprietary agents, no per-node licence.
+- **Cloud targets are first class**, not a filesystem shim: multipart upload,
+  ADLS Gen2 atomic DFS rename, and WORM mode for immutability-locked buckets
+  with point-in-time restore (`WormRestoreTool --as-of-txid`).
+- **Kerberos is properly handled.** Pure-Go SASL/GSSAPI with no cgo or
+  libkrb5 — the binary stays static. Verified against a live kerberized
+  metastore at all three `hadoop.rpc.protection` levels, over both Kerberos
+  tickets and Hadoop delegation tokens, alongside a Java client as a control.
+  Encryption zones, key-disjoint KMS, and EDEK decryption are supported.
+- **Each sink can take a different tree.** A sink may carry its own filter, so
+  one warehouse path replicates to Azure, another to GCS, and both also to the
+  DR cluster — three sinks, two narrowed, one left open. Sinks overlap freely,
+  which is how a tree goes to object storage for archival and to a DR cluster
+  for failover at the same time. A rename that moves a file between trees
+  reaches the sinks on both sides, so the one losing the file learns it left.
+- **One filter, applied everywhere.** Live streams, FSImage seeding, edit-log
+  replay, and `distcp` rescue consult the same glob filter, so an event
+  excluded by one path is excluded by all.
+- **Separate KMS per site.** See below — this is the capability most worth
+  understanding before you compare on anything else.
+- **Instrumented for Prometheus**, with a Grafana dashboard and alerting rules
+  in `artio-dr-deploy/`. Both tiers publish the same metric names, so one
+  dashboard covers whichever is running: replication lag, batch throughput and
+  duration, bytes per sink, copy-task outcomes. Counters are published at zero
+  from startup, so a quiet daemon reads as quiet rather than as "No data".
+
+### Encryption with a different key on each site
+
+Holding the same encryption-zone key at both sites defeats much of the point of
+a DR copy: whoever takes the primary's KMS can read the DR data too. Keeping
+the keys disjoint is the posture you want, and it is the case the tooling
+handles worst.
+
+`distcp` gives you two options, and neither is both fast and isolated. Copying
+through `/.reserved/raw` moves the encrypted bytes and the EDEK untouched,
+which needs no key access and skips decrypt/re-encrypt — but only works when
+both zones use the *same* key. Copy between zones with *different* keys and the
+data is decrypted and re-encrypted, so the block checksums no longer match;
+Cloudera's guidance is `-skipcrccheck` with `-update`, after which integrity
+verification is a file-size comparison.
+
+Artio DR treats two KMS instances as the normal case. The primary and each sink
+carry their own KMS endpoint and SPN:
+
+```yaml
+primary:
+  kmsUrl: https://primary-kms.example.com:16000/kms
+  kmsSpn: HTTP/primary-kms.example.com
+sinks:
+  - copy:
+      kmsUrl: https://dr-kms.example.com:16000/kms
+      kmsSpn: HTTP/dr-kms.example.com
+      requireEncryption: true
+```
+
+Reads decrypt the primary NameNode's EDEK through the primary KMS. Writes let
+the DR NameNode issue an EDEK under the DR zone's own key, decrypted through
+the DR KMS. Neither key leaves its own site, and no configuration asks you to
+copy one across. `requireEncryption: true` fails file creation when the DR
+NameNode returns no encryption info, so a missing DR zone is an error rather
+than a silent plaintext landing.
+
+`requireEncryption: true` fails file creation when the DR NameNode returns no
+encryption info, so a missing DR zone is an error rather than a silent
+plaintext landing. `expectedEzKey` goes further and fails the write when the
+zone's key name is not the one named — proving the target is the *intended*
+zone, so a DR zone rebuilt against the primary's key cannot pass as
+key-disjoint. The Spark tier's equivalent is `ezCheckPath` + `expectedEzKey`.
+
+Copies are verified by length: after the write closes, the bytes that landed
+are compared with the bytes read, and a mismatch fails the operation and
+removes the partial file. Block checksums cannot serve on a key-disjoint copy
+— the ciphertext differs by design, which is why `distcp` needs
+`-skipcrccheck` there — but HDFS transparent encryption preserves length, so
+the comparison still means something. The reference is the read count rather
+than the source's current size, because the primary moves while replication
+runs behind it.
+
+## What it does not do
+
+Read this section before comparing it to a supported commercial product.
+
+- **Hive ACID tables are excluded** — detected, logged, skipped. On a stock
+  Hive 3 estate managed tables are transactional by default, so HMS sync
+  covers external tables and views but **not managed transactional tables**.
+  Estates that converted managed tables to external (`external.table.purge`)
+  are fully covered. Migrate to Iceberg, which is supported natively through
+  the HMS catalog.
+
+  This is a real gap against the commercial products, not an industry-wide
+  one. For an on-premises DR cluster, Cloudera Replication Manager replicates
+  ACID tables through a dedicated policy type on CDP Base 7.1.8+, and Cirata
+  Data Migrator supports transactional tables for Hive 3 to Hive 3. If that is
+  your shape and you need managed transactional tables mirrored, they are the
+  answer today and Artio DR is not.
+
+  The gap narrows for a cloud target: Cloudera states that ACID replication
+  policies "cannot replicate data between cloud-based clusters", so their ACID
+  coverage does not follow you to object storage. Cirata's transactional
+  support there is Hive 3 to Azure SQL. Nobody, ourselves included, gives you
+  managed transactional tables mirrored onto S3, ADLS, or GCS.
+- **Authorization state is not replicated.** No Ranger or Sentry policies, no
+  HMS roles or grants, no functions or UDFs. That is a separate concern and
+  you need a separate answer for it.
+- **Encryption zone *creation* is not replicated.** Operators create DR-side
+  zones themselves; `requireEncryption` and `expectedEzKey` then verify the
+  target is the zone you meant.
+- **Copies are verified by length, not by content.** A write that lands short
+  fails the operation, but a same-length corruption would not be detected.
+- **The Go tier is in the data path.** It streams bytes through the daemon
+  process, so continuous throughput is bounded by one node's link — unlike
+  `distcp`, BDR, or the Spark tier, which parallelize across the cluster.
+  Sustained bulk movement belongs on the Spark tier. Steady-state trickle is
+  what the Go tier is sized for (`copyWorkers`, default 8).
+- **The Go tier does not fill the audit or catch-up panels.** It exports
+  replication lag, phase, HA role, batch throughput and duration, bytes per
+  sink, copy-task outcomes and metadata replay failures — 8 of the dashboard's
+  13 series. The remaining five are the Java tier's: four audit gauges backed
+  by a JDBC writer the Go daemon does not have, and the catch-up strategy
+  counter, since catch-up runs in the Spark engine. They are absent rather
+  than zero, because a zero reads as healthy and idle instead of
+  not-this-tier.
+- **The audit trail is not wired up.** `DaemonConfig.getAuditConfig()` returns
+  disabled unconditionally; the `audit:` YAML block is parsed by nobody. The
+  schema and writer exist, the config path does not.
+- **Ownership preservation needs a DR-side superuser.** Permissions and times
+  replicate with any writable principal; `setOwner` is superuser-only and
+  degrades to a debug log when denied.
+- **It requires inotify and the HMS notification log.** If your platform team
+  will not enable NameNode inotify, or the notification log's retention is
+  shorter than your worst outage, this design does not apply to you.
+- **No commercial support.** No SLA, no vendor to escalate to.
+
+### Maturity
+
+Early access. The evidence behind the status claim is the test suite and the
+containerized fixtures in this repository — a two-cluster HDFS harness and a
+kerberized MiniKDC/MiniDFS/MiniKMS/HMS environment, the latter holding two
+encryption zones under different keys so the key-disjoint copy is exercised
+end to end rather than only unit-tested — not a population of production
+deployments. Treat it accordingly: run it alongside your existing
+DR path before you rely on it as the only one.
+
+## Core principles
+
+1. **DR is a filtered mirror, filter-consistent across all ingestion paths.**
+   With no filter configured, behaviour reduces to an exact mirror.
+2. **The delay window orders, it never filters.** Filtering happens upstream of
+   the buffer. The buffer is the Java engine's; the Go daemon orders through
+   the metadata-after-data gate instead.
+3. **Accidental deletes are HDFS snapshot's problem**, not DR's.
+4. **Control plane on edge nodes, data plane on DataNodes** — for the Spark
+   tier, the edge NIC carries RPC only.
+5. **Spark jobs are bounded, not long-running** — self-terminating 30-minute
+   windows, `sc.parallelize` + `mapPartitions` rather than Structured
+   Streaming.
+
+## Project structure
+
+```
+artio-dr/
+├── artio-drd/                     # Go continuous engine (primary path)
+├── artio-dr-common/               # Shared model (Watermarks, HmsEvent,
+│                                  #  HdfsEvent, CopyCompletion, BatchOutcome)
+├── artio-dr-core/                 # Java control plane (Java 17)
+│   ├── daemon/                    # Entry point, config, lifecycle
+│   ├── ha/                        # ZK leader election
+│   ├── state/                     # ZK + JDBC state stores
+│   ├── source/                    # Inotify + JN reader, HMS event stream
+│   ├── stream/                    # Event correlator
+│   ├── delay/                     # Delay buffer, path sequencer
+│   ├── dispatch/                  # SparkCopyDispatcher
+│   ├── audit/                     # Async audit writer (see limitations)
+│   ├── sink/                      # Copy + metadata sinks (HMS/Glue/Manifest)
+│   ├── catchup/                   # FSImage seed / edit-log replay / distcp
+│   ├── metrics/                   # Prometheus instrumentation
+│   └── admin/                     # HTTP admin endpoints
+├── artio-dr-spark/                # Spark-side copy sinks (Scala)
+└── artio-dr-deploy/               # Config, runbook, Grafana, alerts, systemd
+```
+
+## Build
+
+Requires **JDK 17**. Hadoop's `UserGroupInformation` calls
+`Subject.getSubject`, which throws on JDK 24+ since JEP 486 removed the
+Security Manager.
+
+```bash
+mvn clean package
+cd artio-drd && go test ./... && go build -o bin/artio-drd ./cmd/artio-drd
+```
+
+Produces a shaded JAR at `artio-dr-core/target/artio-dr-core-0.1.0-all.jar`.
+
+## Run
+
+```bash
+java -jar artio-dr-core/target/artio-dr-core-0.1.0-all.jar \
+    /etc/artio-dr/artio-dr.yaml
+```
+
+Or install the systemd unit from `artio-dr-deploy/systemd/`. The daemon is
+continuous and systemd-managed — do not restart it on a schedule.
+
+### Admin and observability endpoints
+
+- `GET  /health`       — daemon health snapshot (JSON)
+- `POST /admin/resign` — planned leadership handoff (active node only)
+- `GET  /metrics`      — Prometheus scrape (port 9090 by default)
+
+### Checking a fleet
+
+`artio-drd verify` is a one-shot check: it exits `0` when every instance is
+healthy and one reports `ACTIVE`, `1` when the fleet is unhealthy, and `2` on
+a bad invocation. Schedule it however you schedule one-shot jobs.
+
+```bash
+artio-drd verify \
+  --health-url http://artio-dr-1.internal:8080/health \
+  --health-url http://artio-dr-2.internal:8080/health
+```
+
+## Requirements
+
+- Java 17, Go 1.24 (to build)
+- Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.1)
+- Hive Metastore 3.1.x, notification log retention ≥ 72 hours
+- ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)
+- YARN with a dedicated `artio_dr` queue, for the Spark tier
+- Cross-site link — 10 Gbps recommended above ~200 nodes
+
+## License
+
+Copyright 2026 xogtatech.com
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

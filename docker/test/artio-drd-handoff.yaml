@@ -1,0 +1,43 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# artio-drd (Go) — reverse-handoff scenario configuration
+#
+# Data-only variant of artio-drd.yaml used by scripts/reverse-handoff.sh:
+# no HMS metadata block, so the daemon runs pure HDFS replication and reports
+# HDFS_LIVE. Short poll interval — this tier is continuous and cheap.
+#
+# Shares the ZooKeeper namespace with artio-dr-handoff.yaml: the watermark
+# node IS the handoff, and this scenario crosses it in both directions.
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    primary:
+      namenode: hdfs://primary-nn:8020
+
+    eventSource:
+      pollIntervalMs: 1000
+
+    sinks:
+      - name: dr-cluster
+        copy:
+          kind:     HDFS
+          namenode: hdfs://dr-nn:8020
+          requireEncryption: false
+
+    zk:
+      connect:   zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    admin:
+      httpPort: 8080
+
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/warehouse/**/_temporary/**"
+        - "/warehouse/**/*._COPYING_"

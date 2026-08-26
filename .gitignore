@@ -1,0 +1,34 @@
+# Build output
+target/
+*.class
+*.jar
+
+# Go
+artio-drd/artio-drd
+artio-drd/acceptance
+artio-drd/bin/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.iml
+
+# Scratch
+tmpprobe/
+nohup.out
+
+# Harness captures. The curated pair per tier is tracked — they are published
+# assets, not scratch — so only other output of capture-screenshots.sh is
+# ignored here.
+docker/test/screenshots/*
+!docker/test/screenshots/grafana-overview.png
+!docker/test/screenshots/grafana-overview-go-tier.png
+!docker/test/screenshots/prometheus-alerts.png
+!docker/test/screenshots/prometheus-alerts-go-tier.png
+
+# Extracted Spark distribution for Dockerfile.daemon-handoff (regenerate from any daemon image)
+docker/test/_spark/
+
+# Claude Code session state (git worktrees live here)
+.claude/worktrees/

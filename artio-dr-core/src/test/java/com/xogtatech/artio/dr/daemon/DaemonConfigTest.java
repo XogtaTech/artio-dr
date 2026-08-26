@@ -1,0 +1,112 @@
+/*
+ * Copyright 2026 xogtatech.com
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ */
+package com.xogtatech.artio.dr.daemon;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class DaemonConfigTest {
+
+    private static final String MINIMAL_YAML = """
+        artio:
+          dr:
+            primary:
+              namenode: hdfs://primary-nn:8020
+              hms:      thrift://primary-hms:9083
+            dr:
+              namenode: hdfs://dr-nn:8020
+              hms:      thrift://dr-hms:9083
+            zk:
+              connect: zk1:2181,zk2:2181
+              namespace: /artio/dr
+            hdfs:
+              workDir: /artio-dr
+            delay:
+              windowMs: 300000
+            correlation:
+              windowMs: 5000
+            checkpoint:
+              intervalEvents: 100
+              intervalMs: 1000
+            spark:
+              windowMs: 1800000
+              yarnQueue: artio_dr
+              maxExecutors: 50
+              bandwidthMbPerExecutor: 50
+            catchup:
+              ringBufferMaxEvents: 100000
+              flushIntervalMs: 300000
+              maxBufferTxIds: 333333
+            distcp:
+              bandwidthMb: "100"
+              mappers: 50
+            hms:
+              acidAction: SKIP_AND_ALERT
+            admin:
+              httpPort: 8080
+            metrics:
+              port: 9090
+        """;
+
+    @Test
+    void loadsMinimalConfig() {
+        DaemonConfig cfg = DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(MINIMAL_YAML.getBytes(StandardCharsets.UTF_8)));
+
+        assertThat(cfg.getPrimaryNameNodeUri()).isEqualTo("hdfs://primary-nn:8020");
+        assertThat(cfg.getDrHmsUri()).isEqualTo("thrift://dr-hms:9083");
+        assertThat(cfg.getZkNamespace()).isEqualTo("/artio/dr");
+        assertThat(cfg.getDelayWindowMs()).isEqualTo(300_000L);
+        assertThat(cfg.getSparkJobWindowMs()).isEqualTo(1_800_000L);
+        assertThat(cfg.getAcidAction()).isEqualTo(DaemonConfig.AcidAction.SKIP_AND_ALERT);
+        assertThat(cfg.getCatchupMaxBufferTxIds()).isEqualTo(333_333L);
+    }
+
+    @Test
+    void delayWindowOverridesAppliedByDatabase() {
+        // Text block strips 8 spaces of common indentation: `delay:` ends up
+        // at 4 spaces, its keys at 6. Match that exactly.
+        String yaml = MINIMAL_YAML.replace(
+            "    delay:\n      windowMs: 300000",
+            "    delay:\n      windowMs: 300000\n" +
+            "      overrides:\n" +
+            "        ingest_db: 120000\n" +
+            "        warehouse: 600000");
+
+        DaemonConfig cfg = DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+
+        assertThat(cfg.delayWindowForDatabase("ingest_db")).isEqualTo(120_000L);
+        assertThat(cfg.delayWindowForDatabase("warehouse")).isEqualTo(600_000L);
+        assertThat(cfg.delayWindowForDatabase("other_db")).isEqualTo(300_000L);
+    }
+
+    @Test
+    void missingPrimarySectionFailsFast() {
+        String broken = MINIMAL_YAML.replaceFirst(
+                "primary:[\\s\\S]*?hms:\\s+thrift://primary-hms:9083", "");
+        assertThatThrownBy(() -> DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(broken.getBytes(StandardCharsets.UTF_8))))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("primary");
+    }
+
+    @Test
+    void emptyConfigFailsFast() {
+        assertThatThrownBy(() -> DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(new byte[0])))
+                .isInstanceOf(ConfigValidationException.class);
+    }
+}
