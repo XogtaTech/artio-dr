@@ -101,7 +101,7 @@ google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit; go 1.16
 gopkg.in/yaml.v3
-# github.com/xogtatech/thriftsasl v0.0.0 => /home/artio/Desktop/oss/thriftsasl
+# github.com/xogtatech/thriftsasl v0.0.0 => ../../thriftsasl
 ## explicit; go 1.21
 github.com/xogtatech/thriftsasl
-# github.com/xogtatech/thriftsasl => /home/artio/Desktop/oss/thriftsasl
+# github.com/xogtatech/thriftsasl => ../../thriftsasl

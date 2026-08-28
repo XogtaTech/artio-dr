@@ -22,4 +22,4 @@ require (
 	google.golang.org/protobuf v1.31.0 // indirect
 )
 
-replace github.com/xogtatech/thriftsasl => /home/artio/Desktop/oss/thriftsasl
+replace github.com/xogtatech/thriftsasl => ../../thriftsasl
