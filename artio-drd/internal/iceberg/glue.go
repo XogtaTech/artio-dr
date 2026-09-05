@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -117,4 +118,34 @@ func (g *GlueCatalog) Table(ctx context.Context, database, name string) (GlueTab
 		return GlueTable{}, err
 	}
 	return GlueTable{Database: database, Name: reply.Table.Name, MetadataLocation: reply.Table.Parameters["metadata_location"], TableType: reply.Table.Parameters["table_type"]}, nil
+}
+
+// EnsureDatabase creates the database when Glue lacks it.
+func (g *GlueCatalog) EnsureDatabase(ctx context.Context, database string) error {
+	err := g.call(ctx, "GetDatabase", map[string]any{"Name": database}, nil)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return g.call(ctx, "CreateDatabase", map[string]any{"DatabaseInput": map[string]any{"Name": database}}, nil)
+}
+
+// SetMetadataLocation points a Glue Iceberg table at a metadata file — the
+// way an Iceberg commit reaches Glue — creating the table when it is new.
+// previous is the location the table held before, or empty for a new one.
+func (g *GlueCatalog) SetMetadataLocation(ctx context.Context, database, name, location, previous, tableLocation string) error {
+	params := map[string]string{"table_type": "ICEBERG", "metadata_location": location}
+	if previous != "" {
+		params["previous_metadata_location"] = previous
+	}
+	input := map[string]any{
+		"Name": name, "TableType": "EXTERNAL_TABLE", "Parameters": params,
+		"StorageDescriptor": map[string]any{"Location": tableLocation, "Columns": []any{}},
+	}
+	if previous == "" {
+		return g.call(ctx, "CreateTable", map[string]any{"DatabaseName": database, "TableInput": input}, nil)
+	}
+	return g.call(ctx, "UpdateTable", map[string]any{"DatabaseName": database, "TableInput": input}, nil)
 }

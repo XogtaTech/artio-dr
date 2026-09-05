@@ -216,3 +216,21 @@ func (c *RESTCatalog) DropTable(ctx context.Context, namespace, table string) er
 	_, err := c.do(ctx, http.MethodDelete, "/v1/namespaces/"+nsPath(namespace)+"/tables/"+url.PathEscape(table), nil, nil)
 	return err
 }
+
+// ListTables names the tables of a namespace.
+func (c *RESTCatalog) ListTables(ctx context.Context, namespace string) ([]string, error) {
+	var reply struct {
+		Identifiers []struct {
+			Namespace []string `json:"namespace"`
+			Name      string   `json:"name"`
+		} `json:"identifiers"`
+	}
+	if _, err := c.do(ctx, http.MethodGet, "/v1/namespaces/"+nsPath(namespace)+"/tables", nil, &reply); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(reply.Identifiers))
+	for _, id := range reply.Identifiers {
+		out = append(out, id.Name)
+	}
+	return out, nil
+}

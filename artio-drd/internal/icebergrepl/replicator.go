@@ -2,65 +2,37 @@
 // Iceberg lake in another, from the tables' own snapshot logs: each new
 // snapshot's files are copied, its manifests and metadata rewritten for the
 // other lake's locations, and the snapshot committed to the other catalog.
+// Either direction: the sides are a catalog and a store each.
 package icebergrepl
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"path"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/iceberg"
 )
 
-// Config is one replication: a source catalog and store, a target catalog
-// and store, which namespaces, and how their names map.
+// Config is one replication: a source and a target, which namespaces, how
+// their names map.
 type Config struct {
 	Source struct {
-		Catalog struct {
-			Kind   string `yaml:"kind"` // glue | rest
-			Region string `yaml:"region"`
-			URI    string `yaml:"uri"`
-		} `yaml:"catalog"`
-		S3 struct {
-			Bucket          string `yaml:"bucket"`
-			Region          string `yaml:"region"`
-			Endpoint        string `yaml:"endpoint"`
-			AccessKeyID     string `yaml:"accessKeyId"`
-			SecretAccessKey string `yaml:"secretAccessKey"`
-			SessionToken    string `yaml:"sessionToken"`
-			PathStyle       bool   `yaml:"pathStyle"`
-		} `yaml:"s3"`
-		Namespaces []string `yaml:"namespaces"`
-		Tables     []string `yaml:"tables"` // namespace.table; empty means every table of the namespaces
+		Catalog    CatalogConfig `yaml:"catalog"`
+		Store      StoreConfig   `yaml:"store"`
+		Namespaces []string      `yaml:"namespaces"`
+		Tables     []string      `yaml:"tables"` // namespace.table; empty means every table of the namespaces
 	} `yaml:"source"`
 	Target struct {
-		Catalog struct {
-			URI               string `yaml:"uri"`
-			Warehouse         string `yaml:"warehouse"`
-			Project           string `yaml:"project"`
-			ServiceAccountKey string `yaml:"serviceAccountKey"`
-			// Location is the catalog\'s own storage location (BigLake\'s default
-			// location): a registered table\'s metadata must live under
-			// <location>/<namespace>/<table>/.
-			Location string `yaml:"location"`
-		} `yaml:"catalog"`
-		GCS struct {
-			Bucket            string `yaml:"bucket"`
-			Prefix            string `yaml:"prefix"`
-			ServiceAccountKey string `yaml:"serviceAccountKey"`
-			Endpoint          string `yaml:"endpoint"`
-		} `yaml:"gcs"`
-		NamespaceSuffix string `yaml:"namespaceSuffix"`
+		Catalog         CatalogConfig `yaml:"catalog"`
+		Store           StoreConfig   `yaml:"store"`
+		NamespaceSuffix string        `yaml:"namespaceSuffix"`
 	} `yaml:"target"`
 	StateFile      string `yaml:"stateFile"`
 	PollIntervalMS int    `yaml:"pollIntervalMs"`
@@ -68,7 +40,7 @@ type Config struct {
 }
 
 // State is what the replicator remembers between runs: per table, the last
-// snapshot it committed to the target.
+// metadata location it brought the target to.
 type State struct {
 	Tables map[string]TableState `json:"tables"`
 }
@@ -88,15 +60,14 @@ type Store interface {
 	Put(ctx context.Context, key string, body []byte, contentType string) error
 }
 
-// Replicator holds the clients and the state.
+// Replicator holds the two sides and the state.
 type Replicator struct {
 	Config   Config
-	Source   *iceberg.GlueCatalog
-	SrcRest  *iceberg.RESTCatalog
-	Target   *iceberg.RESTCatalog
+	Source   SourceCatalog
+	Target   TargetCatalog
 	SrcStore Store
 	DstStore Store
-	Rewrite  iceberg.Rewrites // the bucket-wide map; a table adds its own in front
+	bucket   iceberg.Rewrites // the bucket-wide map; a table adds its own in front
 
 	state   State
 	stateMu sync.Mutex
@@ -116,56 +87,45 @@ type Outcome struct {
 // New builds the replicator from a config.
 func New(cfg Config) (*Replicator, error) {
 	r := &Replicator{Config: cfg, Log: log.New(os.Stderr, "artio-iceberg: ", log.LstdFlags)}
-	s3, err := cloud.NewS3Client(cloud.S3Config{
-		Endpoint: cfg.Source.S3.Endpoint, Region: cfg.Source.S3.Region, Bucket: cfg.Source.S3.Bucket,
-		AccessKeyID: cfg.Source.S3.AccessKeyID, SecretAccessKey: cfg.Source.S3.SecretAccessKey,
-		SessionToken: cfg.Source.S3.SessionToken, PathStyle: cfg.Source.S3.PathStyle,
-	})
-	if err != nil {
-		return nil, err
+	var err error
+	if r.SrcStore, err = openStore(cfg.Source.Store); err != nil {
+		return nil, fmt.Errorf("source store: %w", err)
 	}
-	r.SrcStore = s3
-	// The target's identity: a service account's key when one is named;
-	// otherwise the metadata server's — a pod under Workload Identity, a VM
-	// with a service account — which is how the replicator runs in the cloud.
-	var key []byte
-	if cfg.Target.GCS.ServiceAccountKey != "" {
-		if key, err = os.ReadFile(cfg.Target.GCS.ServiceAccountKey); err != nil {
-			return nil, fmt.Errorf("target gcs key: %w", err)
-		}
-	}
-	gcsCfg := cloud.GCSConfig{Bucket: cfg.Target.GCS.Bucket, Endpoint: cfg.Target.GCS.Endpoint, Auth: cloud.GCSAuthMetadata}
-	if key != nil {
-		gcsCfg.Auth, gcsCfg.ServiceAccountJSON = cloud.GCSAuthServiceAccount, key
-	}
-	gcs, err := cloud.NewGCSClient(gcsCfg)
-	if err != nil {
-		return nil, err
-	}
-	r.DstStore = gcs
-	catKey := key
-	if cfg.Target.Catalog.ServiceAccountKey != "" && cfg.Target.Catalog.ServiceAccountKey != cfg.Target.GCS.ServiceAccountKey {
-		if catKey, err = os.ReadFile(cfg.Target.Catalog.ServiceAccountKey); err != nil {
-			return nil, fmt.Errorf("target catalog key: %w", err)
-		}
-	}
-	r.Target = &iceberg.RESTCatalog{
-		URI: cfg.Target.Catalog.URI, Warehouse: cfg.Target.Catalog.Warehouse,
-		Tokens:  &cloud.GoogleTokenSource{ServiceAccountJSON: catKey, Scope: "https://www.googleapis.com/auth/cloud-platform"},
-		Headers: map[string]string{"x-goog-user-project": cfg.Target.Catalog.Project},
+	if r.DstStore, err = openStore(cfg.Target.Store); err != nil {
+		return nil, fmt.Errorf("target store: %w", err)
 	}
 	switch strings.ToLower(cfg.Source.Catalog.Kind) {
 	case "glue", "":
-		r.Source = &iceberg.GlueCatalog{Region: cfg.Source.Catalog.Region, Credentials: cloud.AWSCredentials{
-			AccessKeyID: cfg.Source.S3.AccessKeyID, SecretAccessKey: cfg.Source.S3.SecretAccessKey, SessionToken: cfg.Source.S3.SessionToken}}
+		r.Source = openGlue(cfg.Source.Catalog, cfg.Source.Store)
+	case "rest":
+		side, err := openREST(cfg.Source.Catalog)
+		if err != nil {
+			return nil, err
+		}
+		r.Source = side
 	default:
-		return nil, fmt.Errorf("source catalog kind %q: glue is what this version reads", cfg.Source.Catalog.Kind)
+		return nil, fmt.Errorf("source catalog kind %q: glue or rest", cfg.Source.Catalog.Kind)
 	}
-	dstPrefix := "gs://" + cfg.Target.GCS.Bucket + "/"
-	if p := strings.Trim(cfg.Target.GCS.Prefix, "/"); p != "" {
+	switch strings.ToLower(cfg.Target.Catalog.Kind) {
+	case "glue":
+		r.Target = openGlue(cfg.Target.Catalog, cfg.Target.Store)
+	case "rest", "":
+		side, err := openREST(cfg.Target.Catalog)
+		if err != nil {
+			return nil, err
+		}
+		r.Target = side
+	default:
+		return nil, fmt.Errorf("target catalog kind %q: glue or rest", cfg.Target.Catalog.Kind)
+	}
+	if cfg.Target.Catalog.Location == "" {
+		return nil, errors.New("target.catalog.location is required: where the target catalog keeps its tables")
+	}
+	dstPrefix := cfg.Target.Store.Scheme() + "://" + cfg.Target.Store.Bucket + "/"
+	if p := strings.Trim(cfg.Target.Store.Prefix, "/"); p != "" {
 		dstPrefix += p + "/"
 	}
-	r.Rewrite = iceberg.Rewrites{{From: "s3://" + cfg.Source.S3.Bucket + "/", To: dstPrefix}}
+	r.bucket = iceberg.Rewrites{{From: cfg.Source.Store.Scheme() + "://" + cfg.Source.Store.Bucket + "/", To: dstPrefix}}
 	if err := r.loadState(); err != nil {
 		return nil, err
 	}
@@ -220,8 +180,8 @@ func (r *Replicator) srcKey(location string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if bucket != r.Config.Source.S3.Bucket {
-		return "", fmt.Errorf("location %q is not in the source bucket %s", location, r.Config.Source.S3.Bucket)
+	if bucket != r.Config.Source.Store.Bucket {
+		return "", fmt.Errorf("location %q is not in the source bucket %s", location, r.Config.Source.Store.Bucket)
 	}
 	return key, nil
 }
@@ -232,7 +192,7 @@ func (r *Replicator) dstKey(rw iceberg.Rewrites, location string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if bucket != r.Config.Target.GCS.Bucket {
+	if bucket != r.Config.Target.Store.Bucket {
 		return "", fmt.Errorf("location %q did not map into the target bucket (%s)", location, target)
 	}
 	return key, nil
@@ -267,71 +227,63 @@ func (r *Replicator) copyFile(ctx context.Context, rw iceberg.Rewrites, location
 }
 
 // rewriteAvro copies a manifest or manifest list with its locations
-// rewritten, unless the target already holds it.
-func (r *Replicator) rewriteAvro(ctx context.Context, rw iceberg.Rewrites, location string) (*iceberg.AvroFile, bool, error) {
+// rewritten, unless the target already holds it, and returns the file as
+// read from the source — the paths to read next are the source's.
+func (r *Replicator) rewriteAvro(ctx context.Context, rw iceberg.Rewrites, location string) (*iceberg.AvroFile, error) {
 	src, err := r.srcKey(location)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	dst, err := r.dstKey(rw, location)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	body, err := r.SrcStore.Get(ctx, src)
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s: %w", location, err)
+		return nil, fmt.Errorf("read %s: %w", location, err)
 	}
 	f, err := iceberg.ReadAvro(body)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", location, err)
+		return nil, fmt.Errorf("%s: %w", location, err)
 	}
 	if ok, err := r.DstStore.Exists(ctx, dst); err == nil && ok {
-		return f, false, nil
+		return f, nil
 	}
-	f.RewriteStrings(rw)
-	out, err := f.WriteAvro()
+	g, err := iceberg.ReadAvro(body)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: %w", location, err)
+		return nil, err
+	}
+	g.RewriteStrings(rw)
+	out, err := g.WriteAvro()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", location, err)
 	}
 	if err := r.DstStore.Put(ctx, dst, out, "avro/binary"); err != nil {
-		return nil, false, fmt.Errorf("write %s: %w", rw.Apply(location), err)
+		return nil, fmt.Errorf("write %s: %w", rw.Apply(location), err)
 	}
-	return f, true, nil
+	return f, nil
 }
 
 // replicateSnapshot lands one snapshot's manifests and data files.
 func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites, snap iceberg.Snapshot, out *Outcome) error {
-	list, _, err := r.rewriteAvro(ctx, rw, snap.ManifestList)
+	list, err := r.rewriteAvro(ctx, rw, snap.ManifestList)
 	if err != nil {
 		return err
 	}
-	// The manifest list was rewritten before its manifests were read: the
-	// paths the list names on the source are the ones to read from.
-	srcList, err := r.readSourceAvro(ctx, snap.ManifestList)
-	if err != nil {
-		return err
-	}
-	_ = list
 	workers := r.Config.CopyWorkers
 	if workers <= 0 {
 		workers = 8
 	}
-	for _, mf := range srcList.ManifestFiles() {
-		manifest, _, err := r.rewriteAvro(ctx, rw, mf.Path)
+	for _, mf := range list.ManifestFiles() {
+		manifest, err := r.rewriteAvro(ctx, rw, mf.Path)
 		if err != nil {
 			return err
 		}
-		srcManifest, err := r.readSourceAvro(ctx, mf.Path)
-		if err != nil {
-			return err
-		}
-		_ = manifest
-		files := srcManifest.DataFiles()
 		sem := make(chan struct{}, workers)
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var firstErr error
-		for _, df := range files {
+		for _, df := range manifest.DataFiles() {
 			if df.Status == 2 { // deleted: the target's copy of an older snapshot already holds it
 				continue
 			}
@@ -360,20 +312,32 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites,
 	return nil
 }
 
-func (r *Replicator) readSourceAvro(ctx context.Context, location string) (*iceberg.AvroFile, error) {
-	src, err := r.srcKey(location)
-	if err != nil {
-		return nil, err
-	}
-	body, err := r.SrcStore.Get(ctx, src)
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", location, err)
-	}
-	return iceberg.ReadAvro(body)
-}
-
 func (r *Replicator) targetNamespace(ns string) string {
 	return ns + r.Config.Target.NamespaceSuffix
+}
+
+// loadTarget returns the replica's metadata, or nil when there is no
+// replica yet. A Glue target holds only the pointer; the file is read from
+// the target store.
+func (r *Replicator) loadTarget(ctx context.Context, namespace, table string) (*iceberg.TableMetadata, error) {
+	meta, err := r.Target.Load(ctx, namespace, table)
+	switch {
+	case err == nil:
+		return meta, nil
+	case errors.Is(err, iceberg.ErrNotFound):
+		return nil, nil
+	case errors.Is(err, errLoadFromStore):
+		_, key, kerr := keyOf(meta.Location)
+		if kerr != nil {
+			return nil, kerr
+		}
+		raw, rerr := r.DstStore.Get(ctx, key)
+		if rerr != nil {
+			return nil, fmt.Errorf("read the replica's metadata %s: %w", meta.Location, rerr)
+		}
+		return iceberg.ParseMetadata(raw)
+	}
+	return nil, err
 }
 
 // ReplicateTable brings one table's replica to the source's current
@@ -396,30 +360,28 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		return out
 	}
 	tns := r.targetNamespace(namespace)
-	// The table's own location maps to where the target catalog expects a
-	// table of that name — under its warehouse, by namespace and table —
-	// and everything else in the bucket under the replica prefix.
-	rw := iceberg.Rewrites{{
-		From: strings.TrimSuffix(meta.Location, "/") + "/",
-		To:   strings.TrimSuffix(r.Config.Target.Catalog.Location, "/") + "/" + tns + "/" + table + "/",
-	}}
-	rw = append(rw, r.Rewrite...)
-	// Where the replica stands.
-	_, targetMeta, err := r.Target.LoadTable(ctx, tns, table)
-	registered := err == nil
-	if err != nil && !errors.Is(err, iceberg.ErrNotFound) {
+	// The table's own location maps to where the target catalog keeps a
+	// table of that name, and everything else in the bucket under the
+	// target's prefix — so the reverse direction lands the other side's
+	// files back on their own paths and copies only what is new.
+	tableDir := r.Config.Target.Catalog.TableDir(tns, table)
+	rw := iceberg.Rewrites{{From: strings.TrimSuffix(meta.Location, "/") + "/", To: tableDir + "/"}}
+	rw = append(rw, r.bucket...)
+
+	targetMeta, err := r.loadTarget(ctx, tns, table)
+	if err != nil {
 		out.Err = err
 		return out
 	}
+	isNew := targetMeta == nil
 	have := map[int64]bool{}
 	if targetMeta != nil {
 		for _, s := range targetMeta.Snapshots {
 			have[s.ID] = true
 		}
 	}
-	snapshots := meta.SnapshotsInOrder()
 	var pending []iceberg.Snapshot
-	for _, s := range snapshots {
+	for _, s := range meta.SnapshotsInOrder() {
 		if !have[s.ID] {
 			pending = append(pending, s)
 		}
@@ -431,86 +393,46 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		}
 		out.SnapshotsApplied++
 	}
+	if !isNew && len(pending) == 0 {
+		r.remember(out.Table, meta.CurrentSnapshotID, metadataLocation)
+		return out
+	}
 	// The metadata file itself, rewritten, beside the replica's data.
 	dst, err := r.dstKey(rw, metadataLocation)
 	if err != nil {
 		out.Err = err
 		return out
 	}
-	rewritten := rw.RewriteJSON(raw)
 	if ok, _ := r.DstStore.Exists(ctx, dst); !ok {
-		if err := r.DstStore.Put(ctx, dst, rewritten, "application/json"); err != nil {
+		if err := r.DstStore.Put(ctx, dst, rw.RewriteJSON(raw), "application/json"); err != nil {
 			out.Err = fmt.Errorf("write metadata: %w", err)
 			return out
 		}
 	}
-	targetLocation := rw.Apply(metadataLocation)
-	switch {
-	case !registered:
+	if isNew {
 		if err := r.Target.EnsureNamespace(ctx, tns); err != nil {
 			out.Err = err
 			return out
 		}
-		if err := r.Target.RegisterTable(ctx, tns, table, targetLocation); err != nil {
-			out.Err = fmt.Errorf("register: %w", err)
-			return out
-		}
-		out.Registered = true
-	case len(pending) > 0:
-		// The replica exists and the source moved on: add the new snapshots
-		// and point the replica at the latest, schema first when it changed.
-		updates := []map[string]any{}
-		known := map[int]bool{}
-		if targetMeta != nil {
-			for _, raw := range targetMeta.Schemas {
-				var probe struct {
-					SchemaID int `json:"schema-id"`
-				}
-				if json.Unmarshal(raw, &probe) == nil {
-					known[probe.SchemaID] = true
-				}
-			}
-		}
-		for _, s := range pending {
-			if s.SchemaID != nil && !known[*s.SchemaID] {
-				schema, err := meta.SchemaByID(s.SchemaID)
-				if err != nil {
-					out.Err = err
-					return out
-				}
-				var schemaDoc any
-				_ = json.Unmarshal(rw.RewriteJSON(schema), &schemaDoc)
-				updates = append(updates, map[string]any{"action": "add-schema", "schema": schemaDoc})
-				updates = append(updates, map[string]any{"action": "set-current-schema", "schema-id": -1})
-				known[*s.SchemaID] = true
-			}
-			snapDoc := map[string]any{
-				"snapshot-id": s.ID, "sequence-number": s.SequenceNumber, "timestamp-ms": s.TimestampMS,
-				"manifest-list": rw.Apply(s.ManifestList), "summary": s.Summary,
-			}
-			if s.ParentID != nil {
-				snapDoc["parent-snapshot-id"] = *s.ParentID
-			}
-			if s.SchemaID != nil {
-				snapDoc["schema-id"] = *s.SchemaID
-			}
-			updates = append(updates, map[string]any{"action": "add-snapshot", "snapshot": snapDoc})
-		}
-		updates = append(updates, map[string]any{"action": "set-snapshot-ref", "ref-name": "main", "type": "branch", "snapshot-id": meta.CurrentSnapshotID})
-		if _, err := r.Target.CommitUpdates(ctx, tns, table, nil, updates); err != nil {
-			out.Err = fmt.Errorf("commit: %w", err)
-			return out
-		}
 	}
-	r.stateMu.Lock()
-	r.state.Tables[out.Table] = TableState{LastSnapshotID: meta.CurrentSnapshotID, MetadataLocation: metadataLocation, UpdatedAt: time.Now().UTC()}
-	r.stateMu.Unlock()
+	if err := r.Target.Commit(ctx, tns, table, meta, pending, rw, rw.Apply(metadataLocation), tableDir, isNew); err != nil {
+		out.Err = fmt.Errorf("commit: %w", err)
+		return out
+	}
+	out.Registered = isNew
+	r.remember(out.Table, meta.CurrentSnapshotID, metadataLocation)
 	return out
 }
 
+func (r *Replicator) remember(table string, snapshot int64, location string) {
+	r.stateMu.Lock()
+	r.state.Tables[table] = TableState{LastSnapshotID: snapshot, MetadataLocation: location, UpdatedAt: time.Now().UTC()}
+	r.stateMu.Unlock()
+}
+
 // Tables lists what the source has to replicate.
-func (r *Replicator) Tables(ctx context.Context) ([]iceberg.GlueTable, error) {
-	var out []iceberg.GlueTable
+func (r *Replicator) Tables(ctx context.Context) ([]TableRef, error) {
+	var out []TableRef
 	wanted := map[string]bool{}
 	for _, t := range r.Config.Source.Tables {
 		wanted[t] = true
@@ -526,7 +448,7 @@ func (r *Replicator) Tables(ctx context.Context) ([]iceberg.GlueTable, error) {
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Database+out[i].Name < out[j].Database+out[j].Name })
+	sort.Slice(out, func(i, j int) bool { return out[i].Namespace+out[i].Name < out[j].Namespace+out[j].Name })
 	return out, nil
 }
 
@@ -538,13 +460,13 @@ func (r *Replicator) Once(ctx context.Context) ([]Outcome, error) {
 	}
 	var outcomes []Outcome
 	for _, t := range tables {
-		st := r.state.Tables[t.Database+"."+t.Name]
-		if st.MetadataLocation == t.MetadataLocation && st.MetadataLocation != "" {
-			outcomes = append(outcomes, Outcome{Table: t.Database + "." + t.Name})
+		name := t.Namespace + "." + t.Name
+		if st := r.state.Tables[name]; st.MetadataLocation == t.MetadataLocation && st.MetadataLocation != "" {
+			outcomes = append(outcomes, Outcome{Table: name})
 			continue // the pointer has not moved
 		}
 		started := time.Now()
-		o := r.ReplicateTable(ctx, t.Database, t.Name, t.MetadataLocation)
+		o := r.ReplicateTable(ctx, t.Namespace, t.Name, t.MetadataLocation)
 		if o.Err != nil {
 			r.Log.Printf("%s: %v", o.Table, o.Err)
 		} else {
@@ -585,6 +507,3 @@ func humanBytes(n int64) string {
 	}
 	return fmt.Sprintf("(%d B)", n)
 }
-
-var _ = path.Join
-var _ = bytes.NewReader
