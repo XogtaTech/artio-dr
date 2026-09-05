@@ -362,6 +362,13 @@ func (c *S3Client) sign(req *http.Request, u *url.URL, body []byte) {
 	canonicalHeaders := "host:" + u.Host + "\n" +
 		"x-amz-content-sha256:" + payloadHash + "\n" +
 		"x-amz-date:" + amzDate + "\n"
+	if md5 := req.Header.Get("Content-MD5"); md5 != "" {
+		// S3 itself refuses a Content-MD5 it did not sign ("headers present
+		// in the request which were not signed"); MinIO and the in-process
+		// fake never minded. Sorted first, as canonical headers must be.
+		signedHeaders = append([]string{"content-md5"}, signedHeaders...)
+		canonicalHeaders = "content-md5:" + md5 + "\n" + canonicalHeaders
+	}
 	if c.cfg.SessionToken != "" {
 		// Canonical headers must stay sorted; security-token follows the others.
 		signedHeaders = append(signedHeaders, "x-amz-security-token")
