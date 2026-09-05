@@ -130,7 +130,10 @@ is vendored (`hamba/avro`, pure Go, the static binary stays static).
 Proven against the platform demo: the whole lake — eight tables, 34 GB,
 every snapshot (twelve on each bronze table, eleven on the dimension, six
 on each gold) — replicated from Glue over S3 to BigLake over GCS in one
-pass of 35 minutes through a laptop's link, and every probe of the
+pass of 35 minutes through a laptop's link and then, as a Job on the GKE
+cluster beside the target with Workload Identity for its own cloud and the
+source's keys from a secret (`artio-drd/Dockerfile`), in 10 minutes 35
+seconds — the profile snapshots at about 100 MB/s; and every probe of the
 replicas (bronze partitions, dimension versions, gold days, the stream's
 windows) reads the same as Glue's, to the cent.
 One rule BigLake taught: a registered table's metadata must live under
