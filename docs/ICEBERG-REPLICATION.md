@@ -117,3 +117,26 @@ compute in one pass.
 5. Tests in the repo's style: an in-process fake REST catalog and fake
    object store over `httptest`; a real run against the demo's Glue and
    BigLake, recorded in the platform demo's guide.
+
+## What exists (2026-09-05)
+
+`artio-drd iceberg <config.yaml> [--once]` — `internal/iceberg` (metadata
+and manifest readers, ordered location rewrites, an Iceberg REST client, a
+Glue reader), `internal/icebergrepl` (the walk, the copies, the register
+or commit, a JSON state file), `internal/cloud` gains a Google token
+source for any scope and a SigV4 signer for any service; the Avro codec
+is vendored (`hamba/avro`, pure Go, the static binary stays static).
+
+Proven against the platform demo: `raw.branch` on S3 under Glue, twelve
+snapshots deep, replicated to GCS and registered in BigLake as
+`raw_replica.branch`; snooketl read six days of it back through BigLake.
+One rule BigLake taught: a registered table's metadata must live under
+the catalog's warehouse by namespace and table, so a table's location is
+rewritten to where the target wants it and only the landed data files
+follow the replica prefix (platform demo finding 54).
+
+Not yet: the continuous mode past a first pass (the incremental commit —
+add-snapshot, set-snapshot-ref — is written, not yet exercised by a day
+landing after the replica exists); snapshot expiry following the primary;
+ZooKeeper-held state and leadership; a REST or Glue *target* other than
+BigLake; the reverse direction. Each is the same shape as what exists.
