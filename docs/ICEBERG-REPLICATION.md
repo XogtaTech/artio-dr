@@ -127,9 +127,12 @@ or commit, a JSON state file), `internal/cloud` gains a Google token
 source for any scope and a SigV4 signer for any service; the Avro codec
 is vendored (`hamba/avro`, pure Go, the static binary stays static).
 
-Proven against the platform demo: `raw.branch` on S3 under Glue, twelve
-snapshots deep, replicated to GCS and registered in BigLake as
-`raw_replica.branch`; snooketl read six days of it back through BigLake.
+Proven against the platform demo: the whole lake — eight tables, 34 GB,
+every snapshot (twelve on each bronze table, eleven on the dimension, six
+on each gold) — replicated from Glue over S3 to BigLake over GCS in one
+pass of 35 minutes through a laptop's link, and every probe of the
+replicas (bronze partitions, dimension versions, gold days, the stream's
+windows) reads the same as Glue's, to the cent.
 One rule BigLake taught: a registered table's metadata must live under
 the catalog's warehouse by namespace and table, so a table's location is
 rewritten to where the target wants it and only the landed data files
