@@ -125,11 +125,20 @@ func New(cfg Config) (*Replicator, error) {
 		return nil, err
 	}
 	r.SrcStore = s3
-	key, err := os.ReadFile(cfg.Target.GCS.ServiceAccountKey)
-	if err != nil {
-		return nil, fmt.Errorf("target gcs key: %w", err)
+	// The target's identity: a service account's key when one is named;
+	// otherwise the metadata server's — a pod under Workload Identity, a VM
+	// with a service account — which is how the replicator runs in the cloud.
+	var key []byte
+	if cfg.Target.GCS.ServiceAccountKey != "" {
+		if key, err = os.ReadFile(cfg.Target.GCS.ServiceAccountKey); err != nil {
+			return nil, fmt.Errorf("target gcs key: %w", err)
+		}
 	}
-	gcs, err := cloud.NewGCSClient(cloud.GCSConfig{Bucket: cfg.Target.GCS.Bucket, Endpoint: cfg.Target.GCS.Endpoint, Auth: cloud.GCSAuthServiceAccount, ServiceAccountJSON: key})
+	gcsCfg := cloud.GCSConfig{Bucket: cfg.Target.GCS.Bucket, Endpoint: cfg.Target.GCS.Endpoint, Auth: cloud.GCSAuthMetadata}
+	if key != nil {
+		gcsCfg.Auth, gcsCfg.ServiceAccountJSON = cloud.GCSAuthServiceAccount, key
+	}
+	gcs, err := cloud.NewGCSClient(gcsCfg)
 	if err != nil {
 		return nil, err
 	}
