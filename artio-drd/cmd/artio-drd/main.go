@@ -39,6 +39,8 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "iceberg":
+		os.Exit(runIceberg(os.Args[2:]))
 	case "verify":
 		os.Exit(runVerify(os.Args[2:]))
 	case "run":

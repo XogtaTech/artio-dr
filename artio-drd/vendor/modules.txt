@@ -7,9 +7,22 @@ github.com/colinmarc/hdfs/v2/internal/protocol/hadoop_hdfs
 github.com/colinmarc/hdfs/v2/internal/rpc
 github.com/colinmarc/hdfs/v2/internal/sasl
 github.com/colinmarc/hdfs/v2/internal/transfer
+# github.com/go-viper/mapstructure/v2 v2.4.0
+## explicit; go 1.18
+github.com/go-viper/mapstructure/v2
+github.com/go-viper/mapstructure/v2/internal/errors
 # github.com/go-zookeeper/zk v1.0.4
 ## explicit; go 1.13
 github.com/go-zookeeper/zk
+# github.com/golang/snappy v1.0.0
+## explicit
+github.com/golang/snappy
+# github.com/hamba/avro/v2 v2.31.0
+## explicit; go 1.24.0
+github.com/hamba/avro/v2
+github.com/hamba/avro/v2/internal/bytesx
+github.com/hamba/avro/v2/ocf
+github.com/hamba/avro/v2/pkg/crc64
 # github.com/hashicorp/go-uuid v1.0.3
 ## explicit
 github.com/hashicorp/go-uuid
@@ -64,6 +77,28 @@ github.com/jcmturner/gokrb5/v8/types
 ## explicit; go 1.13
 github.com/jcmturner/rpc/v2/mstypes
 github.com/jcmturner/rpc/v2/ndr
+# github.com/json-iterator/go v1.1.12
+## explicit; go 1.12
+github.com/json-iterator/go
+# github.com/klauspost/compress v1.18.2
+## explicit; go 1.23
+github.com/klauspost/compress
+github.com/klauspost/compress/fse
+github.com/klauspost/compress/huff0
+github.com/klauspost/compress/internal/cpuinfo
+github.com/klauspost/compress/internal/le
+github.com/klauspost/compress/internal/snapref
+github.com/klauspost/compress/zstd
+github.com/klauspost/compress/zstd/internal/xxhash
+# github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd
+## explicit
+github.com/modern-go/concurrent
+# github.com/modern-go/reflect2 v1.0.2
+## explicit; go 1.12
+github.com/modern-go/reflect2
+# github.com/xogtatech/thriftsasl v0.0.0 => ../../thriftsasl
+## explicit; go 1.25
+github.com/xogtatech/thriftsasl
 # golang.org/x/crypto v0.11.0
 ## explicit; go 1.17
 golang.org/x/crypto/md4
@@ -99,9 +134,6 @@ google.golang.org/protobuf/reflect/protoregistry
 google.golang.org/protobuf/runtime/protoiface
 google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
-## explicit; go 1.16
+## explicit
 gopkg.in/yaml.v3
-# github.com/xogtatech/thriftsasl v0.0.0 => ../../thriftsasl
-## explicit; go 1.21
-github.com/xogtatech/thriftsasl
 # github.com/xogtatech/thriftsasl => ../../thriftsasl
