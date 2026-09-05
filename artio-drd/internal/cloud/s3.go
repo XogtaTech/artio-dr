@@ -253,8 +253,11 @@ func (c *S3Client) do(req *http.Request, key string, okStatuses ...int) error {
 	return statusError(req.Method, key, resp)
 }
 
-// send performs the request via the shared retry loop.
+// send signs the request and performs it via the shared retry loop. Signing
+// waits until here so that every header a caller adds after building the
+// request — Content-MD5 on the uploads — is covered by the signature.
 func (c *S3Client) send(req *http.Request, key string) (*http.Response, error) {
+	c.sign(req)
 	return sendWithRetry(c.http, req, key, c.cfg.MaxAttempts, c.cfg.RetryBase, statusError)
 }
 
@@ -290,7 +293,12 @@ func (c *S3Client) newRequestWithQuery(ctx context.Context, method, key string,
 	if body != nil {
 		req.ContentLength = int64(len(body))
 	}
-	c.sign(req, u, body)
+	payloadHash := emptyPayloadSHA
+	if len(body) > 0 {
+		sum := sha256.Sum256(body)
+		payloadHash = hex.EncodeToString(sum[:])
+	}
+	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	return req, nil
 }
 
@@ -338,22 +346,18 @@ func rfc3986Escape(value string) string {
 	return b.String()
 }
 
-// sign applies SigV4 to the request.
-func (c *S3Client) sign(req *http.Request, u *url.URL, body []byte) {
+// sign applies SigV4 to the request; the payload hash was set when the
+// request was built.
+func (c *S3Client) sign(req *http.Request) {
 	now := time.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
-
-	payloadHash := emptyPayloadSHA
-	if len(body) > 0 {
-		sum := sha256.Sum256(body)
-		payloadHash = hex.EncodeToString(sum[:])
-	}
+	u := req.URL
+	payloadHash := req.Header.Get("X-Amz-Content-Sha256")
 
 	req.Header.Set("Host", u.Host)
 	req.Host = u.Host
 	req.Header.Set("X-Amz-Date", amzDate)
-	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	if c.cfg.SessionToken != "" {
 		req.Header.Set("X-Amz-Security-Token", c.cfg.SessionToken)
 	}
