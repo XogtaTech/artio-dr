@@ -141,7 +141,9 @@ the catalog's warehouse by namespace and table, so a table's location is
 rewritten to where the target wants it and only the landed data files
 follow the replica prefix (platform demo finding 54).
 
-Not yet: the continuous mode past a first pass (the incremental commit —
+Not yet: streaming copies — each object is read and written whole, so a
+pod must ask for what its workers hold (platform demo finding 56); the
+continuous mode past a first pass (the incremental commit —
 add-snapshot, set-snapshot-ref — is written, not yet exercised by a day
 landing after the replica exists); snapshot expiry following the primary;
 ZooKeeper-held state and leadership; a REST or Glue *target* other than
