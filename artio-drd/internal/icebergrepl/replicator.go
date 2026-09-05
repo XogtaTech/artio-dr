@@ -100,7 +100,11 @@ func New(cfg Config) (*Replicator, error) {
 	}
 	switch strings.ToLower(cfg.Source.Catalog.Kind) {
 	case "glue", "":
-		r.Source = openGlue(cfg.Source.Catalog, cfg.Source.Store)
+		side, err := openGlue(cfg.Source.Catalog, cfg.Source.Store)
+		if err != nil {
+			return nil, err
+		}
+		r.Source = side
 	case "rest":
 		side, err := openREST(cfg.Source.Catalog)
 		if err != nil {
@@ -112,7 +116,11 @@ func New(cfg Config) (*Replicator, error) {
 	}
 	switch strings.ToLower(cfg.Target.Catalog.Kind) {
 	case "glue":
-		r.Target = openGlue(cfg.Target.Catalog, cfg.Target.Store)
+		side, err := openGlue(cfg.Target.Catalog, cfg.Target.Store)
+		if err != nil {
+			return nil, err
+		}
+		r.Target = side
 	case "rest", "":
 		side, err := openREST(cfg.Target.Catalog)
 		if err != nil {

@@ -89,11 +89,24 @@ func (c CatalogConfig) TableDir(namespace, table string) string {
 	return strings.TrimSuffix(c.Location, "/") + "/" + rel
 }
 
+// awsCredentials are the store's keys, or the process's — the environment
+// or the pod's identity — when the config names none.
+func (c StoreConfig) awsCredentials() (cloud.AWSCredentials, error) {
+	if c.AccessKeyID != "" {
+		return cloud.AWSCredentials{AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken}, nil
+	}
+	return cloud.AWSCredentialsFromEnvironment(context.Background())
+}
+
 func openStore(c StoreConfig) (Store, error) {
 	switch strings.ToLower(c.Kind) {
 	case "s3", "":
+		creds, err := c.awsCredentials()
+		if err != nil {
+			return nil, err
+		}
 		return cloud.NewS3Client(cloud.S3Config{Endpoint: c.Endpoint, Region: c.Region, Bucket: c.Bucket,
-			AccessKeyID: c.AccessKeyID, SecretAccessKey: c.SecretAccessKey, SessionToken: c.SessionToken, PathStyle: c.PathStyle})
+			AccessKeyID: creds.AccessKeyID, SecretAccessKey: creds.SecretAccessKey, SessionToken: creds.SessionToken, PathStyle: c.PathStyle})
 	case "gcs":
 		cfg := cloud.GCSConfig{Bucket: c.Bucket, Endpoint: c.Endpoint, Auth: cloud.GCSAuthMetadata}
 		if c.ServiceAccountKey != "" {
@@ -124,9 +137,12 @@ func googleTokens(keyPath string) (*cloud.GoogleTokenSource, error) {
 
 type glueSide struct{ cat *iceberg.GlueCatalog }
 
-func openGlue(c CatalogConfig, store StoreConfig) *glueSide {
-	return &glueSide{cat: &iceberg.GlueCatalog{Region: c.Region, Credentials: cloud.AWSCredentials{
-		AccessKeyID: store.AccessKeyID, SecretAccessKey: store.SecretAccessKey, SessionToken: store.SessionToken}}}
+func openGlue(c CatalogConfig, store StoreConfig) (*glueSide, error) {
+	creds, err := store.awsCredentials()
+	if err != nil {
+		return nil, err
+	}
+	return &glueSide{cat: &iceberg.GlueCatalog{Region: c.Region, Credentials: creds}}, nil
 }
 
 func (g *glueSide) Tables(ctx context.Context, namespace string) ([]TableRef, error) {
