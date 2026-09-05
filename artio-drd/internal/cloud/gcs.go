@@ -827,3 +827,24 @@ func (c *GCSClient) List(ctx context.Context, prefix string) ([]string, error) {
 		pageToken = page.NextPageToken
 	}
 }
+
+// GetStream opens an object for reading; the caller closes it.
+func (c *GCSClient) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, c.objectURL(key)+"?alt=media", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.send(req, key)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, gcsStatusError("GET", key, resp)
+	}
+	return resp.Body, nil
+}

@@ -481,3 +481,26 @@ func (c *S3Client) List(ctx context.Context, prefix string) ([]string, error) {
 		token = result.NextContinuationToken
 	}
 }
+
+// GetStream opens an object for reading; the caller closes it. Nothing is
+// buffered beyond the transport's own, so a copy of a large object costs
+// a chunk of memory rather than its size.
+func (c *S3Client) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, key, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.send(req, key)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, statusError("GET", key, resp)
+	}
+	return resp.Body, nil
+}

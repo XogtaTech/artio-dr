@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/iceberg"
 )
 
@@ -55,9 +57,11 @@ type TableState struct {
 // Store is what a replicator needs from each side's object store.
 type Store interface {
 	Get(ctx context.Context, key string) ([]byte, error)
+	GetStream(ctx context.Context, key string) (io.ReadCloser, error)
 	Exists(ctx context.Context, key string) (bool, error)
 	Length(ctx context.Context, key string) (int64, error)
 	Put(ctx context.Context, key string, body []byte, contentType string) error
+	PutStream(ctx context.Context, key string, body io.Reader, contentType string) (cloud.UploadResult, error)
 }
 
 // Replicator holds the two sides and the state.
@@ -216,14 +220,29 @@ func (r *Replicator) copyFile(ctx context.Context, rw iceberg.Rewrites, location
 	} else if ok, err := r.DstStore.Exists(ctx, dst); err == nil && ok {
 		return 0, false, nil
 	}
-	body, err := r.SrcStore.Get(ctx, src)
+	// Streamed: a data file is never whole in memory, so a pod's memory is
+	// the workers' chunks, not the workers' files.
+	body, err := r.SrcStore.GetStream(ctx, src)
 	if err != nil {
 		return 0, false, fmt.Errorf("read %s: %w", location, err)
 	}
-	if err := r.DstStore.Put(ctx, dst, body, ""); err != nil {
+	defer body.Close()
+	counted := &countingReader{r: body}
+	if _, err := r.DstStore.PutStream(ctx, dst, counted, ""); err != nil {
 		return 0, false, fmt.Errorf("write %s: %w", rw.Apply(location), err)
 	}
-	return int64(len(body)), true, nil
+	return counted.n, true, nil
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // rewriteAvro copies a manifest or manifest list with its locations
