@@ -3,7 +3,7 @@
 # image matches the checked-in dependencies exactly.
 #
 #   docker buildx build --platform linux/amd64 -f artio-drd/Dockerfile -t artio-drd:demo artio-drd
-FROM golang:1.24-bookworm AS build
+FROM golang:1.25-bookworm AS build
 WORKDIR /src
 COPY . .
 RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor go build -trimpath -ldflags='-s -w' -o /artio-drd ./cmd/artio-drd
