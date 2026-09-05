@@ -102,27 +102,58 @@ func (m *TableMetadata) SchemaByID(id *int) (json.RawMessage, error) {
 }
 
 // Rewrite maps every location under one prefix to another. A location is a
-// string that begins with the source prefix; the map is applied to the
-// whole text of a metadata file or the string fields of a manifest.
+// string that begins with the source prefix.
 type Rewrite struct {
 	From string
 	To   string
 }
 
+// Rewrites is an ordered list of prefix maps: the first whose prefix
+// matches wins, so a table's own location can map to where its catalog
+// wants it while everything else in the bucket maps under a replica prefix.
+type Rewrites []Rewrite
+
 // Apply rewrites one string.
-func (r Rewrite) Apply(s string) string {
-	if r.From == "" || !strings.HasPrefix(s, r.From) {
-		return s
+func (rs Rewrites) Apply(s string) string {
+	for _, r := range rs {
+		if r.From == "" {
+			continue
+		}
+		if strings.HasPrefix(s, r.From) {
+			return r.To + s[len(r.From):]
+		}
+		// A table's location is written without its trailing slash; the
+		// rule for it, with one, still means that very location.
+		if strings.HasSuffix(r.From, "/") && s == strings.TrimSuffix(r.From, "/") {
+			return strings.TrimSuffix(r.To, "/")
+		}
 	}
-	return r.To + s[len(r.From):]
+	return s
 }
 
-// RewriteJSON rewrites every occurrence of the source prefix in a JSON
-// document's text. Locations are the only strings a metadata file holds
-// that begin with a scheme, so text replacement is exact here.
-func (r Rewrite) RewriteJSON(body []byte) []byte {
-	if r.From == "" {
-		return body
+// RewriteJSON rewrites every location in a JSON document's text, the
+// longest source prefixes first so a table's own map is not pre-empted by
+// the bucket's. Locations are the only strings a metadata file holds that
+// begin with a scheme, so text replacement is exact here.
+func (rs Rewrites) RewriteJSON(body []byte) []byte {
+	ordered := append(Rewrites(nil), rs...)
+	sort.SliceStable(ordered, func(i, j int) bool { return len(ordered[i].From) > len(ordered[j].From) })
+	text := string(body)
+	// Replace through placeholders so a later, shorter prefix cannot match
+	// inside an earlier replacement's result.
+	for i, r := range ordered {
+		if r.From == "" {
+			continue
+		}
+		if strings.HasSuffix(r.From, "/") {
+			// The bare location, as a whole JSON string.
+			text = strings.ReplaceAll(text, `"`+strings.TrimSuffix(r.From, "/")+`"`, fmt.Sprintf("\x00bare%d\x00", i))
+		}
+		text = strings.ReplaceAll(text, r.From, fmt.Sprintf("\x00rw%d\x00", i))
 	}
-	return []byte(strings.ReplaceAll(string(body), r.From, r.To))
+	for i, r := range ordered {
+		text = strings.ReplaceAll(text, fmt.Sprintf("\x00bare%d\x00", i), `"`+strings.TrimSuffix(r.To, "/")+`"`)
+		text = strings.ReplaceAll(text, fmt.Sprintf("\x00rw%d\x00", i), r.To)
+	}
+	return []byte(text)
 }

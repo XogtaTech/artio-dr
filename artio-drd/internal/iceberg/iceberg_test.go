@@ -26,9 +26,9 @@ func TestMetadataOrderAndRewrite(t *testing.T) {
 	if len(order) != 2 || order[0].ID != 1 || order[1].ID != 2 {
 		t.Fatalf("order %+v", order)
 	}
-	rw := Rewrite{From: "s3://src/", To: "gs://dst/replica/"}
+	rw := Rewrites{{From: "s3://src/warehouse/raw/t/", To: "gs://dst/warehouse/raw_replica/t/"}, {From: "s3://src/", To: "gs://dst/replica/"}}
 	out := string(rw.RewriteJSON([]byte(metadataFixture)))
-	if strings.Contains(out, "s3://") || !strings.Contains(out, `"location":"gs://dst/replica/warehouse/raw/t"`) {
+	if strings.Contains(out, "s3://") || !strings.Contains(out, `"location":"gs://dst/warehouse/raw_replica/t"`) || !strings.Contains(out, `"manifest-list":"gs://dst/warehouse/raw_replica/t/metadata/snap-2.avro"`) {
 		t.Fatalf("rewrite: %s", out)
 	}
 	if _, err := m.SchemaByID(nil); err != nil {
@@ -75,7 +75,7 @@ func TestAvroRewriteRoundTrip(t *testing.T) {
 	if len(files) != 1 || files[0].AddedSnapshotID != 2 || files[0].Path != "s3://src/warehouse/raw/t/metadata/m1.avro" {
 		t.Fatalf("manifest files %+v", files)
 	}
-	f.RewriteStrings(Rewrite{From: "s3://src/", To: "gs://dst/"})
+	f.RewriteStrings(Rewrites{{From: "s3://src/", To: "gs://dst/"}})
 	out, err := f.WriteAvro()
 	if err != nil {
 		t.Fatal(err)

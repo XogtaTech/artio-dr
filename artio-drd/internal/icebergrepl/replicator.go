@@ -49,6 +49,10 @@ type Config struct {
 			Warehouse         string `yaml:"warehouse"`
 			Project           string `yaml:"project"`
 			ServiceAccountKey string `yaml:"serviceAccountKey"`
+			// Location is the catalog\'s own storage location (BigLake\'s default
+			// location): a registered table\'s metadata must live under
+			// <location>/<namespace>/<table>/.
+			Location string `yaml:"location"`
 		} `yaml:"catalog"`
 		GCS struct {
 			Bucket            string `yaml:"bucket"`
@@ -92,7 +96,7 @@ type Replicator struct {
 	Target   *iceberg.RESTCatalog
 	SrcStore Store
 	DstStore Store
-	Rewrite  iceberg.Rewrite
+	Rewrite  iceberg.Rewrites // the bucket-wide map; a table adds its own in front
 
 	state   State
 	stateMu sync.Mutex
@@ -152,7 +156,7 @@ func New(cfg Config) (*Replicator, error) {
 	if p := strings.Trim(cfg.Target.GCS.Prefix, "/"); p != "" {
 		dstPrefix += p + "/"
 	}
-	r.Rewrite = iceberg.Rewrite{From: "s3://" + cfg.Source.S3.Bucket + "/", To: dstPrefix}
+	r.Rewrite = iceberg.Rewrites{{From: "s3://" + cfg.Source.S3.Bucket + "/", To: dstPrefix}}
 	if err := r.loadState(); err != nil {
 		return nil, err
 	}
@@ -213,8 +217,8 @@ func (r *Replicator) srcKey(location string) (string, error) {
 	return key, nil
 }
 
-func (r *Replicator) dstKey(location string) (string, error) {
-	target := r.Rewrite.Apply(location)
+func (r *Replicator) dstKey(rw iceberg.Rewrites, location string) (string, error) {
+	target := rw.Apply(location)
 	bucket, key, err := keyOf(target)
 	if err != nil {
 		return "", err
@@ -227,12 +231,12 @@ func (r *Replicator) dstKey(location string) (string, error) {
 
 // copyFile copies one object as it is, when the target does not already
 // hold an object of that name and size.
-func (r *Replicator) copyFile(ctx context.Context, location string, size int64) (int64, bool, error) {
+func (r *Replicator) copyFile(ctx context.Context, rw iceberg.Rewrites, location string, size int64) (int64, bool, error) {
 	src, err := r.srcKey(location)
 	if err != nil {
 		return 0, false, err
 	}
-	dst, err := r.dstKey(location)
+	dst, err := r.dstKey(rw, location)
 	if err != nil {
 		return 0, false, err
 	}
@@ -248,19 +252,19 @@ func (r *Replicator) copyFile(ctx context.Context, location string, size int64) 
 		return 0, false, fmt.Errorf("read %s: %w", location, err)
 	}
 	if err := r.DstStore.Put(ctx, dst, body, ""); err != nil {
-		return 0, false, fmt.Errorf("write %s: %w", r.Rewrite.Apply(location), err)
+		return 0, false, fmt.Errorf("write %s: %w", rw.Apply(location), err)
 	}
 	return int64(len(body)), true, nil
 }
 
 // rewriteAvro copies a manifest or manifest list with its locations
 // rewritten, unless the target already holds it.
-func (r *Replicator) rewriteAvro(ctx context.Context, location string) (*iceberg.AvroFile, bool, error) {
+func (r *Replicator) rewriteAvro(ctx context.Context, rw iceberg.Rewrites, location string) (*iceberg.AvroFile, bool, error) {
 	src, err := r.srcKey(location)
 	if err != nil {
 		return nil, false, err
 	}
-	dst, err := r.dstKey(location)
+	dst, err := r.dstKey(rw, location)
 	if err != nil {
 		return nil, false, err
 	}
@@ -275,20 +279,20 @@ func (r *Replicator) rewriteAvro(ctx context.Context, location string) (*iceberg
 	if ok, err := r.DstStore.Exists(ctx, dst); err == nil && ok {
 		return f, false, nil
 	}
-	f.RewriteStrings(r.Rewrite)
+	f.RewriteStrings(rw)
 	out, err := f.WriteAvro()
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", location, err)
 	}
 	if err := r.DstStore.Put(ctx, dst, out, "avro/binary"); err != nil {
-		return nil, false, fmt.Errorf("write %s: %w", r.Rewrite.Apply(location), err)
+		return nil, false, fmt.Errorf("write %s: %w", rw.Apply(location), err)
 	}
 	return f, true, nil
 }
 
 // replicateSnapshot lands one snapshot's manifests and data files.
-func (r *Replicator) replicateSnapshot(ctx context.Context, snap iceberg.Snapshot, out *Outcome) error {
-	list, _, err := r.rewriteAvro(ctx, snap.ManifestList)
+func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites, snap iceberg.Snapshot, out *Outcome) error {
+	list, _, err := r.rewriteAvro(ctx, rw, snap.ManifestList)
 	if err != nil {
 		return err
 	}
@@ -304,7 +308,7 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, snap iceberg.Snapsho
 		workers = 8
 	}
 	for _, mf := range srcList.ManifestFiles() {
-		manifest, _, err := r.rewriteAvro(ctx, mf.Path)
+		manifest, _, err := r.rewriteAvro(ctx, rw, mf.Path)
 		if err != nil {
 			return err
 		}
@@ -327,7 +331,7 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, snap iceberg.Snapsho
 			go func(df iceberg.DataFile) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				n, copied, err := r.copyFile(ctx, df.Path, df.Size)
+				n, copied, err := r.copyFile(ctx, rw, df.Path, df.Size)
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil && firstErr == nil {
@@ -383,6 +387,14 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		return out
 	}
 	tns := r.targetNamespace(namespace)
+	// The table's own location maps to where the target catalog expects a
+	// table of that name — under its warehouse, by namespace and table —
+	// and everything else in the bucket under the replica prefix.
+	rw := iceberg.Rewrites{{
+		From: strings.TrimSuffix(meta.Location, "/") + "/",
+		To:   strings.TrimSuffix(r.Config.Target.Catalog.Location, "/") + "/" + tns + "/" + table + "/",
+	}}
+	rw = append(rw, r.Rewrite...)
 	// Where the replica stands.
 	_, targetMeta, err := r.Target.LoadTable(ctx, tns, table)
 	registered := err == nil
@@ -404,26 +416,26 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		}
 	}
 	for _, s := range pending {
-		if err := r.replicateSnapshot(ctx, s, &out); err != nil {
+		if err := r.replicateSnapshot(ctx, rw, s, &out); err != nil {
 			out.Err = fmt.Errorf("snapshot %d: %w", s.ID, err)
 			return out
 		}
 		out.SnapshotsApplied++
 	}
 	// The metadata file itself, rewritten, beside the replica's data.
-	dst, err := r.dstKey(metadataLocation)
+	dst, err := r.dstKey(rw, metadataLocation)
 	if err != nil {
 		out.Err = err
 		return out
 	}
-	rewritten := r.Rewrite.RewriteJSON(raw)
+	rewritten := rw.RewriteJSON(raw)
 	if ok, _ := r.DstStore.Exists(ctx, dst); !ok {
 		if err := r.DstStore.Put(ctx, dst, rewritten, "application/json"); err != nil {
 			out.Err = fmt.Errorf("write metadata: %w", err)
 			return out
 		}
 	}
-	targetLocation := r.Rewrite.Apply(metadataLocation)
+	targetLocation := rw.Apply(metadataLocation)
 	switch {
 	case !registered:
 		if err := r.Target.EnsureNamespace(ctx, tns); err != nil {
@@ -458,14 +470,14 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 					return out
 				}
 				var schemaDoc any
-				_ = json.Unmarshal(r.Rewrite.RewriteJSON(schema), &schemaDoc)
+				_ = json.Unmarshal(rw.RewriteJSON(schema), &schemaDoc)
 				updates = append(updates, map[string]any{"action": "add-schema", "schema": schemaDoc})
 				updates = append(updates, map[string]any{"action": "set-current-schema", "schema-id": -1})
 				known[*s.SchemaID] = true
 			}
 			snapDoc := map[string]any{
 				"snapshot-id": s.ID, "sequence-number": s.SequenceNumber, "timestamp-ms": s.TimestampMS,
-				"manifest-list": r.Rewrite.Apply(s.ManifestList), "summary": s.Summary,
+				"manifest-list": rw.Apply(s.ManifestList), "summary": s.Summary,
 			}
 			if s.ParentID != nil {
 				snapDoc["parent-snapshot-id"] = *s.ParentID

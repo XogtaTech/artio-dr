@@ -99,13 +99,13 @@ func (f *AvroFile) WriteAvro() ([]byte, error) {
 // RewriteStrings applies the rewrite to every string anywhere in the
 // records — paths are strings, and nothing else in a manifest begins with
 // a location prefix.
-func (f *AvroFile) RewriteStrings(r Rewrite) {
+func (f *AvroFile) RewriteStrings(r Rewrites) {
 	for i, rec := range f.Records {
 		f.Records[i] = rewriteValue(rec, r)
 	}
 }
 
-func rewriteValue(v any, r Rewrite) any {
+func rewriteValue(v any, r Rewrites) any {
 	switch t := v.(type) {
 	case string:
 		return r.Apply(t)
