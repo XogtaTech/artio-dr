@@ -90,11 +90,36 @@ table-format lakes: it reads each table's snapshot log, copies every new
 snapshot's data files streamed end to end (a chunk in memory per worker, never
 a whole object), rewrites the manifests and metadata for the other lake's
 locations, and commits the snapshot to the other catalog — either direction,
-any catalog-and-store pair on each side (Glue over S3 to BigLake over GCS
-today). A table's own location maps under the target catalog's warehouse; the
-rest of the bucket lands under a replica prefix. It is asynchronous by design —
-a replica that trails the primary by one poll interval — and it is the DR path
-for Iceberg estates, which the edit-log engines below do not cover.
+any catalog-and-store pair on each side. A table's own location maps under the
+target catalog's warehouse; the rest of the bucket lands under a replica
+prefix. It is asynchronous by design — a replica that trails the primary by
+one poll interval — and it is the DR path for Iceberg estates, which the
+edit-log engines below do not cover.
+
+It is any-to-any across the sides it serves, because both sides come from
+one interface pair:
+
+| | catalogs (`catalog.kind`) | stores (`store.kind`) |
+|---|---|---|
+| AWS | `glue` | `s3` |
+| GCP | `biglake` (or `rest` against BigLake's endpoint) | `gcs` |
+| Azure | `rest` (Polaris on ADLS) | `azure` (ADLS Gen2: shared key, SAS, or service principal) |
+| Databricks | `databricks` — Unity Catalog's Iceberg REST endpoint, OAuth client credentials or a pre-minted token | `azure` or `s3` (wherever the UC table's storage lives) |
+| Snowflake | `snowflake` — the account's Iceberg REST endpoint, OAuth client credentials | `s3`, `gcs` or `azure` (the external volume) |
+| On-premises | `rest` (a self-hosted REST catalog — Gravitino, Nessie, Polaris) | `local` (a mounted lake directory) or `s3`-compatible (MinIO) |
+
+Any catalog pairs with any store on its side — Databricks UC over S3, UC over
+ADLS, Snowflake over any external volume, a self-hosted catalog on a mounted
+filesystem — so the directions AWS↔GCP proved extend to cloud↔cloud,
+cloud↔on-prem, and on-prem↔on-prem without a new engine per pair. Databricks
+and Snowflake read as sources and commit as targets through the same REST
+protocol work BigLake uses; their kinds resolve the vendor's endpoint and
+token URL from the host and default the OAuth scope. Note the replication
+boundary honestly: UC and Snowflake commits are made through their Iceberg
+REST endpoints, which is the format-level contract both publish — the
+replicator does not drive Databricks' Delta-only paths or Snowflake's internal
+storage, and a table whose files live in storage the configured store cannot
+reach is refused at the first read, not silently skipped.
 
 **Java + Spark — the fallback and bulk engine.** Owns the bounded work the
 continuous path cannot do: initial FSImage seeding, edit-log replay after an

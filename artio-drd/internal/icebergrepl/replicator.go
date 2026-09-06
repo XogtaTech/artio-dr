@@ -88,6 +88,27 @@ type Outcome struct {
 	Err              error
 }
 
+// openCatalog builds one side's catalog. The kinds are the servers the
+// replicator speaks: Glue, and any Iceberg REST server — BigLake, Databricks
+// Unity Catalog, Snowflake, Polaris — through one client whose vendor
+// defaults openREST resolves.
+func openCatalog(c CatalogConfig, store StoreConfig) (side, error) {
+	switch strings.ToLower(c.Kind) {
+	case "glue", "":
+		return openGlue(c, store)
+	case "rest", "biglake", "databricks", "snowflake":
+		return openREST(c)
+	}
+	return nil, fmt.Errorf("catalog kind %q: glue, rest, biglake, databricks or snowflake", c.Kind)
+}
+
+// side is what both directions see of one catalog: listed as a source,
+// committed to as a target.
+type side interface {
+	SourceCatalog
+	TargetCatalog
+}
+
 // New builds the replicator from a config.
 func New(cfg Config) (*Replicator, error) {
 	r := &Replicator{Config: cfg, Log: log.New(os.Stderr, "artio-iceberg: ", log.LstdFlags)}
@@ -98,38 +119,16 @@ func New(cfg Config) (*Replicator, error) {
 	if r.DstStore, err = openStore(cfg.Target.Store); err != nil {
 		return nil, fmt.Errorf("target store: %w", err)
 	}
-	switch strings.ToLower(cfg.Source.Catalog.Kind) {
-	case "glue", "":
-		side, err := openGlue(cfg.Source.Catalog, cfg.Source.Store)
-		if err != nil {
-			return nil, err
-		}
-		r.Source = side
-	case "rest":
-		side, err := openREST(cfg.Source.Catalog)
-		if err != nil {
-			return nil, err
-		}
-		r.Source = side
-	default:
-		return nil, fmt.Errorf("source catalog kind %q: glue or rest", cfg.Source.Catalog.Kind)
+	src, err := openCatalog(cfg.Source.Catalog, cfg.Source.Store)
+	if err != nil {
+		return nil, fmt.Errorf("source catalog: %w", err)
 	}
-	switch strings.ToLower(cfg.Target.Catalog.Kind) {
-	case "glue":
-		side, err := openGlue(cfg.Target.Catalog, cfg.Target.Store)
-		if err != nil {
-			return nil, err
-		}
-		r.Target = side
-	case "rest", "":
-		side, err := openREST(cfg.Target.Catalog)
-		if err != nil {
-			return nil, err
-		}
-		r.Target = side
-	default:
-		return nil, fmt.Errorf("target catalog kind %q: glue or rest", cfg.Target.Catalog.Kind)
+	r.Source = src
+	dst, err := openCatalog(cfg.Target.Catalog, cfg.Target.Store)
+	if err != nil {
+		return nil, fmt.Errorf("target catalog: %w", err)
 	}
+	r.Target = dst
 	if cfg.Target.Catalog.Location == "" {
 		return nil, errors.New("target.catalog.location is required: where the target catalog keeps its tables")
 	}

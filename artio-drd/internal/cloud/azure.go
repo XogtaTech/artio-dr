@@ -276,6 +276,31 @@ func (c *AzureClient) Get(ctx context.Context, key string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
+// GetStream opens a blob for reading; the caller closes it. Nothing is
+// buffered whole: a data file never sits in the pod's memory.
+func (c *AzureClient) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
+	req, err := c.newRequest(ctx, http.MethodGet, key, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.sign(req, nil); err != nil {
+		return nil, err
+	}
+	resp, err := c.send(req, key)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		return nil, azureStatusError("GET", key, resp)
+	}
+	return resp.Body, nil
+}
+
 // Exists reports whether a blob is present, via Get Blob Properties.
 func (c *AzureClient) Exists(ctx context.Context, key string) (bool, error) {
 	resp, err := c.head(ctx, key)
