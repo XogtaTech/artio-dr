@@ -325,7 +325,11 @@ func runDaemon(ctx context.Context, args []string) int {
 			})
 	}
 
-	server, err := admin.StartWithMetrics(fmt.Sprintf("0.0.0.0:%d", dr.Admin.HTTPPort), daemonSnapshots{state: state, phase: &phase}, registry)
+	// The admin listener binds loopback unless the config says otherwise —
+	// a daemon started with defaults is not reachable from the network.
+	server, err := admin.StartWithMetrics(
+		fmt.Sprintf("%s:%d", dr.Admin.BindAddress, dr.Admin.HTTPPort),
+		daemonSnapshots{state: state, phase: &phase}, registry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start admin server:", err)
 		return 1

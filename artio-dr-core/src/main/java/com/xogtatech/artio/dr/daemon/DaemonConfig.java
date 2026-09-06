@@ -94,6 +94,8 @@ public final class DaemonConfig {
 
     // ── Admin + metrics ────────────────────────────────────────────────────
     private final int     adminHttpPort;
+    private final String  adminBindAddress;
+    private final String  adminToken;
     private final int     metricsPort;
 
     // ── Spark dispatch ─────────────────────────────────────────────────────
@@ -148,6 +150,9 @@ public final class DaemonConfig {
         this.distcpMappers              = b.distcpMappers;
         this.acidAction                 = Objects.requireNonNull(b.acidAction, "acidAction");
         this.adminHttpPort              = b.adminHttpPort;
+        this.adminBindAddress           = b.adminBindAddress == null
+                                            ? "127.0.0.1" : b.adminBindAddress;
+        this.adminToken                 = b.adminToken;
         this.metricsPort                = b.metricsPort;
         this.sinkNames                  = b.sinkNames == null
                                             ? Collections.emptyList()
@@ -269,6 +274,18 @@ public final class DaemonConfig {
         b.distcpMappers              = intv(distcp, "mappers", 50);
         b.acidAction                 = AcidAction.valueOf(str(hms, "acidAction"));
         b.adminHttpPort              = intv(admin,  "httpPort",    8080);
+        String bind = str(admin, "bindAddress");
+        if (bind == null || bind.isBlank()) {
+            bind = System.getenv().getOrDefault("ARTIO_DR_ADMIN_BIND", "127.0.0.1");
+        }
+        b.adminBindAddress           = bind;
+        // Token: yaml may name it, but the environment wins — a value in yaml
+        // tends to be committed. Never a flag; a flag is in the process list.
+        String token = System.getenv("ARTIO_DR_ADMIN_TOKEN");
+        if (token == null || token.isBlank()) {
+            token = str(admin, "token");
+        }
+        b.adminToken                 = (token == null || token.isBlank()) ? null : token;
         b.metricsPort                = intv(metrics,"port",        9090);
 
         // Parse optional kerberos: section. Absent = simple auth.
@@ -407,6 +424,8 @@ public final class DaemonConfig {
     public int    getDistcpMappers()           { return distcpMappers; }
     public AcidAction getAcidAction()          { return acidAction; }
     public int    getAdminHttpPort()           { return adminHttpPort; }
+    public String getAdminBindAddress()        { return adminBindAddress; }
+    public String getAdminToken()              { return adminToken; }
     public int    getMetricsPort()             { return metricsPort; }
 
     /**
@@ -714,6 +733,8 @@ public final class DaemonConfig {
         public int    distcpMappers              = 50;
         public AcidAction acidAction             = AcidAction.SKIP_AND_ALERT;
         public int    adminHttpPort              = 8080;
+        public String adminBindAddress          = "127.0.0.1";
+        public String adminToken;
         public int    metricsPort                = 9090;
         public java.util.List<String> sinkNames;
         public String sparkMaster;

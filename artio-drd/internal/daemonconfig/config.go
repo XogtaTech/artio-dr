@@ -270,6 +270,11 @@ type ZKConfig struct {
 
 type AdminConfig struct {
 	HTTPPort int `yaml:"httpPort"`
+	// BindAddress is what the admin listener binds. Empty (or the yaml
+	// omitted) binds loopback: a daemon started with defaults is not
+	// reachable from the network. Set it explicitly for a management
+	// interface.
+	BindAddress string `yaml:"bindAddress"`
 }
 
 func Load(path string) (Config, error) {
@@ -459,6 +464,15 @@ func (config *Config) applyDefaults() {
 	}
 	if dr.Admin.HTTPPort == 0 {
 		dr.Admin.HTTPPort = defaultAdminPort
+	}
+	if dr.Admin.BindAddress == "" {
+		// Loopback by default; ARTIO_DR_ADMIN_BIND overrides for a
+		// management interface, as the Java daemon's admin does.
+		if v := os.Getenv("ARTIO_DR_ADMIN_BIND"); v != "" {
+			dr.Admin.BindAddress = v
+		} else {
+			dr.Admin.BindAddress = "127.0.0.1"
+		}
 	}
 	zk := &dr.ZK
 	zk.SessionTimeout = defaultSessionTimeout

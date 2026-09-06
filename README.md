@@ -80,7 +80,21 @@ single execution model.
 continuous path: tail inotify and the HMS notification log, filter, correlate,
 copy, checkpoint. It runs for years without a restart, holds leadership through
 ZooKeeper, and has no JVM, no Spark, and no YARN in the loop. Failure in this
-tier costs a checkpoint resume.
+tier costs a checkpoint resume. Its credentials resolve the way the SDK's
+chain does — static keys from config, or the environment, or a pod's identity
+(Pod Identity / IRSA / GKE Workload Identity) with no keys at all — so the
+same config runs from a laptop and from a cluster.
+
+**The Iceberg replicator (`artio-drd iceberg`).** A second Go path for
+table-format lakes: it reads each table's snapshot log, copies every new
+snapshot's data files streamed end to end (a chunk in memory per worker, never
+a whole object), rewrites the manifests and metadata for the other lake's
+locations, and commits the snapshot to the other catalog — either direction,
+any catalog-and-store pair on each side (Glue over S3 to BigLake over GCS
+today). A table's own location maps under the target catalog's warehouse; the
+rest of the bucket lands under a replica prefix. It is asynchronous by design —
+a replica that trails the primary by one poll interval — and it is the DR path
+for Iceberg estates, which the edit-log engines below do not cover.
 
 **Java + Spark — the fallback and bulk engine.** Owns the bounded work the
 continuous path cannot do: initial FSImage seeding, edit-log replay after an
@@ -103,6 +117,7 @@ good at both.
 | Hive ACID tables | N/A — data only | Yes, dedicated policy (CDP Base 7.1.8+) — but not between cloud-based clusters | Yes, Hive 3 → Hive 3 or Azure SQL | **No** — skipped, see below |
 | Data path | MapReduce, across the cluster | MapReduce, across the cluster | Vendor agents | Go tier: one node. Spark tier: across DataNodes |
 | Cloud targets | Via filesystem connectors | Yes | Yes — a primary focus | S3, ADLS Gen2, GCS, incl. WORM |
+| Table-format lakes | N/A | N/A | N/A | Iceberg snapshot-log replication (Go tier) |
 | Licence | Apache 2.0 | Proprietary | Proprietary | Apache 2.0 |
 | Platform requirement | Hadoop | Cloudera subscription | Cirata licence | Any Hadoop 3.x + ZooKeeper |
 | Support | Community | Vendor | Vendor | Community |

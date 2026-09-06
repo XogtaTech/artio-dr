@@ -385,7 +385,9 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
                              "Restart daemon to resume HMS replay from the new id.",
                              current.getLastHmsEventId(), newEventId);
                     return updated.getLastHmsEventId();
-                });
+                },
+                config.getAdminBindAddress(),
+                config.getAdminToken());
         adminServer.setWatermarkProvider(stateStore::readWatermarks);
         adminServer.start();
 

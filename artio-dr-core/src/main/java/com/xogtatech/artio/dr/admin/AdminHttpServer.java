@@ -36,8 +36,13 @@ import java.util.concurrent.Executors;
  * <p>Uses the JDK built-in {@code HttpServer} to avoid pulling in Jetty/Netty
  * for a handful of trivial endpoints. Runs on a small fixed-size executor.
  *
- * <p>Not exposed publicly — bind to localhost or a management interface only.
- * There is no built-in auth; protect with network isolation.
+ * <p>Binds to loopback by default so a daemon started with defaults is not
+ * reachable from the network. A bearer token (adminToken) is required on the
+ * mutating endpoints (/admin/resign, /admin/watermark/hms); take it from the
+ * environment, never a flag — a flag is in the process list. Read-only
+ * endpoints (/health, /admin/watermark) stay open for load balancers and
+ * Prometheus. The token is compared in constant time. Network isolation is a
+ * second layer, not the only one.
  */
 public final class AdminHttpServer implements AutoCloseable {
 
@@ -48,18 +53,37 @@ public final class AdminHttpServer implements AutoCloseable {
     private final HealthProvider healthProvider;
     private final ResignHandler resignHandler;
     private final HmsWatermarkResetHandler hmsWatermarkResetHandler;   // nullable
+    private final String bindAddress;       // "127.0.0.1" unless told otherwise
+    private final byte[] adminToken;        // null means mutations are refused
     private HttpServer server;
 
     public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler) {
-        this(port, healthProvider, resignHandler, null);
+        this(port, healthProvider, resignHandler, null, null, null);
     }
 
     public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler,
                            HmsWatermarkResetHandler hmsWatermarkResetHandler) {
+        this(port, healthProvider, resignHandler, hmsWatermarkResetHandler, null, null);
+    }
+
+    /**
+     * Full constructor.
+     *
+     * @param bindAddress address to listen on; null or blank binds loopback
+     * @param adminToken  bearer token for the mutating endpoints; null or blank
+     *                    disables them — they answer 403 rather than being open
+     */
+    public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler,
+                           HmsWatermarkResetHandler hmsWatermarkResetHandler,
+                           String bindAddress, String adminToken) {
         this.port = port;
         this.healthProvider = Objects.requireNonNull(healthProvider, "healthProvider");
-        this.resignHandler  = Objects.requireNonNull(resignHandler,  "resignHandler");
+        this.resignHandler  = Objects.requireNonNull(resignHandler, "resignHandler");
         this.hmsWatermarkResetHandler = hmsWatermarkResetHandler;
+        this.bindAddress = (bindAddress == null || bindAddress.isBlank())
+                ? "127.0.0.1" : bindAddress.trim();
+        this.adminToken = (adminToken == null || adminToken.isBlank())
+                ? null : adminToken.trim().getBytes(StandardCharsets.UTF_8);
     }
 
     /** Applies an operator-requested HMS watermark reset; returns the stored value. */
@@ -79,11 +103,11 @@ public final class AdminHttpServer implements AutoCloseable {
     public void setWatermarkProvider(WatermarkProvider p) { this.watermarkProvider = p; }
 
     public void start() throws IOException {
-        server = HttpServer.create(new InetSocketAddress(port), 0);
+        server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
         server.createContext("/health",       new HealthEndpoint());
-        server.createContext("/admin/resign", new ResignEndpoint());
+        server.createContext("/admin/resign", new TokenGate(new ResignEndpoint()));
         if (hmsWatermarkResetHandler != null) {
-            server.createContext("/admin/watermark/hms", new HmsWatermarkEndpoint());
+            server.createContext("/admin/watermark/hms", new TokenGate(new HmsWatermarkEndpoint()));
         }
         server.createContext("/admin/watermark", new WatermarkEndpoint());
         server.setExecutor(Executors.newFixedThreadPool(2, r -> {
@@ -92,7 +116,52 @@ public final class AdminHttpServer implements AutoCloseable {
             return t;
         }));
         server.start();
-        log.info("Admin HTTP server listening on port {}", port);
+        if (adminToken == null) {
+            log.warn("Admin HTTP server listening on {}:{} — /admin/resign and "
+                   + "/admin/watermark/hms are REFUSED (no admin token set; "
+                   + "ARTIO_DR_ADMIN_TOKEN). Reads stay open.",
+                     bindAddress, port);
+        } else {
+            log.info("Admin HTTP server listening on {}:{} (mutating endpoints "
+                   + "require the admin token)", bindAddress, port);
+        }
+    }
+
+    /**
+     * Wraps a mutating handler with the token check. A handler behind this
+     * gate answers 403 when no token is configured, and 401 when one is but
+     * the request does not carry it. The comparison is constant time, so a
+     * wrong guess cannot be told from a wrong byte.
+     */
+    private final class TokenGate implements HttpHandler {
+        private final HttpHandler next;
+
+        private TokenGate(HttpHandler next) {
+            this.next = Objects.requireNonNull(next, "next");
+        }
+
+        @Override
+        public void handle(HttpExchange ex) throws IOException {
+            if (adminToken == null) {
+                respond(ex, 403, "{\"error\":\"admin mutations are disabled: "
+                        + "set ARTIO_DR_ADMIN_TOKEN to enable them\"}");
+                return;
+            }
+            String header = ex.getRequestHeaders().getFirst("Authorization");
+            if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                respond(ex, 401, "{\"error\":\"admin token required\"}");
+                return;
+            }
+            byte[] given = header.substring(7).trim().getBytes(StandardCharsets.UTF_8);
+            if (given.length != adminToken.length
+                    || !java.security.MessageDigest.isEqual(given, adminToken)) {
+                log.warn("Admin request to {} refused: token mismatch",
+                         ex.getRequestURI().getPath());
+                respond(ex, 401, "{\"error\":\"admin token required\"}");
+                return;
+            }
+            next.handle(ex);
+        }
     }
 
     @Override
@@ -101,6 +170,18 @@ public final class AdminHttpServer implements AutoCloseable {
             server.stop(0);
             log.info("Admin HTTP server stopped");
         }
+    }
+
+    // ── Test accessors (visible for testing) ───────────────────────────────
+
+    /** The bound port; valid after start(). Port 0 resolves to the actual one. */
+    int getPortForTest() {
+        return server == null ? -1 : server.getAddress().getPort();
+    }
+
+    /** The address actually bound, so tests can pin the loopback default. */
+    String getBindAddressForTest() {
+        return bindAddress;
     }
 
     // ── Endpoints ──────────────────────────────────────────────────────────
