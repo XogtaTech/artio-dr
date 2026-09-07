@@ -279,6 +279,10 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 	headers := map[string]string{}
 	switch strings.ToLower(c.Kind) {
 	case "databricks":
+		// The endpoint under .../unity-catalog/iceberg is deprecated and
+		// answers 400 with a note to use .../iceberg-rest instead. The
+		// catalog's name is not in this path: the server returns it as a
+		// prefix override in its config response, and the client follows it.
 		host := strings.TrimSuffix(strings.TrimPrefix(c.URI, "https://"), "/")
 		if host == "" {
 			return "", nil, nil, fmt.Errorf("databricks catalog: uri (the workspace host, https://<host>) is required")
@@ -288,7 +292,7 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 			tokenURL = "https://" + host + "/oidc/v1/token"
 		}
 		if c.AccessToken != "" {
-			return "https://" + host + "/api/2.1/unity-catalog/iceberg", iceberg.NewStaticTokenSource(c.AccessToken), headers, nil
+			return "https://" + host + "/api/2.1/unity-catalog/iceberg-rest", iceberg.NewStaticTokenSource(c.AccessToken), headers, nil
 		}
 		if c.ClientID == "" || c.ClientSecret == "" {
 			return "", nil, nil, fmt.Errorf("databricks catalog: clientId and clientSecret (a service principal with an OAuth secret), or accessToken")
@@ -297,7 +301,7 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 		if scope == "" {
 			scope = "all-apis"
 		}
-		return "https://" + host + "/api/2.1/unity-catalog/iceberg",
+		return "https://" + host + "/api/2.1/unity-catalog/iceberg-rest",
 			iceberg.NewOAuthTokenSource(tokenURL, c.ClientID, c.ClientSecret, scope), headers, nil
 
 	case "snowflake":

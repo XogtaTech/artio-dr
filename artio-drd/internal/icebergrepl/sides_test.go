@@ -200,7 +200,7 @@ func TestOpenCatalogDatabricksDefaults(t *testing.T) {
 		t.Fatalf("databricks: %v", err)
 	}
 	rest := side.(*restSide)
-	if rest.cat.URI != "https://dbc-a.cloud.databricks.com/api/2.1/unity-catalog/iceberg" {
+	if rest.cat.URI != "https://dbc-a.cloud.databricks.com/api/2.1/unity-catalog/iceberg-rest" {
 		t.Fatalf("databricks URI: %s", rest.cat.URI)
 	}
 	if rest.cat.Tokens == nil {
