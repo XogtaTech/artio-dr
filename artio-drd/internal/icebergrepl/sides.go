@@ -317,6 +317,20 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 			iceberg.NewOAuthTokenSource(tokenURL, c.ClientID, c.ClientSecret, scope), headers, nil
 
 	default: // rest, biglake
+		if strings.EqualFold(c.Kind, "rest") && c.AccessToken != "" {
+			// A pre-minted bearer token: the deployment mints it out of
+			// band and the replicator holds no client secret.
+			return c.URI, iceberg.NewStaticTokenSource(c.AccessToken), headers, nil
+		}
+		if strings.EqualFold(c.Kind, "rest") && c.ClientID != "" && c.ClientSecret != "" {
+			// A self-hosted REST catalog with the client-credentials grant:
+			// Polaris, and any server that speaks RFC 6749 §4.4. The token
+			// URL is the server's own, so it cannot be derived from a host.
+			if c.TokenURL == "" {
+				return "", nil, nil, fmt.Errorf("rest catalog %s: tokenUrl is required with clientId and clientSecret", c.URI)
+			}
+			return c.URI, iceberg.NewOAuthTokenSource(c.TokenURL, c.ClientID, c.ClientSecret, c.Scope), headers, nil
+		}
 		tokens, err := googleTokens(c.ServiceAccountKey)
 		if err != nil {
 			return "", nil, nil, err

@@ -259,3 +259,37 @@ func TestStaticTokenSource(t *testing.T) {
 		t.Fatalf("static token: %q, %v", got, err)
 	}
 }
+
+func TestOpenCatalogRESTWithClientCredentials(t *testing.T) {
+	// Polaris and other self-hosted REST catalogs: the client-credentials
+	// grant against the server's own token URL, which must be named.
+	_, err := openCatalog(CatalogConfig{
+		Kind: "rest", URI: "https://polaris.example/api/catalog",
+		ClientID: "id", ClientSecret: "secret",
+	}, StoreConfig{})
+	if err == nil || !strings.Contains(err.Error(), "tokenUrl") {
+		t.Fatalf("rest with credentials and no tokenUrl: %v", err)
+	}
+	side, err := openCatalog(CatalogConfig{
+		Kind: "rest", URI: "https://polaris.example/api/catalog",
+		ClientID: "id", ClientSecret: "secret",
+		TokenURL: "https://polaris.example/api/catalog/v1/oauth/tokens", Scope: "PRINCIPAL_ROLE:ALL",
+	}, StoreConfig{})
+	if err != nil {
+		t.Fatalf("rest with credentials: %v", err)
+	}
+	rest := side.(*restSide)
+	if _, ok := rest.cat.Tokens.(*cloud.GoogleTokenSource); ok {
+		t.Fatal("rest with client credentials built a Google token source")
+	}
+	if rest.cat.URI != "https://polaris.example/api/catalog" {
+		t.Fatalf("rest URI: %s", rest.cat.URI)
+	}
+	side, err = openCatalog(CatalogConfig{Kind: "rest", URI: "https://polaris.example/api/catalog", AccessToken: "t"}, StoreConfig{})
+	if err != nil {
+		t.Fatalf("rest with access token: %v", err)
+	}
+	if _, ok := side.(*restSide).cat.Tokens.(*cloud.GoogleTokenSource); ok {
+		t.Fatal("rest with an access token built a Google token source")
+	}
+}
