@@ -111,6 +111,7 @@ type side interface {
 
 // New builds the replicator from a config.
 func New(cfg Config) (*Replicator, error) {
+	cfg.Source.Store, cfg.Target.Store = cfg.Source.Store.normalized(), cfg.Target.Store.normalized()
 	r := &Replicator{Config: cfg, Log: log.New(os.Stderr, "artio-iceberg: ", log.LstdFlags)}
 	var err error
 	if r.SrcStore, err = openStore(cfg.Source.Store); err != nil {

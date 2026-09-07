@@ -148,3 +148,70 @@ add-snapshot, set-snapshot-ref — is written, not yet exercised by a day
 landing after the replica exists); snapshot expiry following the primary;
 ZooKeeper-held state and leadership; a REST or Glue *target* other than
 BigLake; the reverse direction. Each is the same shape as what exists.
+
+## Configuration
+
+`artio-drd iceberg <config.yaml>` reads one replication: a source and a
+target, each a catalog and the object store its tables live on
+(`internal/icebergrepl/replicator.go` `Config`). Secrets are better
+mounted than written: every key that names one (`secretAccessKey`,
+`accountKey`, `sasToken`, `clientSecret`, `accessToken`) may also come
+from the pod's identity or a key file the config names by path.
+
+```yaml
+source:
+  catalog: {kind: glue, region: eu-west-1}
+  store:   {kind: s3, bucket: lake-primary, region: eu-west-1}
+  namespaces: [raw, silver, gold]
+target:
+  catalog:
+    kind: biglake
+    project: finance
+    warehouse: bl://projects/finance/catalogs/lake
+    location: gs://lake-replica/warehouse
+    tableLayout: "{ns}/{table}"
+  store: {kind: gcs, bucket: lake-replica, prefix: replica}
+  namespaceSuffix: _replica
+stateFile: /var/lib/artio/iceberg-state.json
+pollIntervalMs: 60000
+copyWorkers: 8
+```
+
+Store kinds are `s3`, `gcs`, `azure` and `local`. An Azure store names the
+storage account and the container (the ADLS filesystem); its locations are
+`abfss://<container>@<account>.dfs.core.windows.net/...`, and `bucket` is
+derived as that host, so it need not be spelled out — set it only for a
+sovereign cloud or an emulator whose host differs. Auth is one of
+`accountKey`, `sasToken`, or `tenantId` + `clientId` + `clientSecret`:
+
+```yaml
+store:
+  kind: azure
+  account: lakeacct
+  container: lake
+  tenantId: 00000000-0000-0000-0000-000000000000
+  clientId: 11111111-1111-1111-1111-111111111111
+  clientSecret: ${AZURE_CLIENT_SECRET}   # or accountKey / sasToken
+  prefix: replica
+```
+
+Catalog kinds are `glue`, `rest`, `biglake`, `databricks` and `snowflake`.
+A self-hosted REST catalog — Polaris, or any server of the specification —
+authenticates with the client-credentials grant against its own token URL,
+which cannot be derived from the host and so must be named; `clientId` and
+`clientSecret` go together, and a config with one and not the other is
+refused with the missing one named. `accessToken` is the alternative when
+tokens are minted out of band and the replicator should hold no secret.
+
+```yaml
+catalog:
+  kind: rest
+  uri: https://polaris.example/api/catalog
+  warehouse: lake
+  tokenUrl: https://polaris.example/api/catalog/v1/oauth/tokens
+  clientId: ${POLARIS_CLIENT_ID}
+  clientSecret: ${POLARIS_CLIENT_SECRET}
+  scope: PRINCIPAL_ROLE:ALL
+  location: abfss://lake@lakeacct.dfs.core.windows.net/warehouse   # target only
+  tableLayout: "{ns}/{table}"
+```

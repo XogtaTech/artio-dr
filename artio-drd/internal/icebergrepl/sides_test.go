@@ -139,6 +139,30 @@ func TestOpenStoreLocal(t *testing.T) {
 	}
 }
 
+// An Azure store's bucket — the host the prefix rewrite and the key checks
+// compare against — follows from the account and container, so a config
+// need only name those two.
+func TestAzureStoreBucketFollowsFromAccountAndContainer(t *testing.T) {
+	got := StoreConfig{Kind: "azure", Account: "lakeacct", Container: "lake"}.normalized()
+	if got.Bucket != "lake@lakeacct.dfs.core.windows.net" {
+		t.Fatalf("azure bucket: %q", got.Bucket)
+	}
+	if got.Scheme()+"://"+got.Bucket+"/" != "abfss://lake@lakeacct.dfs.core.windows.net/" {
+		t.Fatalf("azure prefix: %s://%s/", got.Scheme(), got.Bucket)
+	}
+	// An explicit bucket is the operator's word — a sovereign cloud's host.
+	explicit := StoreConfig{Kind: "azure", Account: "a", Container: "c", Bucket: "c@a.dfs.core.usgovcloudapi.net"}.normalized()
+	if explicit.Bucket != "c@a.dfs.core.usgovcloudapi.net" {
+		t.Fatalf("explicit azure bucket overwritten: %q", explicit.Bucket)
+	}
+	// Other kinds, and an azure store with nothing to derive from, are untouched.
+	for _, c := range []StoreConfig{{Kind: "s3", Bucket: "b"}, {Kind: "gcs"}, {Kind: "azure", Account: "a"}} {
+		if c.normalized() != c {
+			t.Fatalf("%+v changed by normalized", c)
+		}
+	}
+}
+
 func TestStoreScheme(t *testing.T) {
 	cases := map[string]string{
 		"s3": "s3", "": "s3", "gcs": "gs", "azure": "abfss", "local": "file",
@@ -257,6 +281,25 @@ func TestStaticTokenSource(t *testing.T) {
 	got, err := src.Token(context.Background())
 	if err != nil || got != "pre-minted" {
 		t.Fatalf("static token: %q, %v", got, err)
+	}
+}
+
+// Half a client credential is refused by name. It used to fall through to
+// Google tokens, and the catalog's 401 named nothing.
+func TestOpenCatalogRESTHalfACredentialIsRefusedByName(t *testing.T) {
+	_, err := openCatalog(CatalogConfig{
+		Kind: "rest", URI: "https://polaris.example/api/catalog", ClientID: "id",
+		TokenURL: "https://polaris.example/api/catalog/v1/oauth/tokens",
+	}, StoreConfig{})
+	if err == nil || !strings.Contains(err.Error(), "clientSecret is required") {
+		t.Fatalf("rest with clientId only: %v", err)
+	}
+	_, err = openCatalog(CatalogConfig{
+		Kind: "rest", URI: "https://polaris.example/api/catalog", ClientSecret: "secret",
+		TokenURL: "https://polaris.example/api/catalog/v1/oauth/tokens",
+	}, StoreConfig{})
+	if err == nil || !strings.Contains(err.Error(), "clientId is required") {
+		t.Fatalf("rest with clientSecret only: %v", err)
 	}
 }
 

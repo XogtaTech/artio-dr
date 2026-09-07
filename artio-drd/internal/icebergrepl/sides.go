@@ -94,6 +94,19 @@ type StoreConfig struct {
 	Prefix string `yaml:"prefix"`
 }
 
+// normalized fills in what one field implies about another. An Azure
+// store's locations are abfss://<container>@<account>.dfs.core.windows.net/...,
+// and the replicator's prefix rewrite and key checks work on Bucket; a config
+// that names account and container need not spell that host out. A Bucket
+// given explicitly is kept, for a sovereign cloud or an emulator whose host
+// differs.
+func (c StoreConfig) normalized() StoreConfig {
+	if strings.EqualFold(c.Kind, "azure") && c.Bucket == "" && c.Account != "" && c.Container != "" {
+		c.Bucket = c.Container + "@" + c.Account + ".dfs.core.windows.net"
+	}
+	return c
+}
+
 // Scheme is the URL scheme of the store's locations.
 func (c StoreConfig) Scheme() string {
 	switch strings.ToLower(c.Kind) {
@@ -321,6 +334,16 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 			// A pre-minted bearer token: the deployment mints it out of
 			// band and the replicator holds no client secret.
 			return c.URI, iceberg.NewStaticTokenSource(c.AccessToken), headers, nil
+		}
+		if strings.EqualFold(c.Kind, "rest") && (c.ClientID != "") != (c.ClientSecret != "") {
+			// Half a client credential is a typo or a secret that failed to
+			// mount, not a request for Google tokens; falling through to
+			// those surfaced as a 401 from a catalog that never saw the id.
+			missing, given := "clientSecret", "clientId"
+			if c.ClientID == "" {
+				missing, given = given, missing
+			}
+			return "", nil, nil, fmt.Errorf("rest catalog %s: %s is required with %s", c.URI, missing, given)
 		}
 		if strings.EqualFold(c.Kind, "rest") && c.ClientID != "" && c.ClientSecret != "" {
 			// A self-hosted REST catalog with the client-credentials grant:
