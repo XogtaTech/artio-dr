@@ -206,11 +206,19 @@ func replicaFormatVersion(src *iceberg.TableMetadata) int {
 // engine that makes them.
 func hasDeleteFiles(src *iceberg.TableMetadata) bool {
 	for _, s := range src.Snapshots {
-		for _, key := range []string{"total-delete-files", "added-delete-files",
-			"added-equality-delete-files", "added-position-delete-files"} {
-			if n, err := strconv.Atoi(strings.TrimSpace(s.Summary[key])); err == nil && n > 0 {
-				return true
-			}
+		if snapshotHasDeleteFiles(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// snapshotHasDeleteFiles is that question asked of one snapshot.
+func snapshotHasDeleteFiles(s iceberg.Snapshot) bool {
+	for _, key := range []string{"total-delete-files", "added-delete-files",
+		"added-equality-delete-files", "added-position-delete-files"} {
+		if n, err := strconv.Atoi(strings.TrimSpace(s.Summary[key])); err == nil && n > 0 {
+			return true
 		}
 	}
 	return false

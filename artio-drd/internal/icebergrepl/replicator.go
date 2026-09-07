@@ -341,6 +341,18 @@ func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *repl
 			return nil, fmt.Errorf("%s: %w", location, err)
 		}
 	}
+	if rep.downgrading {
+		// The other direction: a version 3 source into a target that is
+		// still at version 2, which keeps its version and so cannot be given
+		// the fields version 3 added.
+		n, err := g.DropRowLineage()
+		if err != nil {
+			return nil, fmt.Errorf("%s cannot be written at format version %d: %w", location, rep.formatVersion, err)
+		}
+		if n > 0 {
+			r.Log.Printf("%s: %d format version 3 field(s) dropped; the replica stays at format version %d", location, n, rep.formatVersion)
+		}
+	}
 	// The schema the Iceberg specification fixes, on every target: a source
 	// written in Avro's canonical form dropped the logical type that says an
 	// array of key/value records is a map, and a copy of it is refused by any
@@ -586,6 +598,13 @@ type replica struct {
 	// target that takes one; empty for a placed replica, whose catalog
 	// writes its own.
 	metadataLocation string
+	// formatVersion is the version this replica is written in: the target's
+	// own when the target already exists, so that a replica never raises it,
+	// and the source's when there is no replica yet. downgrading says the
+	// source is above it and the fields only its version defines have to
+	// come out of everything copied.
+	formatVersion int
+	downgrading   bool
 }
 
 // RowRange is the row ids one snapshot claims.
@@ -657,6 +676,10 @@ func (r *Replicator) replicaOf(ctx context.Context, from *sourceSide, namespace,
 		return nil, err
 	}
 	rep.meta, rep.isNew = meta, meta == nil
+	if rep.formatVersion, err = targetFormatVersion(src, meta); err != nil {
+		return nil, fmt.Errorf("%s.%s: %w", namespace, table, err)
+	}
+	rep.downgrading = rep.formatVersion < src.FormatVersion
 	return rep, nil
 }
 
@@ -691,7 +714,17 @@ func (r *Replicator) placedReplica(from *sourceSide, srcMeta *iceberg.TableMetad
 		return nil, err
 	}
 	rep.stringColumns = stringColumns
-	if p.Meta.FormatVersion >= deleteFilesFormatVersion {
+	// The catalog has already answered the version question — it either made
+	// this table at the version the create request asked for or it has held
+	// it since before this run — so what is left is to write in that version
+	// and no other.
+	version, err := targetFormatVersion(srcMeta, p.Meta)
+	if err != nil {
+		return nil, err
+	}
+	rep.formatVersion = version
+	rep.downgrading = version < srcMeta.FormatVersion
+	if rep.formatVersion >= deleteFilesFormatVersion {
 		rep.rowLineage = true
 		rep.manifestRowID = map[string]int64{}
 		rep.rowRanges = map[int64]RowRange{}
@@ -820,6 +853,14 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		// storage; the replica's files are where this run put them.
 		body, perr := iceberg.WithoutProperties(rep.rw.RewriteJSON(plain), dataPathProp, metadataPathProp)
 		if perr != nil {
+			out.Err = fmt.Errorf("write metadata: %w", perr)
+			return out
+		}
+		// The document says what version the table is, and a target that
+		// already exists keeps its own: a Glue replica is moved on by
+		// pointing at this very file, and one written at the source's
+		// version would raise the table's on the swing.
+		if body, perr = iceberg.AtFormatVersion(body, rep.formatVersion); perr != nil {
 			out.Err = fmt.Errorf("write metadata: %w", perr)
 			return out
 		}

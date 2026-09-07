@@ -631,3 +631,195 @@ func mustWrite(t *testing.T, f *AvroFile) []byte {
 	}
 	return out
 }
+
+// The other direction: a version 3 source landing in a target that is still
+// at version 2. The fields version 3 added have to leave the schema, not just
+// the records — a version 2 manifest that names first_row_id is a version 3
+// manifest with a missing value, which is a different statement.
+func TestDropRowLineageTakesTheVersion3FieldsOut(t *testing.T) {
+	const listJSON = `{"type":"record","name":"manifest_file","fields":[
+	  {"name":"manifest_path","type":"string","field-id":500},
+	  {"name":"added_rows_count","type":["null","long"],"field-id":512},
+	  {"name":"first_row_id","type":["null","long"],"default":null,"field-id":520}]}`
+	list := avroOf(t, listJSON,
+		map[string]any{"manifest_path": "s3://lake/m1.avro", "added_rows_count": int64(60), "first_row_id": int64(0)},
+		map[string]any{"manifest_path": "s3://lake/m2.avro", "added_rows_count": int64(12), "first_row_id": int64(60)})
+	f, err := ReadAvro(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.DropRowLineage()
+	if err != nil {
+		t.Fatalf("DropRowLineage: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("dropped %d fields from a manifest list, want 1", n)
+	}
+	out := mustWrite(t, f)
+	if strings.Contains(headerSchemaOf(t, out), manifestFirstRowIDField) {
+		t.Fatalf("the copy's schema still names first_row_id: %s", headerSchemaOf(t, out))
+	}
+	g, err := ReadAvro(out)
+	if err != nil {
+		t.Fatalf("the copy does not read back: %v", err)
+	}
+	if len(g.Records) != 2 {
+		t.Fatalf("the copy holds %d entries, want 2", len(g.Records))
+	}
+	for _, rec := range g.Records {
+		entry := rec.(map[string]any)
+		if _, has := entry[manifestFirstRowIDField]; has {
+			t.Fatalf("%v still carries a row id", entry["manifest_path"])
+		}
+		if asInt64(entry["added_rows_count"]) == 0 {
+			t.Fatalf("%v lost its row count", entry["manifest_path"])
+		}
+	}
+	// A manifest list that never had the field is already the shape asked
+	// for, and comes back untouched.
+	h, err := ReadAvro(mustWrite(t, g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := h.DropRowLineage(); err != nil || n != 0 {
+		t.Fatalf("a second pass dropped %d fields (%v), want 0", n, err)
+	}
+}
+
+// A delete entry's referenced_data_file is what a version 3 catalog demands
+// and what a version 2 target has no field for.
+func TestDropRowLineageTakesTheDeleteEntrysReferencedFileOut(t *testing.T) {
+	const entryJSON = `{"type":"record","name":"manifest_entry","fields":[
+	  {"name":"status","type":"int","field-id":0},
+	  {"name":"data_file","type":{"type":"record","name":"r2","fields":[
+	    {"name":"content","type":"int","field-id":134},
+	    {"name":"file_path","type":"string","field-id":100},
+	    {"name":"file_format","type":"string","field-id":101},
+	    {"name":"referenced_data_file","type":["null","string"],"default":null,"field-id":143}]},"field-id":2}]}`
+	body := avroOf(t, entryJSON,
+		map[string]any{"status": 1, "data_file": map[string]any{"content": 0,
+			"file_path": "s3://lake/data.parquet", "file_format": "PARQUET", "referenced_data_file": nil}},
+		map[string]any{"status": 1, "data_file": map[string]any{"content": 2,
+			"file_path": "s3://lake/eq-delete.parquet", "file_format": "PARQUET",
+			"referenced_data_file": map[string]any{"string": "s3://lake/data.parquet"}}})
+	f, err := ReadAvro(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.DropRowLineage(); err != nil || n != 1 {
+		t.Fatalf("dropped %d fields (%v), want 1", n, err)
+	}
+	out := mustWrite(t, f)
+	if strings.Contains(headerSchemaOf(t, out), referencedDataFileField) {
+		t.Fatalf("the copy's schema still names referenced_data_file: %s", headerSchemaOf(t, out))
+	}
+	g, err := ReadAvro(out)
+	if err != nil {
+		t.Fatalf("the copy does not read back: %v", err)
+	}
+	for _, df := range g.DataFiles() {
+		if df.Path == "" {
+			t.Fatal("an entry lost its path")
+		}
+	}
+	if len(g.DataFiles()) != 2 {
+		t.Fatalf("the copy holds %d entries, want 2", len(g.DataFiles()))
+	}
+}
+
+// A deletion vector is the one thing that cannot come down to version 2: it
+// is a delete file the older version has no way to describe, and dropping the
+// fields that describe it would leave a delete file a version 2 reader takes
+// for a parquet one.
+func TestDropRowLineageRefusesADeletionVector(t *testing.T) {
+	const entryJSON = `{"type":"record","name":"manifest_entry","fields":[
+	  {"name":"status","type":"int","field-id":0},
+	  {"name":"data_file","type":{"type":"record","name":"r2","fields":[
+	    {"name":"content","type":"int","field-id":134},
+	    {"name":"file_path","type":"string","field-id":100},
+	    {"name":"file_format","type":"string","field-id":101},
+	    {"name":"content_offset","type":["null","long"],"default":null,"field-id":144}]},"field-id":2}]}`
+	body := avroOf(t, entryJSON,
+		map[string]any{"status": 1, "data_file": map[string]any{"content": 1,
+			"file_path": "s3://lake/deletes.puffin", "file_format": "PUFFIN",
+			"content_offset": map[string]any{"long": int64(4)}}})
+	f, err := ReadAvro(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.DropRowLineage()
+	if err == nil {
+		t.Fatal("a deletion vector was quietly written at version 2")
+	}
+	if !strings.Contains(err.Error(), "deletes.puffin") || !strings.Contains(err.Error(), "deletion vector") {
+		t.Fatalf("the refusal does not say which file or why: %v", err)
+	}
+}
+
+// The metadata document a target that keeps its version is given: the number
+// lowered, and everything only the higher version defines gone with it.
+func TestAtFormatVersionLowersTheDocumentAndItsVersion3Fields(t *testing.T) {
+	const doc = `{"format-version":3,"table-uuid":"u","location":"gs://l/t","current-snapshot-id":2,
+	  "current-schema-id":0,"next-row-id":600,"schemas":[{"schema-id":0,"fields":[]}],
+	  "snapshots":[{"snapshot-id":1,"sequence-number":1,"timestamp-ms":10,"manifest-list":"gs://l/t/metadata/s1.avro",
+	    "first-row-id":0,"added-rows":60,"summary":{"operation":"append"}},
+	   {"snapshot-id":2,"sequence-number":2,"timestamp-ms":20,"manifest-list":"gs://l/t/metadata/s2.avro",
+	    "first-row-id":60,"added-rows":12,"summary":{"operation":"append"}}]}`
+	out, err := AtFormatVersion([]byte(doc), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ParseMetadata(out)
+	if err != nil {
+		t.Fatalf("the lowered document does not parse: %v", err)
+	}
+	if m.FormatVersion != 2 {
+		t.Fatalf("the document says version %d", m.FormatVersion)
+	}
+	if m.NextRowID != nil {
+		t.Fatalf("a version 2 document carries next-row-id %d", *m.NextRowID)
+	}
+	for _, key := range []string{"next-row-id", "row-lineage", "first-row-id", "added-rows"} {
+		if strings.Contains(string(out), key) {
+			t.Fatalf("the lowered document still names %s: %s", key, out)
+		}
+	}
+	// Nothing else moved: the snapshots, their manifest lists and the
+	// current snapshot are the ones the source had.
+	if len(m.Snapshots) != 2 || m.CurrentSnapshotID != 2 {
+		t.Fatalf("the lowered document holds %d snapshots, current %d", len(m.Snapshots), m.CurrentSnapshotID)
+	}
+	if got, _ := m.Snapshot(2); got.ManifestList != "gs://l/t/metadata/s2.avro" || got.SequenceNumber != 2 {
+		t.Fatalf("snapshot 2 came back as %+v", got)
+	}
+	// A document already at or below the version asked for is not rewritten.
+	same, err := AtFormatVersion(out, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(same) != string(out) {
+		t.Fatal("a document already at version 2 was rewritten anyway")
+	}
+	if _, err := AtFormatVersion([]byte(doc), 3); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// avroOf writes a container file of the given schema and records.
+func avroOf(t *testing.T, schemaJSON string, records ...map[string]any) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	enc, err := ocf.NewEncoderWithSchema(avro.MustParse(schemaJSON), &buf, ocf.WithSchemaMarshaler(ocf.FullSchemaMarshaler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range records {
+		if err := enc.Encode(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}

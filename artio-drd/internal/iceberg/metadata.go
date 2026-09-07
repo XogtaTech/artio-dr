@@ -352,3 +352,67 @@ func WithoutProperties(body []byte, names ...string) ([]byte, error) {
 	doc["properties"] = edited
 	return json.Marshal(doc)
 }
+
+// The fields format version 3 added to a metadata document, and which a
+// version 2 document must not carry: the table's row-id counter, and, on
+// every snapshot, the range of row ids that snapshot claims. They are read
+// off the live tables rather than remembered — a Unity Catalog v3 table's
+// metadata carries next-row-id at the top level and first-row-id/added-rows
+// on each snapshot, and its v2 tables carry none of the three.
+const (
+	nextRowIDKey  = "next-row-id"
+	firstRowIDKey = "first-row-id"
+	addedRowsKey  = "added-rows"
+	// rowLineageKey is the switch a v3 table would carry for row lineage.
+	// No table this has met writes it, and a v2 reader ignores what it does
+	// not know, but a document that says version 2 should not claim it.
+	rowLineageKey = "row-lineage"
+)
+
+// AtFormatVersion returns the metadata document written at format version
+// to, taking out what a lower version has no way to say.
+//
+// It is the answer to a replica that must not raise its target's version: a
+// version 3 source's document, copied as it is, would make a version 2 table
+// a version 3 one on the next pointer swing, and readers that stop at
+// version 2 — Athena and Glue today — would stop reading it. Lowering the
+// number alone is not enough; the fields that only version 3 defines have to
+// go with it, or the document says version 2 and reads as version 3.
+//
+// Only ever called to lower: a document already at or below to comes back
+// untouched, because raising a version is a decision about content, not a
+// rewrite of a document.
+func AtFormatVersion(body []byte, to int) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: %w", err)
+	}
+	var was int
+	if err := json.Unmarshal(doc["format-version"], &was); err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: format-version: %w", err)
+	}
+	if was <= to {
+		return body, nil
+	}
+	version, err := json.Marshal(to)
+	if err != nil {
+		return nil, err
+	}
+	doc["format-version"] = version
+	delete(doc, nextRowIDKey)
+	delete(doc, rowLineageKey)
+	if raw, ok := doc["snapshots"]; ok {
+		var snapshots []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &snapshots); err != nil {
+			return nil, fmt.Errorf("iceberg: metadata: snapshots: %w", err)
+		}
+		for _, s := range snapshots {
+			delete(s, firstRowIDKey)
+			delete(s, addedRowsKey)
+		}
+		if doc["snapshots"], err = json.Marshal(snapshots); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(doc)
+}

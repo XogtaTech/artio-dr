@@ -3,6 +3,7 @@ package iceberg
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -608,7 +609,92 @@ const (
 	manifestFirstRowIDFieldID = 520
 	referencedDataFileField   = "referenced_data_file" // data_file, id 143
 	referencedDataFileFieldID = 143
+	// The rest of what version 3 added to a manifest entry: a data file's
+	// own row-id range, and the byte range of a deletion vector inside the
+	// puffin file that holds it.
+	dataFileFirstRowIDField = "first_row_id"          // data_file, id 142
+	contentOffsetField      = "content_offset"        // data_file, id 144
+	contentSizeField        = "content_size_in_bytes" // data_file, id 145
 )
+
+// dataFileV3Fields are the fields format version 3 added to a manifest's
+// data_file record. None of them exists in a version 2 manifest.
+var dataFileV3Fields = []string{dataFileFirstRowIDField, referencedDataFileField, contentOffsetField, contentSizeField}
+
+// DropRowLineage takes the version 3 fields back out of a manifest list or a
+// manifest, and answers how many it took out.
+//
+// The mirror of SetManifestRowIDs and SetDeleteReferencedFile, for the
+// direction those two do not serve: a version 3 source landing in a target
+// that is still at version 2. Its manifest lists carry first_row_id on every
+// entry and its delete entries carry referenced_data_file, and a version 2
+// table neither wants them nor knows what they mean. They are dropped from
+// the schema rather than nulled, so what is written is a version 2 manifest
+// and not a version 3 one with its values missing.
+//
+// Nothing here loses content the replica needs. Row ids are version 3's own
+// numbering of rows; at version 2 rows are not numbered at all, so there is
+// nothing for the number to be wrong about. referenced_data_file is what a
+// version 3 catalog demands of a delete file and what a version 2 reader
+// applies deletes without.
+//
+// A deletion vector is the one thing that cannot come down: it is a delete
+// file version 2 has no way to describe — puffin-encoded, and found by a byte
+// range inside that file, both of which live in the fields being dropped. One
+// is refused rather than written as a delete file a version 2 reader would
+// take for a parquet one and misread.
+func (f *AvroFile) DropRowLineage() (int, error) {
+	for _, rec := range f.Records {
+		entry, ok := rec.(map[string]any)
+		if !ok {
+			continue
+		}
+		delete(entry, manifestFirstRowIDField)
+		df, ok := field(rec, "data_file").(map[string]any)
+		if !ok {
+			continue
+		}
+		if err := refuseDeletionVector(df); err != nil {
+			return 0, err
+		}
+		for _, name := range dataFileV3Fields {
+			delete(df, name)
+		}
+	}
+	dropped, err := f.removeFields("", manifestFirstRowIDField)
+	if err != nil {
+		return 0, err
+	}
+	n, err := f.removeFields("data_file", dataFileV3Fields...)
+	if err != nil {
+		return 0, err
+	}
+	return dropped + n, nil
+}
+
+// refuseDeletionVector answers what a manifest entry holding one cannot be
+// written as at version 2, and nothing for every other entry.
+func refuseDeletionVector(df map[string]any) error {
+	format, _ := df["file_format"].(string)
+	offset := unionValue(df[contentOffsetField]) != nil
+	if !strings.EqualFold(format, "puffin") && !offset {
+		return nil
+	}
+	path, _ := df["file_path"].(string)
+	return fmt.Errorf("iceberg: %s is a deletion vector, which format version 2 cannot describe", path)
+}
+
+// unionValue is the value inside an Avro union as the decoder hands it over —
+// a nullable long arrives as map[string]any{"long": 3} — or nil for a null.
+func unionValue(v any) any {
+	if m, ok := v.(map[string]any); ok {
+		for _, inner := range m {
+			return inner
+		}
+		return nil
+	}
+	return v
+}
 
 // SetManifestRowIDs gives each entry of a manifest list the row id its
 // manifest's rows begin at, adding the field when the source's schema — being
@@ -699,21 +785,9 @@ func (f *AvroFile) SetDeleteReferencedFile(dataFile string) error {
 // spell. The re-parse is given a cache of its own, so a record name this
 // process has seen in another file cannot be resolved to that file's schema.
 func (f *AvroFile) addField(path string, field map[string]any) error {
-	doc, err := json.Marshal(f.Schema)
+	root, record, err := f.schemaRecord(path)
 	if err != nil {
-		return fmt.Errorf("iceberg: avro schema: %w", err)
-	}
-	var root map[string]any
-	if err := json.Unmarshal(doc, &root); err != nil {
-		return fmt.Errorf("iceberg: avro schema: %w", err)
-	}
-	record := root
-	if path != "" {
-		found, ok := recordOfField(root, path)
-		if !ok {
-			return fmt.Errorf("iceberg: avro schema has no record at %q", path)
-		}
-		record = found
+		return err
 	}
 	fields, _ := record["fields"].([]any)
 	for _, existing := range fields {
@@ -722,6 +796,76 @@ func (f *AvroFile) addField(path string, field map[string]any) error {
 		}
 	}
 	record["fields"] = append(fields, map[string]any(field))
+	return f.setSchema(root)
+}
+
+// removeFields takes named fields out of a record of the file's schema — the
+// root record when path is empty, or the record held by the named field of
+// the root — and answers how many were there to take out. A record the schema
+// does not have is not an error: a manifest that never carried the field is
+// already in the shape being asked for.
+func (f *AvroFile) removeFields(path string, names ...string) (int, error) {
+	root, record, err := f.schemaRecord(path)
+	if err != nil {
+		if path != "" && errors.Is(err, errNoSuchRecord) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	fields, _ := record["fields"].([]any)
+	kept := make([]any, 0, len(fields))
+	removed := 0
+	for _, existing := range fields {
+		m, ok := existing.(map[string]any)
+		if ok {
+			named := false
+			for _, name := range names {
+				named = named || m["name"] == name
+			}
+			if named {
+				removed++
+				continue
+			}
+		}
+		kept = append(kept, existing)
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	record["fields"] = kept
+	if err := f.setSchema(root); err != nil {
+		return 0, err
+	}
+	return removed, nil
+}
+
+// errNoSuchRecord is a path naming a record the schema does not hold.
+var errNoSuchRecord = errors.New("iceberg: avro schema has no such record")
+
+// schemaRecord is the file's schema as the JSON it is written in, and the
+// record inside it the caller means.
+func (f *AvroFile) schemaRecord(path string) (root, record map[string]any, err error) {
+	doc, err := json.Marshal(f.Schema)
+	if err != nil {
+		return nil, nil, fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	if err := json.Unmarshal(doc, &root); err != nil {
+		return nil, nil, fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	if path == "" {
+		return root, root, nil
+	}
+	found, ok := recordOfField(root, path)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %q", errNoSuchRecord, path)
+	}
+	return root, found, nil
+}
+
+// setSchema parses an edited schema document back onto the file. The re-parse
+// is given a cache of its own, so a record name this process has seen in
+// another file cannot be resolved to that file's schema.
+func (f *AvroFile) setSchema(root map[string]any) error {
 	edited, err := json.Marshal(root)
 	if err != nil {
 		return fmt.Errorf("iceberg: avro schema: %w", err)
