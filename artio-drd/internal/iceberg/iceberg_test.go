@@ -2,6 +2,8 @@ package iceberg
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -303,4 +305,329 @@ func TestGzippedMetadataIsRead(t *testing.T) {
 	if m.Location != "s3://src/warehouse/raw/t" {
 		t.Fatalf("location %q", m.Location)
 	}
+}
+
+// An Iceberg manifest's schema is not the writer's to choose, and half of
+// what the specification fixes lives in the properties Avro's canonical form
+// is defined to drop. A source written that way leaves the six maps of a
+// manifest entry looking like plain arrays of a two-field record, and a
+// reader that goes by the specification refuses the copy with "Not a list
+// type: map<int, long>".
+func TestRepairManifestSchema(t *testing.T) {
+	// The canonical form of a manifest entry's column_sizes and bounds: no
+	// logicalType, no field-id, and the key/value record still named for the
+	// ids it lost.
+	const stripped = `{"name":"manifest_entry","type":"record","fields":[
+	  {"name":"status","type":"int"},
+	  {"name":"data_file","type":{"name":"r2","type":"record","fields":[
+	    {"name":"file_path","type":"string"},
+	    {"name":"column_sizes","type":["null",{"type":"array","items":{"name":"k117_v118","type":"record",
+	       "fields":[{"name":"key","type":"int"},{"name":"value","type":"long"}]}}]},
+	    {"name":"lower_bounds","type":["null",{"type":"array","items":{"name":"k126_v127","type":"record",
+	       "fields":[{"name":"key","type":"int"},{"name":"value","type":"bytes"}]}}]},
+	    {"name":"split_offsets","type":["null",{"type":"array","items":"long"}]}]}}]}`
+	var buf bytes.Buffer
+	enc, err := ocf.NewEncoderWithSchema(avro.MustParse(stripped), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := map[string]any{"status": 1, "data_file": map[string]any{
+		"file_path":     "s3://lake/a.parquet",
+		"column_sizes":  []any{map[string]any{"key": 1, "value": int64(64)}},
+		"lower_bounds":  []any{map[string]any{"key": 1, "value": []byte("a")}},
+		"split_offsets": []any{int64(4)}}}
+	if err := enc.Encode(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadAvro(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two maps and no more: split_offsets is a list of longs and stays one.
+	// Two maps, and the ids the specification gives every field it names.
+	if n := f.RepairManifestSchema(); n < 2 {
+		t.Fatalf("%d annotations restored, want the two maps at least", n)
+	}
+	out, err := f.WriteAvro()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := headerSchemaOf(t, out)
+	if got := strings.Count(written, `"logicalType":"map"`); got != 2 {
+		t.Fatalf("%d maps in the copy's header, want 2: %s", got, written)
+	}
+	// And the ids, by the specification: status is 0, column_sizes 108 with
+	// key 117 and value 118, lower_bounds 125 with 126 and 127.
+	for _, want := range []string{`"field-id":0`, `"field-id":108`, `"field-id":117`,
+		`"field-id":118`, `"field-id":125`, `"field-id":126`, `"field-id":127`, `"field-id":132`} {
+		if !strings.Contains(written, want) {
+			t.Fatalf("the copy's header is missing %s: %s", want, written)
+		}
+	}
+	if !strings.Contains(written, `"element-id":133`) {
+		t.Fatalf("split_offsets lost its element id: %s", written)
+	}
+	if strings.Contains(written, `{"type":"array","items":"long","logicalType":"map"}`) {
+		t.Fatalf("a list of longs was called a map: %s", written)
+	}
+	// And it still reads back, with its records intact.
+	g, err := ReadAvro(out)
+	if err != nil {
+		t.Fatalf("the repaired copy does not read: %v", err)
+	}
+	if len(g.Records) != 1 {
+		t.Fatalf("%d records, want 1", len(g.Records))
+	}
+	df, _ := field(g.Records[0], "data_file").(map[string]any)
+	if got, _ := df["file_path"].(string); got != "s3://lake/a.parquet" {
+		t.Fatalf("file_path %q", got)
+	}
+	// A manifest that already says so is left alone, on every target.
+	h, err := ReadAvro(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := h.RepairManifestSchema(); n != 0 {
+		t.Fatalf("%d annotations added to a manifest that was already right", n)
+	}
+}
+
+// The specification's ids are not remembered, they are checked. Point
+// ARTIO_TEST_AVRO at a manifest or a manifest list that a writer wrote in
+// full, and every id this package would restore must be the id that file
+// already carries — no more, and none different.
+func TestManifestSchemaIDsMatchAWriterThatWroteThemAll(t *testing.T) {
+	path := os.Getenv("ARTIO_TEST_AVRO")
+	if path == "" {
+		t.Skip("set ARTIO_TEST_AVRO to a well-formed Iceberg manifest to run this")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadAvro(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing to restore: the file already says everything.
+	if n := f.RepairManifestSchema(); n != 0 {
+		t.Fatalf("%d annotations were added to a file that already carried them", n)
+	}
+	// And what it carries is what the tables say. Walk the file's schema and
+	// compare every id against the table for its path.
+	root, ok := f.Schema.(*avro.RecordSchema)
+	if !ok {
+		t.Fatalf("the file's schema is not a record")
+	}
+	ids, elems := manifestEntryFieldIDs, manifestEntryElementIDs
+	if root.Name() == manifestFileRecord {
+		ids, elems = manifestFileFieldIDs, manifestFileElementIDs
+	}
+	partition := f.partitionFieldIDs()
+	checked := 0
+	var walk func(s avro.Schema, path string)
+	walk = func(s avro.Schema, path string) {
+		switch typ := s.(type) {
+		case *avro.RecordSchema:
+			for _, field := range typ.Fields() {
+				p := path + "/" + field.Name()
+				got, has := field.Props()[fieldIDProp]
+				want, known := ids[p]
+				if path == partitionPath {
+					want, known = partition[field.Name()], true
+				}
+				switch {
+				case has && !known:
+					t.Errorf("%s carries id %v and the specification table does not name it", p, got)
+				case has && known:
+					if int(toInt(got)) != want {
+						t.Errorf("%s carries id %v, the table says %d", p, got, want)
+					}
+					checked++
+				case !has && known:
+					t.Errorf("%s is in the table as %d and the file does not carry it", p, want)
+				}
+				walk(field.Type(), p)
+			}
+		case *avro.UnionSchema:
+			for _, inner := range typ.Types() {
+				walk(inner, path)
+			}
+		case *avro.RefSchema:
+			walk(typ.Schema(), path)
+		case *avro.ArraySchema:
+			p := path + "[]"
+			if id, has := typ.Props()[elementIDProp]; has {
+				if want, known := elems[p]; !known || int(toInt(id)) != want {
+					t.Errorf("%s carries element id %v, the table says %v (known %v)", p, id, want, known)
+				} else {
+					checked++
+				}
+			}
+			walk(typ.Items(), p)
+		}
+	}
+	walk(root, "")
+	if checked == 0 {
+		t.Fatal("nothing was compared")
+	}
+	t.Logf("%s: %d ids agree with the specification table", root.Name(), checked)
+}
+
+func toInt(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	}
+	return -1
+}
+
+// A format-version 3 table refuses a snapshot whose data files carry no row
+// id, and a version 2 manifest has none to carry. The specification's answer
+// is inheritance: a data file takes its row id from the manifest that added
+// it, so what the copy supplies is one field per manifest of the manifest
+// list — a field a version 2 schema does not have at all.
+func TestSetManifestRowIDsAddsTheFieldAndTheValues(t *testing.T) {
+	const schemaJSON = `{"type":"record","name":"manifest_file","fields":[
+	  {"name":"manifest_path","type":"string","field-id":500},
+	  {"name":"added_snapshot_id","type":["null","long"],"field-id":503},
+	  {"name":"added_rows_count","type":["null","long"],"field-id":512}]}`
+	var buf bytes.Buffer
+	enc, err := ocf.NewEncoderWithSchema(avro.MustParse(schemaJSON), &buf, ocf.WithSchemaMarshaler(ocf.FullSchemaMarshaler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"s3://lake/m1.avro", "s3://lake/m2.avro"} {
+		if err := enc.Encode(map[string]any{"manifest_path": path,
+			"added_snapshot_id": int64(7), "added_rows_count": int64(60)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadAvro(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetManifestRowIDs(map[string]int64{"s3://lake/m1.avro": 0, "s3://lake/m2.avro": 60}); err != nil {
+		t.Fatalf("SetManifestRowIDs: %v", err)
+	}
+	out, err := f.WriteAvro()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := headerSchemaOf(t, out)
+	if !strings.Contains(written, manifestFirstRowIDField) || !strings.Contains(written, `"field-id":520`) {
+		t.Fatalf("the copy's schema has no first_row_id: %s", written)
+	}
+	g, err := ReadAvro(out)
+	if err != nil {
+		t.Fatalf("the copy does not read back: %v", err)
+	}
+	want := map[string]int64{"s3://lake/m1.avro": 0, "s3://lake/m2.avro": 60}
+	for _, rec := range g.Records {
+		entry := rec.(map[string]any)
+		path := entry["manifest_path"].(string)
+		if got := asInt64(entry[manifestFirstRowIDField]); got != want[path] {
+			t.Fatalf("%s has row id %d, want %d", path, got, want[path])
+		}
+	}
+	// Applied twice, it is the same schema and the same values.
+	if err := g.SetManifestRowIDs(want); err != nil {
+		t.Fatalf("a second pass: %v", err)
+	}
+	// And a manifest list that is given no ids is not touched at all.
+	h, err := ReadAvro(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetManifestRowIDs(nil); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(headerSchemaOf(t, mustWrite(t, h)), manifestFirstRowIDField) {
+		t.Fatal("a manifest list with no row ids was given the field anyway")
+	}
+}
+
+// Unity Catalog reads referenced_data_file on every delete entry of a
+// version 3 table and refuses the commit when it is not there. A data entry
+// is left alone.
+func TestSetDeleteReferencedFile(t *testing.T) {
+	const schemaJSON = `{"type":"record","name":"manifest_entry","fields":[
+	  {"name":"status","type":"int","field-id":0},
+	  {"name":"data_file","type":{"type":"record","name":"r2","fields":[
+	    {"name":"content","type":"int","field-id":134},
+	    {"name":"file_path","type":"string","field-id":100}]},"field-id":2}]}`
+	var buf bytes.Buffer
+	enc, err := ocf.NewEncoderWithSchema(avro.MustParse(schemaJSON), &buf, ocf.WithSchemaMarshaler(ocf.FullSchemaMarshaler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range []map[string]any{
+		{"status": 1, "data_file": map[string]any{"content": 0, "file_path": "s3://lake/data.parquet"}},
+		{"status": 1, "data_file": map[string]any{"content": 2, "file_path": "s3://lake/eq-delete.parquet"}},
+	} {
+		if err := enc.Encode(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadAvro(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetDeleteReferencedFile("abfss://uc@a/ws/tables/t/data/data.parquet"); err != nil {
+		t.Fatalf("SetDeleteReferencedFile: %v", err)
+	}
+	g, err := ReadAvro(mustWrite(t, f))
+	if err != nil {
+		t.Fatalf("the copy does not read back: %v", err)
+	}
+	for _, rec := range g.Records {
+		df := field(rec, "data_file").(map[string]any)
+		ref, _ := df[referencedDataFileField].(string)
+		if asInt64(df["content"]) == 0 {
+			if ref != "" {
+				t.Fatalf("a data entry was given a referenced file: %q", ref)
+			}
+			continue
+		}
+		if ref != "abfss://uc@a/ws/tables/t/data/data.parquet" {
+			t.Fatalf("the delete entry references %q", ref)
+		}
+	}
+	// A manifest holding no deletes is not given the field at all.
+	h, err := ReadAvro(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Records = h.Records[:1]
+	if err := h.SetDeleteReferencedFile("abfss://x"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(headerSchemaOf(t, mustWrite(t, h)), referencedDataFileField) {
+		t.Fatal("a manifest with no deletes was given the field")
+	}
+}
+
+func mustWrite(t *testing.T, f *AvroFile) []byte {
+	t.Helper()
+	out, err := f.WriteAvro()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

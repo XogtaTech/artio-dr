@@ -219,7 +219,8 @@ func (rep *replica) key(location string) (string, error) {
 // copy is what gives them to it, streaming, and the length it lands at is not
 // the length it left at. That length is returned so the manifest can be made
 // to agree with it; zero means the file is the size the source said.
-func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica, location string, size int64) (copied int64, landed int64, did bool, err error) {
+func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica, file iceberg.DataFile) (copied int64, landed int64, did bool, err error) {
+	location, size := file.Path, file.Size
 	from, err := src.key(location)
 	if err != nil {
 		return 0, 0, false, err
@@ -228,7 +229,8 @@ func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica
 	if err != nil {
 		return 0, 0, false, err
 	}
-	stamping := rep.fieldIDs != nil && strings.HasSuffix(strings.ToLower(location), ".parquet")
+	ids := rep.idsFor(file)
+	stamping := ids != nil && strings.HasSuffix(strings.ToLower(location), ".parquet")
 	switch {
 	case stamping:
 		// The size it would land at is not known without doing the work, so
@@ -270,7 +272,7 @@ func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica
 	}
 	done := make(chan stamp, 1)
 	go func() {
-		n, _, err := iceberg.StampFieldIDs(pw, counted, size, rep.fieldIDs)
+		n, _, err := iceberg.StampFieldIDs(pw, counted, size, ids)
 		pw.CloseWithError(err)
 		done <- stamp{n, err}
 	}()
@@ -306,7 +308,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // sizes, when a copy changed a data file's length, corrects the entries that
 // name those files. It is keyed by the source's paths, which is what the
 // manifest still holds when it is applied.
-func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *replica, location string, sizes map[string]int64) (*iceberg.AvroFile, error) {
+func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *replica, location string, sizes map[string]int64, rowIDs map[string]int64, referenced string) (*iceberg.AvroFile, error) {
 	from, err := src.key(location)
 	if err != nil {
 		return nil, err
@@ -331,6 +333,21 @@ func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *repl
 		return nil, err
 	}
 	g.SetDataFileSizes(sizes)
+	if err := g.SetManifestRowIDs(rowIDs); err != nil {
+		return nil, fmt.Errorf("%s: %w", location, err)
+	}
+	if rep.rowLineage {
+		if err := g.SetDeleteReferencedFile(referenced); err != nil {
+			return nil, fmt.Errorf("%s: %w", location, err)
+		}
+	}
+	// The schema the Iceberg specification fixes, on every target: a source
+	// written in Avro's canonical form dropped the logical type that says an
+	// array of key/value records is a map, and a copy of it is refused by any
+	// reader that goes by the specification rather than by what it is handed.
+	if n := g.RepairManifestSchema(); n > 0 {
+		r.Log.Printf("%s: the source wrote %d of the schema's annotations away; the copy puts them back", location, n)
+	}
 	if n := g.RepairStringBounds(rep.stringColumns); n > 0 {
 		r.Log.Printf("%s: %d string bound(s) were not valid UTF-8 and were cut back to a whole character", location, n)
 	}
@@ -352,15 +369,27 @@ func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *repl
 // a different length, and the manifest that names it has to say so before
 // anything reads either.
 func (r *Replicator) replicateSnapshot(ctx context.Context, src *sourceSide, rep *replica, snap iceberg.Snapshot, out *Outcome) error {
-	list, err := r.rewriteAvro(ctx, src, rep, snap.ManifestList, nil)
+	list, err := r.readAvro(ctx, src, snap.ManifestList)
 	if err != nil {
 		return err
+	}
+	manifests := list.ManifestFiles()
+	// A replica that gives every row an id has to say where each manifest's
+	// rows begin, and a delete entry has to name a data file. Both are read
+	// off the snapshot before anything is written, because both are about the
+	// snapshot as a whole rather than about one manifest.
+	rowIDs, dataFile := map[string]int64{}, ""
+	if rep.rowLineage {
+		rowIDs = rep.assignRowIDs(snap, manifests)
+		if dataFile, err = r.snapshotDataFile(ctx, src, rep, manifests); err != nil {
+			return err
+		}
 	}
 	workers := r.Config.CopyWorkers
 	if workers <= 0 {
 		workers = 8
 	}
-	for _, mf := range list.ManifestFiles() {
+	for _, mf := range manifests {
 		manifest, err := r.readAvro(ctx, src, mf.Path)
 		if err != nil {
 			return err
@@ -379,7 +408,7 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, src *sourceSide, rep
 			go func(df iceberg.DataFile) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				n, size, copied, err := r.copyFile(ctx, src, rep, df.Path, df.Size)
+				n, size, copied, err := r.copyFile(ctx, src, rep, df)
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil && firstErr == nil {
@@ -398,11 +427,66 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, src *sourceSide, rep
 		if firstErr != nil {
 			return firstErr
 		}
-		if _, err := r.rewriteAvro(ctx, src, rep, mf.Path, landed); err != nil {
+		if _, err := r.rewriteAvro(ctx, src, rep, mf.Path, landed, nil, dataFile); err != nil {
 			return err
 		}
 	}
+	if _, err := r.rewriteAvro(ctx, src, rep, snap.ManifestList, nil, rowIDs, ""); err != nil {
+		return err
+	}
 	return nil
+}
+
+// assignRowIDs decides where one snapshot's rows begin.
+//
+// The replica is the one counting: it says what row id comes next, and each
+// manifest the snapshot adds takes a range as wide as the rows it adds. A
+// manifest carried over from an earlier snapshot keeps the range it was given
+// then, which is what makes the same file mean the same rows in every
+// snapshot that names it. Arithmetic only — nothing here reads anything.
+func (rep *replica) assignRowIDs(snap iceberg.Snapshot, manifests []iceberg.ManifestFile) map[string]int64 {
+	rowIDs := make(map[string]int64, len(manifests))
+	first, added := rep.nextRowID, int64(0)
+	for _, mf := range manifests {
+		if known, ok := rep.manifestRowID[mf.Path]; ok {
+			rowIDs[mf.Path] = known
+			continue
+		}
+		rep.manifestRowID[mf.Path] = rep.nextRowID
+		rowIDs[mf.Path] = rep.nextRowID
+		if mf.AddedSnapshotID != snap.ID {
+			// A manifest this run never saw added — the replica is catching
+			// up from a snapshot that is not the table's first. It begins
+			// where the count stands and claims nothing.
+			continue
+		}
+		rep.nextRowID += mf.AddedRows
+		added += mf.AddedRows
+	}
+	rep.rowRanges[snap.ID] = RowRange{First: first, Added: added}
+	return rowIDs
+}
+
+// snapshotDataFile is a data file of this snapshot, which is what its delete
+// entries have to name. A snapshot whose manifests are all deletes names none
+// of its own, and the last one the replica saw stands in.
+func (r *Replicator) snapshotDataFile(ctx context.Context, src *sourceSide, rep *replica, manifests []iceberg.ManifestFile) (string, error) {
+	for _, mf := range manifests {
+		if mf.Content != 0 {
+			continue
+		}
+		manifest, err := r.readAvro(ctx, src, mf.Path)
+		if err != nil {
+			return "", err
+		}
+		for _, df := range manifest.DataFiles() {
+			if df.Content == 0 && df.Status != 2 {
+				rep.lastDataFile = rep.rw.Apply(df.Path)
+				return rep.lastDataFile, nil
+			}
+		}
+	}
+	return rep.lastDataFile, nil
 }
 
 // readAvro reads a manifest or manifest list from the source and writes
@@ -482,10 +566,50 @@ type replica struct {
 	// replica whose catalog reads the manifests it is given and refuses a
 	// string bound that is not valid UTF-8.
 	stringColumns map[int]bool
+	// rowLineage is set for a replica whose format version gives every row an
+	// id — version 3 and above, which is what a catalog that will not take
+	// delete files below it forces. The source's manifests were written
+	// before row lineage existed, so the copy is what supplies it.
+	rowLineage bool
+	nextRowID  int64
+	// manifestRowID remembers the row id each of the source's manifests was
+	// given when the snapshot that added it was replayed, so a later
+	// snapshot carrying the same manifest gives it the same one.
+	manifestRowID map[string]int64
+	// rowRanges is what each snapshot claims: where its rows begin and how
+	// many it adds.
+	rowRanges map[int64]RowRange
+	// lastDataFile is a data file the replica has seen, for a snapshot whose
+	// manifests are all deletes and which therefore names none of its own.
+	lastDataFile string
 	// metadataLocation is where the rewritten metadata file goes, for a
 	// target that takes one; empty for a placed replica, whose catalog
 	// writes its own.
 	metadataLocation string
+}
+
+// RowRange is the row ids one snapshot claims.
+type RowRange struct {
+	First int64
+	Added int64
+}
+
+// idsFor is what names the columns of one file the replica is being given,
+// or nil when the replica names them some other way and the file crosses
+// untouched.
+//
+// A data file's columns are the table's, and so are an equality delete
+// file's — it names the rows it closes by their values. A position delete
+// file's are neither: it holds file_path and pos, whose ids the
+// specification reserves and no table's schema carries.
+func (rep *replica) idsFor(file iceberg.DataFile) map[string]int {
+	if rep.fieldIDs == nil {
+		return nil
+	}
+	if file.Content == 1 {
+		return iceberg.PositionDeleteFieldIDs()
+	}
+	return rep.fieldIDs
 }
 
 // replicaOf resolves where this table's copy goes.
@@ -567,6 +691,14 @@ func (r *Replicator) placedReplica(from *sourceSide, srcMeta *iceberg.TableMetad
 		return nil, err
 	}
 	rep.stringColumns = stringColumns
+	if p.Meta.FormatVersion >= deleteFilesFormatVersion {
+		rep.rowLineage = true
+		rep.manifestRowID = map[string]int64{}
+		rep.rowRanges = map[int64]RowRange{}
+		if p.Meta.NextRowID != nil {
+			rep.nextRowID = *p.Meta.NextRowID
+		}
+	}
 	if p.Meta.Properties[nameMappingProp] == "" {
 		schema, err := p.Meta.SchemaByID(nil)
 		if err != nil {
@@ -669,7 +801,7 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		// The catalog wrote the replica's metadata when it made the table and
 		// writes the next one when it takes these snapshots; a metadata file
 		// of ours would name a table it does not own.
-		if err := r.Target.(PlacingCatalog).CommitPlaced(ctx, tns, table, meta, pending, rep.rw); err != nil {
+		if err := r.Target.(PlacingCatalog).CommitPlaced(ctx, tns, table, meta, pending, rep.rw, rep.rowRanges); err != nil {
 			out.Err = fmt.Errorf("commit: %w", err)
 			return out
 		}

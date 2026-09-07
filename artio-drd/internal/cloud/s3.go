@@ -95,7 +95,7 @@ func NewS3Client(cfg S3Config) (*S3Client, error) {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 5 * time.Minute}
+		httpClient = defaultHTTPClient()
 	}
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 5
@@ -513,5 +513,5 @@ func (c *S3Client) GetStream(ctx context.Context, key string) (io.ReadCloser, er
 		defer resp.Body.Close()
 		return nil, statusError("GET", key, resp)
 	}
-	return resp.Body, nil
+	return guardStall(resp.Body), nil
 }

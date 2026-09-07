@@ -2,6 +2,7 @@ package iceberg
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -17,6 +18,9 @@ type ManifestFile struct {
 	Path            string
 	AddedSnapshotID int64
 	Content         int // 0 data, 1 deletes
+	// AddedRows is how many rows this manifest's added entries hold, which
+	// is the width of the row-id range a version 3 table gives it.
+	AddedRows int64
 }
 
 // DataFile is one entry of a manifest: a data (or delete) file and whether
@@ -25,6 +29,31 @@ type DataFile struct {
 	Path   string
 	Status int // 0 existing, 1 added, 2 deleted
 	Size   int64
+	// Content is what the file holds: 0 data, 1 position deletes,
+	// 2 equality deletes. A delete file's columns are not always the
+	// table's, so what names them is not always the table's schema.
+	Content int
+}
+
+// Reserved field ids, fixed by the Iceberg specification, for the columns of
+// a position delete file. They are the only names such a file has, and they
+// are not the table's.
+const (
+	DeleteFilePathFieldID = 2147483546 // file_path
+	DeletePosFieldID      = 2147483545 // pos
+	DeleteRowFieldID      = 2147483544 // row
+)
+
+// PositionDeleteFieldIDs is the id every column of a position delete file
+// carries. Nothing in the demo's lake writes one — its dimension closes rows
+// with equality deletes, whose columns are the table's own — so this is the
+// specification's answer rather than a measured one.
+func PositionDeleteFieldIDs() map[string]int {
+	return map[string]int{
+		"file_path": DeleteFilePathFieldID,
+		"pos":       DeletePosFieldID,
+		"row":       DeleteRowFieldID,
+	}
 }
 
 // AvroFile is a decoded Avro container: its schema, its metadata, its
@@ -165,6 +194,7 @@ func (f *AvroFile) ManifestFiles() []ManifestFile {
 			Path:            path,
 			AddedSnapshotID: asInt64(field(rec, "added_snapshot_id")),
 			Content:         int(asInt64(field(rec, "content"))),
+			AddedRows:       asInt64(field(rec, "added_rows_count")),
 		})
 	}
 	return out
@@ -177,9 +207,10 @@ func (f *AvroFile) DataFiles() []DataFile {
 		df := field(rec, "data_file")
 		path, _ := field(df, "file_path").(string)
 		out = append(out, DataFile{
-			Path:   path,
-			Status: int(asInt64(field(rec, "status"))),
-			Size:   asInt64(field(df, "file_size_in_bytes")),
+			Path:    path,
+			Status:  int(asInt64(field(rec, "status"))),
+			Size:    asInt64(field(df, "file_size_in_bytes")),
+			Content: int(asInt64(field(df, "content"))),
 		})
 	}
 	return out
@@ -307,6 +338,428 @@ func raisedPrefix(b []byte) ([]byte, bool) {
 		}
 		out := append([]rune{}, runes[:i]...)
 		return []byte(string(append(out, next))), true
+	}
+	return nil, false
+}
+
+// mapLogicalType is what marks an Iceberg map that is written as an array of
+// key/value records, which is how a map whose keys are not strings has to be
+// written in Avro.
+const mapLogicalType = "map"
+
+const (
+	fieldIDProp     = "field-id"
+	elementIDProp   = "element-id"
+	logicalTypeProp = "logicalType"
+)
+
+// A manifest's schema is not the writer's to choose: the Iceberg
+// specification fixes it, field by field, and half of what it fixes lives in
+// the properties Avro's canonical form is defined to drop — the id of every
+// field, the id of a list's element, and the logical type that says an array
+// of key/value records is a map. A writer that wrote the schema in that form
+// leaves a manifest that every Go reader tolerates and that Iceberg on the JVM
+// refuses: "Not a list type: map<int, long>", and the commit that names it is
+// refused whole.
+//
+// The demo's own lake holds both kinds, in the same table — manifests written
+// before a change of writer carry everything, later ones carry none of it —
+// which is why a replica can commit its first snapshots and then stop.
+//
+// These are the specification's ids, by the path of the field they belong to.
+// They are not remembered from the specification but checked against it: the
+// tests read a manifest and a manifest list that a writer wrote in full and
+// assert that what would be restored is exactly what those files carry.
+var manifestEntryFieldIDs = map[string]int{
+	"/status":                              0,
+	"/snapshot_id":                         1,
+	"/sequence_number":                     3,
+	"/file_sequence_number":                4,
+	"/data_file":                           2,
+	"/data_file/content":                   134,
+	"/data_file/file_path":                 100,
+	"/data_file/file_format":               101,
+	"/data_file/partition":                 102,
+	"/data_file/record_count":              103,
+	"/data_file/file_size_in_bytes":        104,
+	"/data_file/block_size_in_bytes":       105,
+	"/data_file/column_sizes":              108,
+	"/data_file/column_sizes[]/key":        117,
+	"/data_file/column_sizes[]/value":      118,
+	"/data_file/value_counts":              109,
+	"/data_file/value_counts[]/key":        119,
+	"/data_file/value_counts[]/value":      120,
+	"/data_file/null_value_counts":         110,
+	"/data_file/null_value_counts[]/key":   121,
+	"/data_file/null_value_counts[]/value": 122,
+	"/data_file/nan_value_counts":          137,
+	"/data_file/nan_value_counts[]/key":    138,
+	"/data_file/nan_value_counts[]/value":  139,
+	"/data_file/distinct_counts":           111,
+	"/data_file/distinct_counts[]/key":     123,
+	"/data_file/distinct_counts[]/value":   124,
+	"/data_file/lower_bounds":              125,
+	"/data_file/lower_bounds[]/key":        126,
+	"/data_file/lower_bounds[]/value":      127,
+	"/data_file/upper_bounds":              128,
+	"/data_file/upper_bounds[]/key":        129,
+	"/data_file/upper_bounds[]/value":      130,
+	"/data_file/key_metadata":              131,
+	"/data_file/split_offsets":             132,
+	"/data_file/equality_ids":              135,
+	"/data_file/sort_order_id":             140,
+	"/data_file/first_row_id":              142,
+	"/data_file/referenced_data_file":      143,
+	"/data_file/content_offset":            144,
+	"/data_file/content_size_in_bytes":     145,
+}
+
+// manifestEntryElementIDs is the same for the lists that are lists rather
+// than maps.
+var manifestEntryElementIDs = map[string]int{
+	"/data_file/split_offsets[]": 133,
+	"/data_file/equality_ids[]":  136,
+}
+
+// manifestFileFieldIDs is a manifest list's, whose entries describe manifests.
+var manifestFileFieldIDs = map[string]int{
+	"/manifest_path":              500,
+	"/manifest_length":            501,
+	"/partition_spec_id":          502,
+	"/content":                    517,
+	"/sequence_number":            515,
+	"/min_sequence_number":        516,
+	"/added_snapshot_id":          503,
+	"/added_files_count":          504,
+	"/existing_files_count":       505,
+	"/deleted_files_count":        506,
+	"/added_rows_count":           512,
+	"/existing_rows_count":        513,
+	"/deleted_rows_count":         514,
+	"/partitions":                 507,
+	"/partitions[]/contains_null": 509,
+	"/partitions[]/contains_nan":  518,
+	"/partitions[]/lower_bound":   510,
+	"/partitions[]/upper_bound":   511,
+	"/key_metadata":               519,
+	"/first_row_id":               520,
+}
+
+var manifestFileElementIDs = map[string]int{"/partitions[]": 508}
+
+// manifestEntryRecord and manifestFileRecord are what the two files call
+// their top-level record, which is how one is told from the other.
+const (
+	manifestEntryRecord = "manifest_entry"
+	manifestFileRecord  = "manifest_file"
+)
+
+// partitionPath is where a data file's partition values sit, and the one
+// place whose ids the specification does not fix: they are the table's own,
+// from the partition spec, which the manifest carries in its metadata.
+const partitionPath = "/data_file/partition"
+
+// RepairManifestSchema puts back what Avro's canonical form drops from an
+// Iceberg manifest — the field ids, the element ids and the map logical types
+// the specification fixes — and answers how many annotations it had to add.
+//
+// It is applied to what is written, never to what was read, and it only ever
+// adds: a manifest that already says these things is left exactly as it was,
+// so every target that was already given well-formed manifests goes on
+// getting the bytes it always got.
+func (f *AvroFile) RepairManifestSchema() int {
+	root, ok := f.Schema.(*avro.RecordSchema)
+	if !ok {
+		return 0
+	}
+	ids, elems := map[string]int{}, map[string]int{}
+	switch root.Name() {
+	case manifestEntryRecord:
+		ids, elems = manifestEntryFieldIDs, manifestEntryElementIDs
+	case manifestFileRecord:
+		ids, elems = manifestFileFieldIDs, manifestFileElementIDs
+	}
+	r := &schemaRepair{ids: ids, elems: elems, partition: f.partitionFieldIDs(), seen: map[avro.Schema]bool{}}
+	r.walk(root, "")
+	return r.added
+}
+
+// partitionFieldIDs is the id the table gives each of its partition columns,
+// read from the spec the manifest carries in its own metadata.
+func (f *AvroFile) partitionFieldIDs() map[string]int {
+	raw, ok := f.Metadata["partition-spec"]
+	if !ok {
+		return nil
+	}
+	var fields []struct {
+		FieldID int    `json:"field-id"`
+		Name    string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil
+	}
+	out := make(map[string]int, len(fields))
+	for _, field := range fields {
+		out[field.Name] = field.FieldID
+	}
+	return out
+}
+
+type schemaRepair struct {
+	ids       map[string]int
+	elems     map[string]int
+	partition map[string]int
+	seen      map[avro.Schema]bool
+	added     int
+}
+
+func (r *schemaRepair) walk(s avro.Schema, path string) {
+	if s == nil {
+		return
+	}
+	switch t := s.(type) {
+	case *avro.RecordSchema:
+		if r.seen[s] {
+			return
+		}
+		r.seen[s] = true
+		for _, field := range t.Fields() {
+			p := path + "/" + field.Name()
+			r.setProp(field.Props(), fieldIDProp, r.idFor(path, field.Name(), p))
+			r.walk(field.Type(), p)
+		}
+	case *avro.UnionSchema:
+		for _, inner := range t.Types() {
+			r.walk(inner, path)
+		}
+	case *avro.RefSchema:
+		r.walk(t.Schema(), path)
+	case *avro.MapSchema:
+		r.walk(t.Values(), path)
+	case *avro.ArraySchema:
+		p := path + "[]"
+		if isKeyValueRecord(t.Items()) {
+			r.setProp(t.Props(), logicalTypeProp, mapLogicalType)
+		} else if id, ok := r.elems[p]; ok {
+			r.setProp(t.Props(), elementIDProp, id)
+		}
+		r.walk(t.Items(), p)
+	}
+}
+
+// idFor is the id the specification gives a field, or the table's own when
+// the field is a partition value.
+func (r *schemaRepair) idFor(parent, name, path string) any {
+	if parent == partitionPath {
+		if id, ok := r.partition[name]; ok {
+			return id
+		}
+		return nil
+	}
+	if id, ok := r.ids[path]; ok {
+		return id
+	}
+	return nil
+}
+
+// setProp adds a property that is not there. One already written is the
+// writer's own statement and is left alone.
+func (r *schemaRepair) setProp(props map[string]any, key string, value any) {
+	if value == nil || props == nil {
+		return
+	}
+	if _, has := props[key]; has {
+		return
+	}
+	props[key] = value
+	r.added++
+}
+
+// isKeyValueRecord reports whether a schema is the record Iceberg writes one
+// entry of a non-string-keyed map as.
+func isKeyValueRecord(s avro.Schema) bool {
+	rec, ok := s.(*avro.RecordSchema)
+	if !ok {
+		ref, isRef := s.(*avro.RefSchema)
+		if !isRef {
+			return false
+		}
+		rec, ok = ref.Schema().(*avro.RecordSchema)
+		if !ok {
+			return false
+		}
+	}
+	fields := rec.Fields()
+	return len(fields) == 2 && fields[0].Name() == "key" && fields[1].Name() == "value"
+}
+
+// Row lineage, which format version 3 gives every row and version 2 has
+// never had.
+//
+// A v3 table refuses a snapshot whose data files carry no first_row_id
+// ("Iceberg tables in V3 and above must have firstRowId in data files"), and
+// a replica of a v2 table is exactly that: its manifests were written before
+// row lineage existed. The specification's own answer is inheritance — a data
+// file whose first_row_id is null takes it from the manifest that added it —
+// so what the copy has to supply is one field per manifest in the manifest
+// list, not one per data file.
+const (
+	manifestFirstRowIDField   = "first_row_id" // manifest_file, id 520
+	manifestFirstRowIDFieldID = 520
+	referencedDataFileField   = "referenced_data_file" // data_file, id 143
+	referencedDataFileFieldID = 143
+)
+
+// SetManifestRowIDs gives each entry of a manifest list the row id its
+// manifest's rows begin at, adding the field when the source's schema — being
+// a version 2 schema — does not have it.
+//
+// rowIDs is keyed by the manifest paths as the source wrote them, which is
+// what the records still hold when this is applied.
+func (f *AvroFile) SetManifestRowIDs(rowIDs map[string]int64) error {
+	if len(rowIDs) == 0 {
+		return nil
+	}
+	if err := f.addField("", map[string]any{
+		"name": manifestFirstRowIDField, "type": []any{"null", "long"},
+		"default": nil, fieldIDProp: manifestFirstRowIDFieldID}); err != nil {
+		return err
+	}
+	for _, rec := range f.Records {
+		entry, ok := rec.(map[string]any)
+		if !ok {
+			continue
+		}
+		path, _ := entry["manifest_path"].(string)
+		if id, known := rowIDs[path]; known {
+			entry[manifestFirstRowIDField] = id
+		} else if _, has := entry[manifestFirstRowIDField]; !has {
+			entry[manifestFirstRowIDField] = nil
+		}
+	}
+	return nil
+}
+
+// SetDeleteReferencedFile names, on every delete entry of a manifest, a data
+// file the deletes apply to.
+//
+// Unity Catalog reads that field on any delete file in a version 3 table and
+// refuses the commit when it is absent ("Can not create a Path from a null
+// string"). For a position delete it is the file the positions are in. For an
+// equality delete — which matches by value and belongs to no single file —
+// there is no such file, and what is written here is one of the snapshot's
+// own; measured against Databricks, the deletes are applied to every data
+// file regardless of what it says, but the specification's meaning of the
+// field is narrower than that and this is the one place a replica states
+// something it cannot know.
+func (f *AvroFile) SetDeleteReferencedFile(dataFile string) error {
+	if dataFile == "" {
+		return nil
+	}
+	deletes := false
+	for _, rec := range f.Records {
+		if df, ok := field(rec, "data_file").(map[string]any); ok && asInt64(df["content"]) != 0 {
+			deletes = true
+			break
+		}
+	}
+	if !deletes {
+		return nil
+	}
+	if err := f.addField("data_file", map[string]any{
+		"name": referencedDataFileField, "type": []any{"null", "string"},
+		"default": nil, fieldIDProp: referencedDataFileFieldID}); err != nil {
+		return err
+	}
+	for _, rec := range f.Records {
+		df, ok := field(rec, "data_file").(map[string]any)
+		if !ok {
+			continue
+		}
+		if asInt64(df["content"]) == 0 {
+			if _, has := df[referencedDataFileField]; !has {
+				df[referencedDataFileField] = nil
+			}
+			continue
+		}
+		if existing, _ := df[referencedDataFileField].(string); existing == "" {
+			df[referencedDataFileField] = dataFile
+		}
+	}
+	return nil
+}
+
+// addField adds one field to a record of the file's schema — the root record
+// when path is empty, or the record held by the named field of the root — and
+// leaves the schema alone when it is already there.
+//
+// Done through the schema's own JSON rather than by building one: that is the
+// form the schema is written in, it keeps every annotation the specification
+// fixes, and it needs no agreement with whatever the source's writer chose to
+// spell. The re-parse is given a cache of its own, so a record name this
+// process has seen in another file cannot be resolved to that file's schema.
+func (f *AvroFile) addField(path string, field map[string]any) error {
+	doc, err := json.Marshal(f.Schema)
+	if err != nil {
+		return fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	var root map[string]any
+	if err := json.Unmarshal(doc, &root); err != nil {
+		return fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	record := root
+	if path != "" {
+		found, ok := recordOfField(root, path)
+		if !ok {
+			return fmt.Errorf("iceberg: avro schema has no record at %q", path)
+		}
+		record = found
+	}
+	fields, _ := record["fields"].([]any)
+	for _, existing := range fields {
+		if m, ok := existing.(map[string]any); ok && m["name"] == field["name"] {
+			return nil
+		}
+	}
+	record["fields"] = append(fields, map[string]any(field))
+	edited, err := json.Marshal(root)
+	if err != nil {
+		return fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	schema, err := avro.ParseBytesWithCache(edited, "", &avro.SchemaCache{})
+	if err != nil {
+		return fmt.Errorf("iceberg: avro schema: %w", err)
+	}
+	f.Schema = schema
+	return nil
+}
+
+// recordOfField finds the record a named field of the root record holds,
+// through the union a nullable field is written as.
+func recordOfField(root map[string]any, name string) (map[string]any, bool) {
+	fields, _ := root["fields"].([]any)
+	for _, raw := range fields {
+		f, ok := raw.(map[string]any)
+		if !ok || f["name"] != name {
+			continue
+		}
+		return recordOfType(f["type"])
+	}
+	return nil, false
+}
+
+func recordOfType(typ any) (map[string]any, bool) {
+	switch t := typ.(type) {
+	case map[string]any:
+		if t["type"] == "record" {
+			return t, true
+		}
+	case []any:
+		for _, inner := range t {
+			if rec, ok := recordOfType(inner); ok {
+				return rec, true
+			}
+		}
 	}
 	return nil, false
 }

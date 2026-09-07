@@ -297,3 +297,127 @@ func TestPlacedReplicaWithANameMappingStampsNothing(t *testing.T) {
 		t.Fatalf("a replica with a name mapping asked for field ids: %v", rep.fieldIDs)
 	}
 }
+
+// A source whose snapshots carry row-level deletes needs a replica that
+// admits them: Iceberg has allowed delete files since v2, and a catalog that
+// places its own tables may want more (Unity answers "Iceberg delete files
+// are not supported with format version < 3"). A source that has never had
+// one says nothing and takes whatever the catalog makes.
+func TestReplicaFormatVersionFollowsTheSourcesDeleteFiles(t *testing.T) {
+	plain, err := iceberg.ParseMetadata([]byte(glueSourceMetadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := replicaFormatVersion(plain); v != 0 {
+		t.Fatalf("a source with no delete files asked for format version %d, want the catalog's own", v)
+	}
+	request, err := createRequest("branch", plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, has := request["properties"]; has {
+		t.Fatalf("a source with no delete files sent properties: %v", request["properties"])
+	}
+	withDeletes, err := iceberg.ParseMetadata([]byte(strings.Replace(glueSourceMetadata,
+		`"snapshots": []`,
+		`"snapshots": [{"snapshot-id":1,"sequence-number":1,"timestamp-ms":1,"manifest-list":"s3://lake/m.avro",
+		  "summary":{"operation":"delete","added-equality-delete-files":"1","total-delete-files":"1"}}]`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := replicaFormatVersion(withDeletes); v != deleteFilesFormatVersion {
+		t.Fatalf("a source with delete files asked for format version %d, want %d", v, deleteFilesFormatVersion)
+	}
+	request, err = createRequest("customer_dim", withDeletes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	props, _ := request["properties"].(map[string]string)
+	if props[formatVersionProp] != "3" {
+		t.Fatalf("the create request asks for %v", request["properties"])
+	}
+	// And nothing else rides along with it.
+	if len(props) != 1 {
+		t.Fatalf("the create request carries more than the format version: %v", props)
+	}
+}
+
+// A position delete file's columns are file_path and pos, whose ids the
+// specification reserves; an equality delete file's are the table's own,
+// because it names the rows it closes by their values.
+func TestDeleteFilesAreNamedByTheRightIDs(t *testing.T) {
+	rep := &replica{fieldIDs: map[string]int{"customer_id": 1, "is_current": 2}}
+	if got := rep.idsFor(iceberg.DataFile{Content: 0}); got["customer_id"] != 1 {
+		t.Fatalf("a data file: %v", got)
+	}
+	if got := rep.idsFor(iceberg.DataFile{Content: 2}); got["customer_id"] != 1 {
+		t.Fatalf("an equality delete file: %v", got)
+	}
+	got := rep.idsFor(iceberg.DataFile{Content: 1})
+	if got["file_path"] != iceberg.DeleteFilePathFieldID || got["pos"] != iceberg.DeletePosFieldID {
+		t.Fatalf("a position delete file: %v", got)
+	}
+	if _, has := got["customer_id"]; has {
+		t.Fatalf("a position delete file was offered the table's columns: %v", got)
+	}
+	// A replica that names its columns some other way stamps nothing at all.
+	none := &replica{}
+	for _, content := range []int{0, 1, 2} {
+		if none.idsFor(iceberg.DataFile{Content: content}) != nil {
+			t.Fatalf("a replica with a name mapping asked to stamp content %d", content)
+		}
+	}
+}
+
+// Row ids are handed out once. A manifest the snapshot adds takes a range as
+// wide as the rows it adds; one carried over from an earlier snapshot keeps
+// the range it was given then, so the same file means the same rows in every
+// snapshot that names it.
+func TestRowIDsAreHandedOutOncePerManifest(t *testing.T) {
+	rep := &replica{rowLineage: true, manifestRowID: map[string]int64{}, rowRanges: map[int64]RowRange{}}
+	first := []iceberg.ManifestFile{{Path: "s3://lake/m1.avro", AddedSnapshotID: 1, AddedRows: 60}}
+	ids := rep.assignRowIDs(iceberg.Snapshot{ID: 1}, first)
+	if ids["s3://lake/m1.avro"] != 0 || rep.rowRanges[1] != (RowRange{First: 0, Added: 60}) {
+		t.Fatalf("first snapshot: ids %v range %+v", ids, rep.rowRanges[1])
+	}
+	// The next snapshot carries that manifest and adds one of its own.
+	second := []iceberg.ManifestFile{
+		{Path: "s3://lake/m1.avro", AddedSnapshotID: 1, AddedRows: 60},
+		{Path: "s3://lake/m2.avro", AddedSnapshotID: 2, AddedRows: 40},
+	}
+	ids = rep.assignRowIDs(iceberg.Snapshot{ID: 2}, second)
+	if ids["s3://lake/m1.avro"] != 0 {
+		t.Fatalf("a carried-over manifest was moved to %d", ids["s3://lake/m1.avro"])
+	}
+	if ids["s3://lake/m2.avro"] != 60 {
+		t.Fatalf("the new manifest begins at %d, want 60", ids["s3://lake/m2.avro"])
+	}
+	if rep.rowRanges[2] != (RowRange{First: 60, Added: 40}) {
+		t.Fatalf("second snapshot claims %+v", rep.rowRanges[2])
+	}
+	// What the snapshots claim and what the manifests were given are the same
+	// arithmetic: nothing overlaps and nothing is skipped.
+	if rep.nextRowID != 100 {
+		t.Fatalf("the replica's next row id is %d, want 100", rep.nextRowID)
+	}
+}
+
+// A replica below format version 3 counts no rows at all, and nothing about
+// its manifests changes.
+func TestNoRowLineageBelowVersionThree(t *testing.T) {
+	src, err := iceberg.ParseMetadata([]byte(glueSourceMetadata))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := placementOf(loadedTable(t, unityTable))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := (&Replicator{}).placedReplica(&sourceSide{bucket: "lake", scheme: "s3"}, src, p, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.rowLineage || rep.rowRanges != nil {
+		t.Fatalf("a version %d replica counts rows", p.Meta.FormatVersion)
+	}
+}

@@ -70,7 +70,7 @@ type PlacingCatalog interface {
 	// table's schema when the catalog does not hold it yet.
 	Place(ctx context.Context, namespace, table string, src *iceberg.TableMetadata) (p *Placement, created bool, err error)
 	// CommitPlaced moves the replica on by the pending snapshots.
-	CommitPlaced(ctx context.Context, namespace, table string, src *iceberg.TableMetadata, pending []iceberg.Snapshot, rw iceberg.Rewrites) error
+	CommitPlaced(ctx context.Context, namespace, table string, src *iceberg.TableMetadata, pending []iceberg.Snapshot, rw iceberg.Rewrites, rows map[int64]RowRange) error
 }
 
 // Vended is a table's storage as its catalog hands it over: the way in, and
@@ -158,6 +158,11 @@ func createRequest(table string, src *iceberg.TableMetadata) (map[string]any, er
 		return nil, fmt.Errorf("iceberg: schema: %w", err)
 	}
 	request := map[string]any{"name": table, "schema": schemaDoc}
+	if v := replicaFormatVersion(src); v > 0 {
+		// The one property that is not about the source's storage but about
+		// what the replica has to be able to hold.
+		request["properties"] = map[string]string{formatVersionProp: strconv.Itoa(v)}
+	}
 	if spec, ok := defaultOf(src.Raw["partition-specs"], src.Raw["default-spec-id"], "spec-id"); ok {
 		request["partition-spec"] = spec
 	}
@@ -165,6 +170,50 @@ func createRequest(table string, src *iceberg.TableMetadata) (map[string]any, er
 		request["write-order"] = order
 	}
 	return request, nil
+}
+
+// deleteFilesFormatVersion is the format version a replica needs before a
+// catalog that places its own tables will take delete files in it. Iceberg
+// itself has allowed them since v2; Unity Catalog answers "Iceberg delete
+// files are not supported with format version < 3", and a replica that
+// cannot hold what the source has is not a replica.
+const deleteFilesFormatVersion = 3
+
+// formatVersionProp is how a create request asks for one.
+const formatVersionProp = "format-version"
+
+// replicaFormatVersion is the format version to ask the catalog for, or zero
+// to leave the choice to it.
+//
+// Asked of the source's own history: a table whose snapshots have never
+// carried a delete file needs nothing said, and takes whatever the catalog
+// makes by default — which is what every replica made so far has done. One
+// that has carries row-level deletes, and the replica has to be a version
+// that admits them.
+func replicaFormatVersion(src *iceberg.TableMetadata) int {
+	if !hasDeleteFiles(src) {
+		return 0
+	}
+	if src.FormatVersion > deleteFilesFormatVersion {
+		return src.FormatVersion
+	}
+	return deleteFilesFormatVersion
+}
+
+// hasDeleteFiles reports whether any snapshot of the source says it carries
+// row-level deletes. The snapshot summary is the cheap answer — no manifest
+// is read to find out — and a summary that counts them is written by every
+// engine that makes them.
+func hasDeleteFiles(src *iceberg.TableMetadata) bool {
+	for _, s := range src.Snapshots {
+		for _, key := range []string{"total-delete-files", "added-delete-files",
+			"added-equality-delete-files", "added-position-delete-files"} {
+			if n, err := strconv.Atoi(strings.TrimSpace(s.Summary[key])); err == nil && n > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // defaultOf picks the entry of a metadata list whose id field is the one the
@@ -301,7 +350,7 @@ func vendedStore(location string, config map[string]string) (*Vended, error) {
 // first, in a commit of its own, because its id is not known until the
 // catalog answers with it. Locations: every path in the snapshot is the
 // source's, and rw is what makes it the replica's.
-func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, src *iceberg.TableMetadata, pending []iceberg.Snapshot, rw iceberg.Rewrites) error {
+func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, src *iceberg.TableMetadata, pending []iceberg.Snapshot, rw iceberg.Rewrites, rows map[int64]RowRange) error {
 	if len(pending) == 0 {
 		return nil
 	}
@@ -352,6 +401,7 @@ func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, sr
 	if now := time.Now().UnixMilli(); now > clock {
 		clock = now
 	}
+
 	// One snapshot to a commit, and the branch moved with it. A catalog that
 	// owns its metadata writes a metadata file per commit and may take only
 	// one snapshot at a time (Unity Catalog answers 409 "Adding multiple
@@ -373,6 +423,14 @@ func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, sr
 			"snapshot-id": snap.ID, "sequence-number": snap.SequenceNumber, "timestamp-ms": stamp,
 			"manifest-list": rw.Apply(snap.ManifestList), "summary": summary,
 		}
+		// A version 3 snapshot claims a range of row ids: where its rows begin
+		// and how many it adds. The range is the one the copy handed out to
+		// this snapshot's manifests, so what the snapshot claims and what its
+		// manifests say are the same arithmetic.
+		if rng, ok := rows[snap.ID]; ok {
+			doc["first-row-id"] = rng.First
+			doc["added-rows"] = rng.Added
+		}
 		if snap.ParentID != nil {
 			doc["parent-snapshot-id"] = *snap.ParentID
 		}
@@ -393,6 +451,7 @@ func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, sr
 		if committed != nil && committed.LatestTimestampMS() > clock {
 			clock = committed.LatestTimestampMS()
 		}
+
 	}
 	// The schema the source is on now, which is not always the one the
 	// replica was created with: a source that evolved after the replica was

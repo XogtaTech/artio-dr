@@ -165,7 +165,7 @@ func NewGCSClient(cfg GCSConfig) (*GCSClient, error) {
 
 	client.http = cfg.HTTPClient
 	if client.http == nil {
-		client.http = &http.Client{Timeout: 5 * time.Minute}
+		client.http = defaultHTTPClient()
 	}
 	if client.cfg.MaxAttempts <= 0 {
 		client.cfg.MaxAttempts = 5
@@ -846,5 +846,5 @@ func (c *GCSClient) GetStream(ctx context.Context, key string) (io.ReadCloser, e
 		defer resp.Body.Close()
 		return nil, gcsStatusError("GET", key, resp)
 	}
-	return resp.Body, nil
+	return guardStall(resp.Body), nil
 }

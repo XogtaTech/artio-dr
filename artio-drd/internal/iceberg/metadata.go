@@ -28,15 +28,18 @@ type Snapshot struct {
 // TableMetadata is the part of a metadata file a replicator reads. Raw keeps
 // the whole document, so a rewrite touches only what it means to.
 type TableMetadata struct {
-	FormatVersion     int               `json:"format-version"`
-	TableUUID         string            `json:"table-uuid"`
-	Location          string            `json:"location"`
-	CurrentSnapshotID int64             `json:"current-snapshot-id"`
-	LastUpdatedMS     int64             `json:"last-updated-ms"`
-	CurrentSchemaID   int               `json:"current-schema-id"`
-	Schemas           []json.RawMessage `json:"schemas"`
-	Snapshots         []Snapshot        `json:"snapshots"`
-	SnapshotLog       []struct {
+	FormatVersion     int    `json:"format-version"`
+	TableUUID         string `json:"table-uuid"`
+	Location          string `json:"location"`
+	CurrentSnapshotID int64  `json:"current-snapshot-id"`
+	LastUpdatedMS     int64  `json:"last-updated-ms"`
+	// NextRowID is the row id a format-version 3 table would give the next
+	// row written to it. Absent below v3, where rows have no lineage.
+	NextRowID       *int64            `json:"next-row-id"`
+	CurrentSchemaID int               `json:"current-schema-id"`
+	Schemas         []json.RawMessage `json:"schemas"`
+	Snapshots       []Snapshot        `json:"snapshots"`
+	SnapshotLog     []struct {
 		SnapshotID  int64 `json:"snapshot-id"`
 		TimestampMS int64 `json:"timestamp-ms"`
 	} `json:"snapshot-log"`

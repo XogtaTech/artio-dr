@@ -141,6 +141,20 @@ the catalog's warehouse by namespace and table, so a table's location is
 rewritten to where the target wants it and only the landed data files
 follow the replica prefix (platform demo finding 54).
 
+One thing the same run found in the object stores, which is not about
+Unity at all: every client took `http.Client{Timeout: 5 * time.Minute}`,
+and that deadline covers the whole exchange, the streaming of the body
+included. It is therefore not a timeout on a stalled transfer but a
+ceiling on object size — at a link's rate, any object that takes longer
+than five minutes to move is refused however healthily it is moving, and
+moving exactly those objects is what the daemon is for. A 1.1 GB
+dimension over a laptop's uplink is what found it. The clients now bound
+being *stuck* instead (`internal/cloud/http.go`): how long a connection
+may take to establish, how long the server may take to answer with a
+header, and — for a streamed body — how long it may go without
+delivering a byte, a timer every byte resets. Past that, the operation's
+own context is what ends it.
+
 Not yet: streaming copies — each object is read and written whole, so a
 pod must ask for what its workers hold (platform demo finding 56); the
 continuous mode past a first pass (the incremental commit —
@@ -227,12 +241,82 @@ refuses what the others tolerated. A string bound truncated to sixteen
 *bytes* rather than sixteen code points is not valid UTF-8, and
 Databricks refuses the whole commit with `[ErrorCode: 2012]`, naming
 nothing; the copy cuts a lower bound back to its last whole character
-and raises an upper bound so it still bounds what it bounded. And an
-Avro schema written in Avro's canonical form loses everything the
-specification does not name — `field-id` on every field, `logicalType`
-"map" on the arrays that carry `column_sizes` and the bounds — which a
-reader refuses with "Not a list type: map<int, long>"; rewritten
-manifests now declare the schema in full, on every target.
+and raises an upper bound so it still bounds what it bounded.
+
+And the manifest's own schema. A manifest is not an Avro file whose
+schema its writer chose: the Iceberg specification fixes it field by
+field, and much of what it fixes lives in the properties Avro's
+*canonical* form is defined to drop — `field-id` on every field,
+`element-id` on every list, and `logicalType: "map"` on the arrays of
+key/value records that carry `column_sizes`, `value_counts`,
+`null_value_counts`, `nan_value_counts` and the two bounds. A writer that
+renders the schema in canonical form leaves a manifest every Go reader
+tolerates and Iceberg on the JVM refuses: "Not a list type: map<int,
+long>", and the commit that names it is refused whole. The demo's own
+lake holds both kinds *in the same table* — the manifests written before
+a change of writer carry everything, the later ones carry none of it —
+which is why a replica can commit its first seven snapshots and stop on
+the eighth, and why a table whose manifests all predate the change
+replicates without complaint.
+
+So the schema is written from the specification rather than from whatever
+arrived (`internal/iceberg/manifest.go`): every annotation the
+specification fixes is put back where the source left it out, and one the
+source did state is never overwritten. The ids are not remembered from
+the specification but checked against it — a test walks a manifest and a
+manifest list that a writer wrote in full and asserts that what would be
+restored is exactly what those files already carry, no more and none
+different. The one place the specification does not fix an id is a data
+file's partition values, whose ids are the table's own; those come from
+the partition spec the manifest carries in its own metadata. Repaired,
+a manifest that arrived with one field id and no logical types leaves
+carrying the same thirty-four ids, six logical types and two element ids
+as the well-formed manifest beside it.
+
+## Delete files, and what version 3 asks in return (2026-09-07)
+
+A table whose snapshots carry row-level deletes cannot be replicated into
+Unity at the version the source is: "Iceberg delete files are not
+supported with format version < 3". Unity *will* create a managed table at
+version 3 — `properties: {"format-version": "3"}` on the create request,
+and the table it answers with says 3 — and it will take a version 2
+history into it, but version 3 asks for something version 2 never had.
+
+**Row lineage.** A version 3 table gives every row an id, and refuses a
+snapshot without one: first "Cannot add a snapshot: first-row-id is
+null", then "Invalid added-rows (required when first-row-id is set)",
+then "Iceberg tables in V3 and above must have firstRowId in data files".
+That last one is not about delete files at all — a table with none,
+created at version 3, is refused in exactly the same words, which is what
+isolates it as a property of the version rather than of the deletes. The
+specification's own answer is inheritance: a data file whose
+`first_row_id` is null takes it from the manifest that added it. So the
+copy supplies one field per manifest in the manifest list, not one per
+data file, and the replica does the counting — each manifest a snapshot
+adds takes a range as wide as the rows it adds, a manifest carried over
+keeps the range it was given, and what the snapshot claims and what its
+manifests say are the same arithmetic.
+
+**A referenced data file.** Unity reads `referenced_data_file` on every
+delete entry of a version 3 table and refuses the commit when it is not
+there ("Can not create a Path from a null string"). For a position delete
+that field is honest — it is the file the positions are in. For an
+*equality* delete, which matches by value and belongs to no single file,
+there is no such file, and what the copy writes there is one of the
+snapshot's own data files. This is the one place a replica states
+something it cannot know, and it is worth knowing how far it is trusted:
+pointed deliberately at a data file the deletes do not target, Databricks
+still applied every delete and the row count was still exactly the
+source's. It requires the field; it does not prune by it. If that ever
+changes, a replica would silently lose deletes, and this is the line to
+revisit.
+
+Proven against the platform demo, 2026-09-07: `silver.customer_dim` — the
+SCD2 dimension, 23 snapshots, 1.31 GB, eleven equality delete files —
+replicated from Glue over S3 into a Unity managed table at version 3 in
+5m37s, and read back through Databricks SQL at 11,026,199 rows, which is
+exactly what the source's own manifests say it holds (12,052,398 rows of
+data less 1,026,199 rows of deletes).
 
 Proven against the platform demo, 2026-09-07: `snook_demo.branch` on
 Glue over S3 — four snapshots, two schemas, a partition spec, files
