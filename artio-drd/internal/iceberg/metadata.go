@@ -5,8 +5,11 @@
 package iceberg
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 )
@@ -29,6 +32,7 @@ type TableMetadata struct {
 	TableUUID         string            `json:"table-uuid"`
 	Location          string            `json:"location"`
 	CurrentSnapshotID int64             `json:"current-snapshot-id"`
+	LastUpdatedMS     int64             `json:"last-updated-ms"`
 	CurrentSchemaID   int               `json:"current-schema-id"`
 	Schemas           []json.RawMessage `json:"schemas"`
 	Snapshots         []Snapshot        `json:"snapshots"`
@@ -36,12 +40,57 @@ type TableMetadata struct {
 		SnapshotID  int64 `json:"snapshot-id"`
 		TimestampMS int64 `json:"timestamp-ms"`
 	} `json:"snapshot-log"`
+	MetadataLog []struct {
+		TimestampMS int64 `json:"timestamp-ms"`
+	} `json:"metadata-log"`
 	Properties map[string]string          `json:"properties"`
 	Raw        map[string]json.RawMessage `json:"-"`
 }
 
-// ParseMetadata reads a metadata file.
-func ParseMetadata(body []byte) (*TableMetadata, error) {
+// Gzipped reports whether a metadata file is compressed, which the property
+// write.metadata.compression-codec makes it and which Unity Catalog makes
+// every one of its own (they are named .gz.metadata.json).
+func Gzipped(body []byte) bool {
+	return len(body) > 2 && body[0] == 0x1f && body[1] == 0x8b
+}
+
+// PlainMetadata is a metadata file's JSON, decompressed if it was compressed.
+func PlainMetadata(body []byte) ([]byte, error) {
+	if !Gzipped(body) {
+		return body, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: %w", err)
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: %w", err)
+	}
+	return out, nil
+}
+
+// GzipMetadata compresses a metadata file the way a compressed one arrived,
+// so a copy of one keeps the name it has and stays readable under it.
+func GzipMetadata(body []byte) ([]byte, error) {
+	var out bytes.Buffer
+	zw := gzip.NewWriter(&out)
+	if _, err := zw.Write(body); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// ParseMetadata reads a metadata file, compressed or not.
+func ParseMetadata(raw []byte) (*TableMetadata, error) {
+	body, err := PlainMetadata(raw)
+	if err != nil {
+		return nil, err
+	}
 	var m TableMetadata
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("iceberg: metadata: %w", err)
@@ -156,4 +205,147 @@ func (rs Rewrites) RewriteJSON(body []byte) []byte {
 		text = strings.ReplaceAll(text, fmt.Sprintf("\x00rw%d\x00", i), r.To)
 	}
 	return []byte(text)
+}
+
+// SchemaField is one top-level column of a schema, as a replica has to match
+// it: the id that names it in a data file, the name, whether it is required
+// and what it holds.
+type SchemaField struct {
+	ID       int             `json:"id"`
+	Name     string          `json:"name"`
+	Required bool            `json:"required"`
+	Type     json.RawMessage `json:"type"`
+}
+
+// SchemaFields reads the columns of a schema document.
+func SchemaFields(raw json.RawMessage) ([]SchemaField, error) {
+	var doc struct {
+		Fields []SchemaField `json:"fields"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("iceberg: schema: %w", err)
+	}
+	return doc.Fields, nil
+}
+
+// FieldIDs is the id a schema gives each of its top-level columns, which is
+// what a data file has to carry for a catalog that reads columns by id.
+func FieldIDs(raw json.RawMessage) (map[string]int, error) {
+	fields, err := SchemaFields(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(fields))
+	for _, f := range fields {
+		out[f.Name] = f.ID
+	}
+	return out, nil
+}
+
+// SchemaFingerprint is what makes two schemas the same schema across two
+// catalogs. Schema ids are the catalog's own — a replica's are assigned as
+// it takes each schema, and need not be the source's — so a snapshot's
+// schema has to be found in the replica by what it says rather than by the
+// number the source filed it under.
+func SchemaFingerprint(raw json.RawMessage) (string, error) {
+	fields, err := SchemaFields(raw)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, f := range fields {
+		var typ any
+		if err := json.Unmarshal(f.Type, &typ); err != nil {
+			return "", fmt.Errorf("iceberg: schema: %w", err)
+		}
+		// Through any, so a type written as an object comes back with its
+		// keys in one order whichever order the catalog wrote them in.
+		canonical, err := json.Marshal(typ)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "%d\x1f%s\x1f%t\x1f%s\x1e", f.ID, f.Name, f.Required, canonical)
+	}
+	return b.String(), nil
+}
+
+// SchemaIDOf is the id under which a metadata document files a schema with
+// the given fingerprint.
+func (m *TableMetadata) SchemaIDOf(fingerprint string) (int, bool) {
+	for _, raw := range m.Schemas {
+		got, err := SchemaFingerprint(raw)
+		if err != nil || got != fingerprint {
+			continue
+		}
+		var probe struct {
+			SchemaID int `json:"schema-id"`
+		}
+		if json.Unmarshal(raw, &probe) == nil {
+			return probe.SchemaID, true
+		}
+	}
+	return 0, false
+}
+
+// LatestTimestampMS is the most recent moment the table records, over its
+// last update, its snapshots and the two logs. A catalog that keeps its own
+// metadata may refuse an update stamped before it.
+func (m *TableMetadata) LatestTimestampMS() int64 {
+	latest := m.LastUpdatedMS
+	for _, s := range m.Snapshots {
+		if s.TimestampMS > latest {
+			latest = s.TimestampMS
+		}
+	}
+	for _, e := range m.SnapshotLog {
+		if e.TimestampMS > latest {
+			latest = e.TimestampMS
+		}
+	}
+	for _, e := range m.MetadataLog {
+		if e.TimestampMS > latest {
+			latest = e.TimestampMS
+		}
+	}
+	return latest
+}
+
+// WithoutProperties returns a metadata document with the named table
+// properties taken out, or the document itself when it has none of them.
+//
+// A table's write.data.path and write.metadata.path say where that table's
+// files are kept, and a replica's are somewhere else: the replicator has just
+// decided where. Carrying them over would point a later writer back at the
+// source's storage, and a catalog may refuse them outright — BigLake answers
+// "Setting 'write.data.path' is not allowed for catalogs in this project" to
+// a table registered with one.
+func WithoutProperties(body []byte, names ...string) ([]byte, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: %w", err)
+	}
+	raw, ok := doc["properties"]
+	if !ok {
+		return body, nil
+	}
+	var props map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &props); err != nil {
+		return nil, fmt.Errorf("iceberg: metadata: %w", err)
+	}
+	found := false
+	for _, name := range names {
+		if _, has := props[name]; has {
+			delete(props, name)
+			found = true
+		}
+	}
+	if !found {
+		return body, nil
+	}
+	edited, err := json.Marshal(props)
+	if err != nil {
+		return nil, err
+	}
+	doc["properties"] = edited
+	return json.Marshal(doc)
 }

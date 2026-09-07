@@ -146,8 +146,110 @@ pod must ask for what its workers hold (platform demo finding 56); the
 continuous mode past a first pass (the incremental commit —
 add-snapshot, set-snapshot-ref — is written, not yet exercised by a day
 landing after the replica exists); snapshot expiry following the primary;
-ZooKeeper-held state and leadership; a REST or Glue *target* other than
-BigLake; the reverse direction. Each is the same shape as what exists.
+ZooKeeper-held state and leadership. Each is the same shape as what
+exists.
+
+## A catalog that owns its tables (2026-09-07)
+
+Every target above works the same way: the replicator picks the
+directory, writes a metadata file beside the data, and hands the catalog
+that file to register. Databricks Unity Catalog does not work that way,
+and a managed Iceberg table there is the first target that had to be
+asked rather than told. Five things follow, and none of them is decided
+by the catalog's name — each is asked of the catalog or of the table, so
+a second catalog of the same shape needs no second case and every target
+that registers goes on registering.
+
+**Created, not registered.** A REST server lists the calls it serves in
+its config response. Unity lists everything but
+`POST /v1/{prefix}/namespaces/{namespace}/register`: a managed table is
+the catalog's own, it assigns the storage and it writes the metadata, so
+foreign metadata could only ever be attached read-only. A server that
+lists the endpoints and not that one gets the replica created from the
+source table's current schema, partition spec and sort order
+(`internal/icebergrepl/placed.go`); a server that lists nothing is
+registered to, as before.
+
+**No properties travel.** The source's properties describe a lake the
+replica is not in. `schema.name-mapping.default` in particular is one
+Unity refuses outright — on creation and on commit alike — and one the
+replica does not need, because its files are given field ids instead.
+
+**Two directories, not one.** The table says where its files go and the
+answers differ: Unity reports `location` as the metadata subtree, ending
+`/_iceberg`, and `write.data.path` as the table directory. A commit
+naming data under the metadata subtree is refused. So the replica gets
+two rewrite rules — the source's `metadata/` subtree to the table's
+metadata directory, and everything else the table names, including the
+landed files outside its own directory, beneath the table's data
+directory, keeping its key so the same file lands in the same place on
+every pass.
+
+**And the way in is the catalog's.** Unity's managed container is closed
+to the principal that holds the catalog credential; the load reply
+carries a SAS scoped to that one table's directory, good for about an
+hour. `store: {kind: catalog}` says the deployment has no store of its
+own for that side and the table's own reply is the way in. Either side
+may say it: a table read *out* of Unity is reached the same way.
+
+**Field ids in the data files.** A reader names a data file's columns by
+the Iceberg field ids in its Parquet schema or, for a file that has
+none, through the table's name mapping. Files written against a Glue
+table carry no ids, and a replica with no name mapping has no other way
+to name them: the commit is still accepted and then every query fails
+with "Spark read schema expects field Ids, but Parquet file schema
+doesn't contain any field Ids". So a replica with no name mapping has
+each Parquet file stamped as it streams (`internal/iceberg/parquet.go`):
+the file is copied byte for byte and a corrected footer — the Thrift
+`FileMetaData`, with `field_id` on every column — is appended after the
+one it arrived with, which is the footer a reader finds when it seeks
+back from the end. Every page, row-group offset and statistic stays
+exactly as the source wrote it, which is what keeps the copied manifest
+true; the length changes, so the manifest's `file_size_in_bytes` is
+corrected to match. Flat schemas only: a nested column's leaves have no
+name in the file that says which id is which, and a wrong id names a
+different column silently, so the case is refused rather than guessed.
+
+The commit itself is replayed rather than folded: a catalog that writes
+its own metadata writes a file per commit, may take only one snapshot at
+a time (Unity answers 409 to two), and refuses an update stamped before
+the last one it wrote — and a replica is always made after the snapshots
+it is catching up with. So the snapshots go one to a commit with the
+branch moved each time, a snapshot that predates the replica is stamped
+just after whatever the replica last recorded, and the moment it actually
+happened is kept in the summary as `artio-dr.source-timestamp-ms`. The
+schema each names is found in the replica by what the schema says rather
+than by the number the source filed it under, because the ids are the
+catalog's to assign.
+
+Two repairs came with it, because a catalog that reads what it is given
+refuses what the others tolerated. A string bound truncated to sixteen
+*bytes* rather than sixteen code points is not valid UTF-8, and
+Databricks refuses the whole commit with `[ErrorCode: 2012]`, naming
+nothing; the copy cuts a lower bound back to its last whole character
+and raises an upper bound so it still bounds what it bounded. And an
+Avro schema written in Avro's canonical form loses everything the
+specification does not name — `field-id` on every field, `logicalType`
+"map" on the arrays that carry `column_sizes` and the bounds — which a
+reader refuses with "Not a list type: map<int, long>"; rewritten
+manifests now declare the schema in full, on every target.
+
+Proven against the platform demo, 2026-09-07: `snook_demo.branch` on
+Glue over S3 — four snapshots, two schemas, a partition spec, files
+landed outside the table directory — replicated into
+`snook_demo_dbx.probe.branch`, a Unity managed table, and read back
+through the catalog, through `snook-etl` over Unity's Iceberg REST
+endpoint (60 rows), and through Databricks SQL, at the head and at an
+earlier version. And the reverse: `snook_demo_dbx.precheck.branch`, a
+Unity managed table, replicated out to BigLake over GCS and loaded there
+— the register path, unchanged, from a source whose catalog owns its
+storage and vends the way into it. That direction taught two more:
+a metadata file may arrive compressed (every one Unity writes is, and is
+named `.gz.metadata.json`), so it is read through gzip and the copy is
+compressed again under the name it keeps; and the source's
+`write.data.path` and `write.metadata.path` say where the *source's*
+files are kept, so they are left out of the copy — the replica's files
+are where this run put them, and BigLake refuses the property outright.
 
 ## Configuration
 
@@ -172,12 +274,18 @@ target:
     tableLayout: "{ns}/{table}"
   store: {kind: gcs, bucket: lake-replica, prefix: replica}
   namespaceSuffix: _replica
+  # namespaceMap renames a namespace outright, for the ones whose name on
+  # the other side is not the source's with a suffix:
+  # namespaceMap: {snook_demo: probe}
 stateFile: /var/lib/artio/iceberg-state.json
 pollIntervalMs: 60000
 copyWorkers: 8
 ```
 
-Store kinds are `s3`, `gcs`, `azure` and `local`. An Azure store names the
+Store kinds are `s3`, `gcs`, `azure`, `local` and `catalog`. `catalog` is
+the absence of a store of one's own: the catalog owns its tables'
+storage and hands out the credentials for it with each table, which is
+how a Unity Catalog managed table is reached in either direction. An Azure store names the
 storage account and the container (the ADLS filesystem); its locations are
 `abfss://<container>@<account>.dfs.core.windows.net/...`, and `bucket` is
 derived as that host, so it need not be spelled out — set it only for a
@@ -194,6 +302,25 @@ store:
   clientSecret: ${AZURE_CLIENT_SECRET}   # or accountKey / sasToken
   prefix: replica
 ```
+
+A Databricks Unity Catalog target names the workspace host and the
+catalog as its warehouse, and takes no store of its own:
+
+```yaml
+target:
+  catalog:
+    kind: databricks
+    uri: adb-0000000000000000.0.azuredatabricks.net
+    warehouse: my_catalog
+    clientId: ${AZURE_CLIENT_ID}
+    clientSecret: ${AZURE_CLIENT_SECRET}
+    tokenUrl: https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token
+    scope: 2ff814a6-3304-4ab8-85cb-cd0e6f879c1d/.default
+  store: {kind: catalog}
+```
+
+`location` and `tableLayout` are not read for such a target: the catalog
+places its own tables and says where their files go.
 
 Catalog kinds are `glue`, `rest`, `biglake`, `databricks` and `snowflake`.
 A self-hosted REST catalog — Polaris, or any server of the specification —

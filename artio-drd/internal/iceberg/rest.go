@@ -29,8 +29,19 @@ type RESTCatalog struct {
 	Headers   map[string]string
 	HTTP      *http.Client
 
-	prefix string
-	ready  bool
+	prefix    string
+	ready     bool
+	endpoints map[string]bool // what the server said it serves, when it said
+}
+
+// LoadedTable is what a catalog answers about one table: where its current
+// metadata is, what that metadata says, and whatever the server hands over
+// with it — for a catalog that owns its tables' storage, the credentials for
+// reaching that storage travel here and nowhere else.
+type LoadedTable struct {
+	MetadataLocation string
+	Metadata         *TableMetadata
+	Config           map[string]string
 }
 
 // ErrNotFound is a table or namespace the catalog does not have.
@@ -52,7 +63,7 @@ func (c *RESTCatalog) client() *http.Client {
 }
 
 func (c *RESTCatalog) do(ctx context.Context, method, path string, body any, out any) (int, error) {
-	if !c.ready && path != "/v1/config" {
+	if !c.ready && !strings.HasPrefix(path, "/v1/config") {
 		if err := c.configure(ctx); err != nil {
 			return 0, err
 		}
@@ -68,7 +79,7 @@ func (c *RESTCatalog) do(ctx context.Context, method, path string, body any, out
 		reader = bytes.NewReader(raw)
 	}
 	u := strings.TrimSuffix(c.URI, "/") + path
-	if strings.HasPrefix(path, "/v1/") && path != "/v1/config" && c.prefix != "" {
+	if strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/v1/config") && c.prefix != "" {
 		u = strings.TrimSuffix(c.URI, "/") + "/v1/" + c.prefix + strings.TrimPrefix(path, "/v1")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
@@ -118,6 +129,9 @@ func (c *RESTCatalog) do(ctx context.Context, method, path string, body any, out
 }
 
 func (c *RESTCatalog) configure(ctx context.Context) error {
+	if c.ready {
+		return nil
+	}
 	path := "/v1/config"
 	if c.Warehouse != "" {
 		path += "?warehouse=" + url.QueryEscape(c.Warehouse)
@@ -125,6 +139,7 @@ func (c *RESTCatalog) configure(ctx context.Context) error {
 	var reply struct {
 		Overrides map[string]string `json:"overrides"`
 		Defaults  map[string]string `json:"defaults"`
+		Endpoints []string          `json:"endpoints"`
 	}
 	c.ready = true // the config call itself must not recurse
 	if _, err := c.do(ctx, http.MethodGet, path, nil, &reply); err != nil {
@@ -136,30 +151,72 @@ func (c *RESTCatalog) configure(ctx context.Context) error {
 	} else if p := reply.Defaults["prefix"]; p != "" {
 		c.prefix = strings.Trim(p, "/")
 	}
+	if len(reply.Endpoints) > 0 {
+		c.endpoints = map[string]bool{}
+		for _, e := range reply.Endpoints {
+			c.endpoints[strings.Join(strings.Fields(e), " ")] = true
+		}
+	}
 	return nil
+}
+
+// registerEndpoint is the call that attaches a metadata file the caller
+// wrote to a table of the catalog's.
+const registerEndpoint = "POST /v1/{prefix}/namespaces/{namespace}/register"
+
+// RegistersTables reports whether the server will take a table registered
+// from a metadata file.
+//
+// A server that lists the endpoints it serves is taken at its word: Unity
+// Catalog lists every call it has and not that one, because a managed table
+// is the catalog's own — it assigns the storage and it writes the metadata,
+// and foreign metadata could only ever be attached read-only. A server that
+// lists nothing is assumed to register, which is what every catalog this has
+// replicated to so far does.
+func (c *RESTCatalog) RegistersTables(ctx context.Context) (bool, error) {
+	if err := c.configure(ctx); err != nil {
+		return false, err
+	}
+	if c.endpoints == nil {
+		return true, nil
+	}
+	return c.endpoints[registerEndpoint], nil
 }
 
 func nsPath(namespace string) string {
 	return url.PathEscape(strings.ReplaceAll(namespace, ".", "\x1f"))
 }
 
-// LoadTable returns the table's metadata location and its metadata.
-func (c *RESTCatalog) LoadTable(ctx context.Context, namespace, table string) (string, *TableMetadata, error) {
+// LoadTable returns everything the catalog says about one table.
+func (c *RESTCatalog) LoadTable(ctx context.Context, namespace, table string) (*LoadedTable, error) {
+	return c.tableReply(ctx, http.MethodGet, "/v1/namespaces/"+nsPath(namespace)+"/tables/"+url.PathEscape(table), nil)
+}
+
+// CreateTable makes a table the catalog then owns: it assigns the storage,
+// writes the first metadata file and answers with both, along with whatever
+// credentials reaching that storage needs. This is the only way a replica
+// lands in a catalog that will not register one.
+func (c *RESTCatalog) CreateTable(ctx context.Context, namespace string, request map[string]any) (*LoadedTable, error) {
+	return c.tableReply(ctx, http.MethodPost, "/v1/namespaces/"+nsPath(namespace)+"/tables", request)
+}
+
+func (c *RESTCatalog) tableReply(ctx context.Context, method, path string, body any) (*LoadedTable, error) {
 	var reply struct {
-		MetadataLocation string          `json:"metadata-location"`
-		Metadata         json.RawMessage `json:"metadata"`
+		MetadataLocation string            `json:"metadata-location"`
+		Metadata         json.RawMessage   `json:"metadata"`
+		Config           map[string]string `json:"config"`
 	}
-	if _, err := c.do(ctx, http.MethodGet, "/v1/namespaces/"+nsPath(namespace)+"/tables/"+url.PathEscape(table), nil, &reply); err != nil {
-		return "", nil, err
+	if _, err := c.do(ctx, method, path, body, &reply); err != nil {
+		return nil, err
 	}
-	var meta *TableMetadata
+	out := &LoadedTable{MetadataLocation: reply.MetadataLocation, Config: reply.Config}
 	if len(reply.Metadata) > 0 {
 		var err error
-		if meta, err = ParseMetadata(reply.Metadata); err != nil {
-			return "", nil, err
+		if out.Metadata, err = ParseMetadata(reply.Metadata); err != nil {
+			return nil, err
 		}
 	}
-	return reply.MetadataLocation, meta, nil
+	return out, nil
 }
 
 // EnsureNamespace creates the namespace when the catalog lacks it.

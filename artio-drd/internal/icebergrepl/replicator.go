@@ -35,6 +35,10 @@ type Config struct {
 		Catalog         CatalogConfig `yaml:"catalog"`
 		Store           StoreConfig   `yaml:"store"`
 		NamespaceSuffix string        `yaml:"namespaceSuffix"`
+		// NamespaceMap renames a source namespace on the way over, for the
+		// namespaces whose name on the other side is not the source's with a
+		// suffix — a Glue database and a Unity schema need not agree.
+		NamespaceMap map[string]string `yaml:"namespaceMap"`
 	} `yaml:"target"`
 	StateFile      string `yaml:"stateFile"`
 	PollIntervalMS int    `yaml:"pollIntervalMs"`
@@ -71,7 +75,9 @@ type Replicator struct {
 	Target   TargetCatalog
 	SrcStore Store
 	DstStore Store
-	bucket   iceberg.Rewrites // the bucket-wide map; a table adds its own in front
+	// dstPrefix is where everything outside a table's own directory lands on
+	// the target; a table adds its own map in front of it.
+	dstPrefix string
 
 	state   State
 	stateMu sync.Mutex
@@ -130,14 +136,10 @@ func New(cfg Config) (*Replicator, error) {
 		return nil, fmt.Errorf("target catalog: %w", err)
 	}
 	r.Target = dst
-	if cfg.Target.Catalog.Location == "" {
-		return nil, errors.New("target.catalog.location is required: where the target catalog keeps its tables")
-	}
-	dstPrefix := cfg.Target.Store.Scheme() + "://" + cfg.Target.Store.Bucket + "/"
+	r.dstPrefix = cfg.Target.Store.Scheme() + "://" + cfg.Target.Store.Bucket + "/"
 	if p := strings.Trim(cfg.Target.Store.Prefix, "/"); p != "" {
-		dstPrefix += p + "/"
+		r.dstPrefix += p + "/"
 	}
-	r.bucket = iceberg.Rewrites{{From: cfg.Source.Store.Scheme() + "://" + cfg.Source.Store.Bucket + "/", To: dstPrefix}}
 	if err := r.loadState(); err != nil {
 		return nil, err
 	}
@@ -187,59 +189,103 @@ func keyOf(location string) (string, string, error) {
 	return rest[:slash], rest[slash+1:], nil
 }
 
-func (r *Replicator) srcKey(location string) (string, error) {
+func (s *sourceSide) key(location string) (string, error) {
 	bucket, key, err := keyOf(location)
 	if err != nil {
 		return "", err
 	}
-	if bucket != r.Config.Source.Store.Bucket {
-		return "", fmt.Errorf("location %q is not in the source bucket %s", location, r.Config.Source.Store.Bucket)
+	if bucket != s.bucket {
+		return "", fmt.Errorf("location %q is not in the source bucket %s", location, s.bucket)
 	}
 	return key, nil
 }
 
-func (r *Replicator) dstKey(rw iceberg.Rewrites, location string) (string, error) {
-	target := rw.Apply(location)
+func (rep *replica) key(location string) (string, error) {
+	target := rep.rw.Apply(location)
 	bucket, key, err := keyOf(target)
 	if err != nil {
 		return "", err
 	}
-	if bucket != r.Config.Target.Store.Bucket {
+	if bucket != rep.bucket {
 		return "", fmt.Errorf("location %q did not map into the target bucket (%s)", location, target)
 	}
 	return key, nil
 }
 
-// copyFile copies one object as it is, when the target does not already
-// hold an object of that name and size.
-func (r *Replicator) copyFile(ctx context.Context, rw iceberg.Rewrites, location string, size int64) (int64, bool, error) {
-	src, err := r.srcKey(location)
+// copyFile copies one object, when the target does not already hold it.
+//
+// It comes across as it is, unless the replica can only name a data file's
+// columns by their Iceberg field ids and this file carries none — then the
+// copy is what gives them to it, streaming, and the length it lands at is not
+// the length it left at. That length is returned so the manifest can be made
+// to agree with it; zero means the file is the size the source said.
+func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica, location string, size int64) (copied int64, landed int64, did bool, err error) {
+	from, err := src.key(location)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
-	dst, err := r.dstKey(rw, location)
+	to, err := rep.key(location)
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
-	if size > 0 {
-		if have, err := r.DstStore.Length(ctx, dst); err == nil && have == size {
-			return 0, false, nil
+	stamping := rep.fieldIDs != nil && strings.HasSuffix(strings.ToLower(location), ".parquet")
+	switch {
+	case stamping:
+		// The size it would land at is not known without doing the work, so
+		// what is already there is taken at whatever length it has — which is
+		// the length the manifest must then carry.
+		if have, err := rep.store.Length(ctx, to); err == nil && have > 0 {
+			return 0, have, false, nil
 		}
-	} else if ok, err := r.DstStore.Exists(ctx, dst); err == nil && ok {
-		return 0, false, nil
+	case size > 0:
+		if have, err := rep.store.Length(ctx, to); err == nil && have == size {
+			return 0, 0, false, nil
+		}
+	default:
+		if ok, err := rep.store.Exists(ctx, to); err == nil && ok {
+			return 0, 0, false, nil
+		}
 	}
 	// Streamed: a data file is never whole in memory, so a pod's memory is
 	// the workers' chunks, not the workers' files.
-	body, err := r.SrcStore.GetStream(ctx, src)
+	body, err := src.store.GetStream(ctx, from)
 	if err != nil {
-		return 0, false, fmt.Errorf("read %s: %w", location, err)
+		return 0, 0, false, fmt.Errorf("read %s: %w", location, err)
 	}
 	defer body.Close()
 	counted := &countingReader{r: body}
-	if _, err := r.DstStore.PutStream(ctx, dst, counted, ""); err != nil {
-		return 0, false, fmt.Errorf("write %s: %w", rw.Apply(location), err)
+	if !stamping {
+		if _, err := rep.store.PutStream(ctx, to, counted, ""); err != nil {
+			return 0, 0, false, fmt.Errorf("write %s: %w", rep.rw.Apply(location), err)
+		}
+		return counted.n, 0, true, nil
 	}
-	return counted.n, true, nil
+	// The rewrite runs beside the upload and the bytes pass through a pipe:
+	// the stamped copy is never assembled anywhere, which is the same promise
+	// the plain copy makes.
+	pr, pw := io.Pipe()
+	type stamp struct {
+		n   int64
+		err error
+	}
+	done := make(chan stamp, 1)
+	go func() {
+		n, _, err := iceberg.StampFieldIDs(pw, counted, size, rep.fieldIDs)
+		pw.CloseWithError(err)
+		done <- stamp{n, err}
+	}()
+	_, perr := rep.store.PutStream(ctx, to, pr, "")
+	// Closing the read half is what stops the rewrite if the upload gave up,
+	// rather than leaving it blocked on a reader that has gone.
+	pr.CloseWithError(perr)
+	stamped := <-done
+	if stamped.err != nil {
+		return 0, 0, false, fmt.Errorf("stamp %s with the replica's field ids: %w", location, stamped.err)
+	}
+	if perr != nil {
+		return 0, 0, false, fmt.Errorf("write %s: %w", rep.rw.Apply(location), perr)
+	}
+	return counted.n, stamped.n, true, nil
 }
 
 type countingReader struct {
@@ -256,16 +302,20 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // rewriteAvro copies a manifest or manifest list with its locations
 // rewritten, unless the target already holds it, and returns the file as
 // read from the source — the paths to read next are the source's.
-func (r *Replicator) rewriteAvro(ctx context.Context, rw iceberg.Rewrites, location string) (*iceberg.AvroFile, error) {
-	src, err := r.srcKey(location)
+//
+// sizes, when a copy changed a data file's length, corrects the entries that
+// name those files. It is keyed by the source's paths, which is what the
+// manifest still holds when it is applied.
+func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *replica, location string, sizes map[string]int64) (*iceberg.AvroFile, error) {
+	from, err := src.key(location)
 	if err != nil {
 		return nil, err
 	}
-	dst, err := r.dstKey(rw, location)
+	to, err := rep.key(location)
 	if err != nil {
 		return nil, err
 	}
-	body, err := r.SrcStore.Get(ctx, src)
+	body, err := src.store.Get(ctx, from)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", location, err)
 	}
@@ -273,27 +323,36 @@ func (r *Replicator) rewriteAvro(ctx context.Context, rw iceberg.Rewrites, locat
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", location, err)
 	}
-	if ok, err := r.DstStore.Exists(ctx, dst); err == nil && ok {
+	if ok, err := rep.store.Exists(ctx, to); err == nil && ok {
 		return f, nil
 	}
 	g, err := iceberg.ReadAvro(body)
 	if err != nil {
 		return nil, err
 	}
-	g.RewriteStrings(rw)
+	g.SetDataFileSizes(sizes)
+	if n := g.RepairStringBounds(rep.stringColumns); n > 0 {
+		r.Log.Printf("%s: %d string bound(s) were not valid UTF-8 and were cut back to a whole character", location, n)
+	}
+	g.RewriteStrings(rep.rw)
 	out, err := g.WriteAvro()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", location, err)
 	}
-	if err := r.DstStore.Put(ctx, dst, out, "avro/binary"); err != nil {
-		return nil, fmt.Errorf("write %s: %w", rw.Apply(location), err)
+	if err := rep.store.Put(ctx, to, out, "avro/binary"); err != nil {
+		return nil, fmt.Errorf("write %s: %w", rep.rw.Apply(location), err)
 	}
 	return f, nil
 }
 
 // replicateSnapshot lands one snapshot's manifests and data files.
-func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites, snap iceberg.Snapshot, out *Outcome) error {
-	list, err := r.rewriteAvro(ctx, rw, snap.ManifestList)
+//
+// A manifest is read from the source, its files are copied, and only then is
+// it written: a copy that had to give a file the replica's field ids left it
+// a different length, and the manifest that names it has to say so before
+// anything reads either.
+func (r *Replicator) replicateSnapshot(ctx context.Context, src *sourceSide, rep *replica, snap iceberg.Snapshot, out *Outcome) error {
+	list, err := r.rewriteAvro(ctx, src, rep, snap.ManifestList, nil)
 	if err != nil {
 		return err
 	}
@@ -302,7 +361,7 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites,
 		workers = 8
 	}
 	for _, mf := range list.ManifestFiles() {
-		manifest, err := r.rewriteAvro(ctx, rw, mf.Path)
+		manifest, err := r.readAvro(ctx, src, mf.Path)
 		if err != nil {
 			return err
 		}
@@ -310,6 +369,7 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites,
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var firstErr error
+		landed := map[string]int64{}
 		for _, df := range manifest.DataFiles() {
 			if df.Status == 2 { // deleted: the target's copy of an older snapshot already holds it
 				continue
@@ -319,11 +379,14 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites,
 			go func(df iceberg.DataFile) {
 				defer wg.Done()
 				defer func() { <-sem }()
-				n, copied, err := r.copyFile(ctx, rw, df.Path, df.Size)
+				n, size, copied, err := r.copyFile(ctx, src, rep, df.Path, df.Size)
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil && firstErr == nil {
 					firstErr = err
+				}
+				if size > 0 && size != df.Size {
+					landed[df.Path] = size
 				}
 				if copied {
 					out.FilesCopied++
@@ -335,18 +398,191 @@ func (r *Replicator) replicateSnapshot(ctx context.Context, rw iceberg.Rewrites,
 		if firstErr != nil {
 			return firstErr
 		}
+		if _, err := r.rewriteAvro(ctx, src, rep, mf.Path, landed); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
+// readAvro reads a manifest or manifest list from the source and writes
+// nothing.
+func (r *Replicator) readAvro(ctx context.Context, src *sourceSide, location string) (*iceberg.AvroFile, error) {
+	from, err := src.key(location)
+	if err != nil {
+		return nil, err
+	}
+	body, err := src.store.Get(ctx, from)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", location, err)
+	}
+	f, err := iceberg.ReadAvro(body)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", location, err)
+	}
+	return f, nil
+}
+
 func (r *Replicator) targetNamespace(ns string) string {
+	if mapped, ok := r.Config.Target.NamespaceMap[ns]; ok && mapped != "" {
+		return mapped
+	}
 	return ns + r.Config.Target.NamespaceSuffix
+}
+
+// sourceSide is the store one table is read from, and the bucket that store
+// is. It is the configured source store, unless the configuration says there
+// is none of its own — a catalog that owns its tables' storage hands out the
+// credentials for it with the table, and those are the only way in.
+type sourceSide struct {
+	store  Store
+	bucket string
+	scheme string
+}
+
+// prefix is what every location on this side begins with.
+func (s *sourceSide) prefix() string { return s.scheme + "://" + s.bucket + "/" }
+
+func (r *Replicator) sourceOf(ctx context.Context, namespace, table string) (*sourceSide, error) {
+	if r.SrcStore != nil {
+		return &sourceSide{store: r.SrcStore, bucket: r.Config.Source.Store.Bucket,
+			scheme: r.Config.Source.Store.Scheme()}, nil
+	}
+	vending, ok := r.Source.(VendingCatalog)
+	if !ok {
+		return nil, fmt.Errorf("source.store.kind is %q, and this catalog vends no credentials of its own",
+			r.Config.Source.Store.Kind)
+	}
+	vended, err := vending.Vend(ctx, namespace, table)
+	if err != nil {
+		return nil, err
+	}
+	if vended == nil || vended.Store == nil {
+		return nil, fmt.Errorf("source.store.kind is %q, and the catalog handed over no credentials for %s.%s",
+			r.Config.Source.Store.Kind, namespace, table)
+	}
+	return &sourceSide{store: vended.Store, bucket: vended.Bucket, scheme: vended.Scheme}, nil
+}
+
+// replica is one table's copy: where it goes, what reaches it, and how the
+// source's locations become its own.
+type replica struct {
+	store  Store
+	bucket string
+	rw     iceberg.Rewrites
+	meta   *iceberg.TableMetadata // nil when there is no replica yet
+	isNew  bool
+	// placed is a replica the target catalog made itself, which is then the
+	// authority on where its files go and how they are named.
+	placed bool
+	// fieldIDs is the replica's id for each column, when its data files have
+	// to carry them because nothing else can name their columns.
+	fieldIDs map[string]int
+	// stringColumns is which of the source's field ids hold strings, for a
+	// replica whose catalog reads the manifests it is given and refuses a
+	// string bound that is not valid UTF-8.
+	stringColumns map[int]bool
+	// metadataLocation is where the rewritten metadata file goes, for a
+	// target that takes one; empty for a placed replica, whose catalog
+	// writes its own.
+	metadataLocation string
+}
+
+// replicaOf resolves where this table's copy goes.
+//
+// Two shapes of target, and the catalog says which it is. A catalog that
+// takes a table registered from a metadata file leaves the replicator to
+// choose the directory, name the files under it and write the metadata: that
+// is Glue, BigLake, Polaris, and it is unchanged. A catalog that places its
+// own tables is asked to place this one, and then answers every question that
+// follows — where the metadata goes, where the data goes, how to reach both,
+// and whether the files have to carry field ids.
+func (r *Replicator) replicaOf(ctx context.Context, from *sourceSide, namespace, table string, src *iceberg.TableMetadata) (*replica, error) {
+	srcLoc := strings.TrimSuffix(src.Location, "/")
+	if placing, ok := r.Target.(PlacingCatalog); ok {
+		places, err := placing.Places(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if places {
+			p, created, err := placing.Place(ctx, namespace, table, src)
+			if err != nil {
+				return nil, err
+			}
+			return r.placedReplica(from, src, p, created)
+		}
+	}
+	if r.Config.Target.Catalog.Location == "" {
+		return nil, errors.New("target.catalog.location is required: where the target catalog keeps its tables")
+	}
+	rep := &replica{store: r.DstStore, bucket: r.Config.Target.Store.Bucket}
+	if rep.store == nil {
+		return nil, errors.New("target.store.kind is \"catalog\", and this catalog places no tables of its own to vend credentials for")
+	}
+	// The table's own location maps to where the target catalog keeps a
+	// table of that name, and everything else in the bucket under the
+	// target's prefix — so the reverse direction lands the other side's
+	// files back on their own paths and copies only what is new.
+	tableDir := r.Config.Target.Catalog.TableDir(namespace, table)
+	rep.rw = iceberg.Rewrites{
+		{From: srcLoc + "/", To: tableDir + "/"},
+		{From: from.prefix(), To: r.dstPrefix},
+	}
+	meta, err := r.loadTarget(ctx, rep, namespace, table)
+	if err != nil {
+		return nil, err
+	}
+	rep.meta, rep.isNew = meta, meta == nil
+	return rep, nil
+}
+
+// placedReplica is the copy a catalog placed: its directories, its way in,
+// and the rewrite that sends the source's files to them.
+func (r *Replicator) placedReplica(from *sourceSide, srcMeta *iceberg.TableMetadata, p *Placement, created bool) (*replica, error) {
+	srcLoc := strings.TrimSuffix(srcMeta.Location, "/")
+	rep := &replica{store: p.Store, bucket: p.Bucket, meta: p.Meta, isNew: created, placed: true}
+	if rep.store == nil {
+		rep.store, rep.bucket = r.DstStore, r.Config.Target.Store.Bucket
+	}
+	if rep.store == nil {
+		return nil, errors.New("the catalog placed the table and vended no credentials for its storage, and target.store names none")
+	}
+	// Two rules and no more. The source's metadata subtree becomes the
+	// replica's, wherever the catalog put that; everything else the table
+	// names — its data files, and the landed files outside its directory
+	// that a manifest may point at — keeps its key beneath the replica's
+	// data directory, which is unique by construction and lands the same
+	// file in the same place on every pass.
+	rep.rw = iceberg.Rewrites{
+		{From: srcLoc + "/metadata/", To: p.MetadataDir + "/"},
+		{From: from.prefix(), To: p.DataDir + "/"},
+	}
+	// The manifests this replica is given are read by the catalog itself, and
+	// a string bound left invalid by whoever wrote the source is refused
+	// there rather than tolerated. Which columns are strings is the source's
+	// answer, over every schema it has had, because a bound belongs to the
+	// schema its file was written under.
+	stringColumns, err := sourceStringColumns(srcMeta)
+	if err != nil {
+		return nil, err
+	}
+	rep.stringColumns = stringColumns
+	if p.Meta.Properties[nameMappingProp] == "" {
+		schema, err := p.Meta.SchemaByID(nil)
+		if err != nil {
+			return nil, err
+		}
+		if rep.fieldIDs, err = iceberg.FieldIDs(schema); err != nil {
+			return nil, err
+		}
+	}
+	return rep, nil
 }
 
 // loadTarget returns the replica's metadata, or nil when there is no
 // replica yet. A Glue target holds only the pointer; the file is read from
 // the target store.
-func (r *Replicator) loadTarget(ctx context.Context, namespace, table string) (*iceberg.TableMetadata, error) {
+func (r *Replicator) loadTarget(ctx context.Context, rep *replica, namespace, table string) (*iceberg.TableMetadata, error) {
 	meta, err := r.Target.Load(ctx, namespace, table)
 	switch {
 	case err == nil:
@@ -358,7 +594,7 @@ func (r *Replicator) loadTarget(ctx context.Context, namespace, table string) (*
 		if kerr != nil {
 			return nil, kerr
 		}
-		raw, rerr := r.DstStore.Get(ctx, key)
+		raw, rerr := rep.store.Get(ctx, key)
 		if rerr != nil {
 			return nil, fmt.Errorf("read the replica's metadata %s: %w", meta.Location, rerr)
 		}
@@ -371,39 +607,44 @@ func (r *Replicator) loadTarget(ctx context.Context, namespace, table string) (*
 // snapshot: every snapshot the replica lacks, in order, then the catalog.
 func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metadataLocation string) Outcome {
 	out := Outcome{Table: namespace + "." + table}
-	key, err := r.srcKey(metadataLocation)
+	src, err := r.sourceOf(ctx, namespace, table)
 	if err != nil {
 		out.Err = err
 		return out
 	}
-	raw, err := r.SrcStore.Get(ctx, key)
+	key, err := src.key(metadataLocation)
+	if err != nil {
+		out.Err = err
+		return out
+	}
+	raw, err := src.store.Get(ctx, key)
 	if err != nil {
 		out.Err = fmt.Errorf("read %s: %w", metadataLocation, err)
 		return out
 	}
-	meta, err := iceberg.ParseMetadata(raw)
+	// A metadata file may arrive compressed — every one Unity Catalog writes
+	// is — and the copy has to be compressed the same way, because it keeps
+	// the name it had and that name says so.
+	compressed := iceberg.Gzipped(raw)
+	plain, err := iceberg.PlainMetadata(raw)
+	if err != nil {
+		out.Err = err
+		return out
+	}
+	meta, err := iceberg.ParseMetadata(plain)
 	if err != nil {
 		out.Err = err
 		return out
 	}
 	tns := r.targetNamespace(namespace)
-	// The table's own location maps to where the target catalog keeps a
-	// table of that name, and everything else in the bucket under the
-	// target's prefix — so the reverse direction lands the other side's
-	// files back on their own paths and copies only what is new.
-	tableDir := r.Config.Target.Catalog.TableDir(tns, table)
-	rw := iceberg.Rewrites{{From: strings.TrimSuffix(meta.Location, "/") + "/", To: tableDir + "/"}}
-	rw = append(rw, r.bucket...)
-
-	targetMeta, err := r.loadTarget(ctx, tns, table)
+	rep, err := r.replicaOf(ctx, src, tns, table, meta)
 	if err != nil {
 		out.Err = err
 		return out
 	}
-	isNew := targetMeta == nil
 	have := map[int64]bool{}
-	if targetMeta != nil {
-		for _, s := range targetMeta.Snapshots {
+	if rep.meta != nil {
+		for _, s := range rep.meta.Snapshots {
 			have[s.ID] = true
 		}
 	}
@@ -414,39 +655,65 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		}
 	}
 	for _, s := range pending {
-		if err := r.replicateSnapshot(ctx, rw, s, &out); err != nil {
+		if err := r.replicateSnapshot(ctx, src, rep, s, &out); err != nil {
 			out.Err = fmt.Errorf("snapshot %d: %w", s.ID, err)
 			return out
 		}
 		out.SnapshotsApplied++
 	}
-	if !isNew && len(pending) == 0 {
+	if !rep.isNew && len(pending) == 0 {
+		r.remember(out.Table, meta.CurrentSnapshotID, metadataLocation)
+		return out
+	}
+	if rep.placed {
+		// The catalog wrote the replica's metadata when it made the table and
+		// writes the next one when it takes these snapshots; a metadata file
+		// of ours would name a table it does not own.
+		if err := r.Target.(PlacingCatalog).CommitPlaced(ctx, tns, table, meta, pending, rep.rw); err != nil {
+			out.Err = fmt.Errorf("commit: %w", err)
+			return out
+		}
+		out.Registered = rep.isNew
 		r.remember(out.Table, meta.CurrentSnapshotID, metadataLocation)
 		return out
 	}
 	// The metadata file itself, rewritten, beside the replica's data.
-	dst, err := r.dstKey(rw, metadataLocation)
+	dst, err := rep.key(metadataLocation)
 	if err != nil {
 		out.Err = err
 		return out
 	}
-	if ok, _ := r.DstStore.Exists(ctx, dst); !ok {
-		if err := r.DstStore.Put(ctx, dst, rw.RewriteJSON(raw), "application/json"); err != nil {
+	if ok, _ := rep.store.Exists(ctx, dst); !ok {
+		// The source's storage-location properties describe the source's
+		// storage; the replica's files are where this run put them.
+		body, perr := iceberg.WithoutProperties(rep.rw.RewriteJSON(plain), dataPathProp, metadataPathProp)
+		if perr != nil {
+			out.Err = fmt.Errorf("write metadata: %w", perr)
+			return out
+		}
+		if compressed {
+			if body, err = iceberg.GzipMetadata(body); err != nil {
+				out.Err = fmt.Errorf("write metadata: %w", err)
+				return out
+			}
+		}
+		if err := rep.store.Put(ctx, dst, body, "application/json"); err != nil {
 			out.Err = fmt.Errorf("write metadata: %w", err)
 			return out
 		}
 	}
-	if isNew {
+	if rep.isNew {
 		if err := r.Target.EnsureNamespace(ctx, tns); err != nil {
 			out.Err = err
 			return out
 		}
 	}
-	if err := r.Target.Commit(ctx, tns, table, meta, pending, rw, rw.Apply(metadataLocation), tableDir, isNew); err != nil {
+	tableDir := r.Config.Target.Catalog.TableDir(tns, table)
+	if err := r.Target.Commit(ctx, tns, table, meta, pending, rep.rw, rep.rw.Apply(metadataLocation), tableDir, rep.isNew); err != nil {
 		out.Err = fmt.Errorf("commit: %w", err)
 		return out
 	}
-	out.Registered = isNew
+	out.Registered = rep.isNew
 	r.remember(out.Table, meta.CurrentSnapshotID, metadataLocation)
 	return out
 }

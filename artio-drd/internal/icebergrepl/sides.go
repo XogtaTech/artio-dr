@@ -89,6 +89,9 @@ type StoreConfig struct {
 	// Local is the root directory of an on-premises store — a lake on a
 	// mounted filesystem, for on-prem to cloud and back.
 	Local string `yaml:"local"`
+	// Kind "catalog" is the absence of a store of our own: the catalog owns
+	// the tables' storage and hands out the credentials for it with each
+	// table, which is the only way into Unity Catalog's managed container.
 	// Prefix is where a target keeps files that belong to no table
 	// directory — the landed data files — beneath its bucket.
 	Prefix string `yaml:"prefix"`
@@ -179,8 +182,12 @@ func openStore(c StoreConfig) (Store, error) {
 			return nil, fmt.Errorf("local store: local (the root directory) is required")
 		}
 		return newLocalStore(c.Local)
+	case "catalog":
+		// No store: the catalog hands out the credentials for its tables'
+		// storage, per table, and the replicator asks it for each one.
+		return nil, nil
 	}
-	return nil, fmt.Errorf("store kind %q: s3, gcs, azure or local", c.Kind)
+	return nil, fmt.Errorf("store kind %q: s3, gcs, azure, local or catalog", c.Kind)
 }
 
 func googleTokens(keyPath string) (*cloud.GoogleTokenSource, error) {
@@ -380,21 +387,21 @@ func (r *restSide) Tables(ctx context.Context, namespace string) ([]TableRef, er
 	}
 	out := make([]TableRef, 0, len(names))
 	for _, n := range names {
-		loc, _, err := r.cat.LoadTable(ctx, namespace, n)
+		loaded, err := r.cat.LoadTable(ctx, namespace, n)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, TableRef{Namespace: namespace, Name: n, MetadataLocation: loc})
+		out = append(out, TableRef{Namespace: namespace, Name: n, MetadataLocation: loaded.MetadataLocation})
 	}
 	return out, nil
 }
 
 func (r *restSide) Load(ctx context.Context, namespace, table string) (*iceberg.TableMetadata, error) {
-	_, meta, err := r.cat.LoadTable(ctx, namespace, table)
+	loaded, err := r.cat.LoadTable(ctx, namespace, table)
 	if err != nil {
 		return nil, err
 	}
-	return meta, nil
+	return loaded.Metadata, nil
 }
 
 func (r *restSide) EnsureNamespace(ctx context.Context, namespace string) error {

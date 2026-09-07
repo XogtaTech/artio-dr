@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
@@ -67,9 +68,19 @@ func ReadAvro(body []byte) (*AvroFile, error) {
 
 // WriteAvro encodes a container file back, same schema, same metadata,
 // same codec.
+//
+// The schema is written in full rather than in Avro's canonical form. The
+// canonical form drops everything the specification does not name — and an
+// Iceberg manifest is written almost entirely in those extras: field-id on
+// every field, and logicalType "map" on the arrays of key/value records that
+// carry column_sizes, value_counts and the bounds. A reader that trusts the
+// canonical form sees a plain array where the table says map<int,long> and
+// refuses the manifest ("Not a list type: map<int, long>"), which is what
+// Databricks does with one. The values are encoded identically either way;
+// only the header's description of them differs.
 func (f *AvroFile) WriteAvro() ([]byte, error) {
 	var out bytes.Buffer
-	opts := []ocf.EncoderFunc{ocf.WithMetadata(f.Metadata)}
+	opts := []ocf.EncoderFunc{ocf.WithMetadata(f.Metadata), ocf.WithSchemaMarshaler(ocf.FullSchemaMarshaler)}
 	switch f.Codec {
 	case "", "null":
 	case "deflate":
@@ -172,4 +183,130 @@ func (f *AvroFile) DataFiles() []DataFile {
 		})
 	}
 	return out
+}
+
+// SetDataFileSizes corrects file_size_in_bytes for the entries whose
+// file_path is a key of sizes, which is what a copy that did not leave the
+// file the length it found it obliges: an Iceberg reader opens a data file at
+// the length the manifest gives it, and a Parquet footer is found by seeking
+// back from the end.
+//
+// Keyed by the source's paths, so it is applied before the locations are
+// rewritten.
+func (f *AvroFile) SetDataFileSizes(sizes map[string]int64) {
+	if len(sizes) == 0 {
+		return
+	}
+	for _, rec := range f.Records {
+		df, ok := field(rec, "data_file").(map[string]any)
+		if !ok {
+			continue
+		}
+		path, _ := df["file_path"].(string)
+		if size, ok := sizes[path]; ok {
+			df["file_size_in_bytes"] = size
+		}
+	}
+}
+
+// RepairStringBounds makes every string column's lower and upper bound in a
+// manifest valid UTF-8 again, and reports how many it had to touch.
+//
+// The default metrics mode truncates a string bound to sixteen — and a writer
+// that truncates to sixteen *bytes* rather than sixteen code points leaves a
+// bound ending in half a character. Every Go reader tolerates it. A Java one
+// does not: Databricks reads a string bound as UTF-8 and refuses the whole
+// commit with "Could not process table operation. [ErrorCode: 2012]", naming
+// nothing. The files are already written and the manifest is already in the
+// source lake, so the copy is the only place left to put it right.
+//
+// A lower bound is cut back to its last whole character, which is still a
+// lower bound: every value that started with the original starts with the
+// shorter prefix too. An upper bound cannot simply be cut — a shorter prefix
+// is smaller, not larger — so it is cut and then the last character it can
+// carry is raised by one, which is what Iceberg's own truncation does. When
+// there is nothing left to raise the bound is dropped, and a reader that has
+// no upper bound reads the file rather than skipping it.
+//
+// stringColumns is which field ids hold strings; a date's four little-endian
+// bytes are not UTF-8 either and are none of this function's business.
+func (f *AvroFile) RepairStringBounds(stringColumns map[int]bool) int {
+	if len(stringColumns) == 0 {
+		return 0
+	}
+	repaired := 0
+	for _, rec := range f.Records {
+		df, ok := field(rec, "data_file").(map[string]any)
+		if !ok {
+			continue
+		}
+		for _, which := range []string{"lower_bounds", "upper_bounds"} {
+			union, ok := df[which].(map[string]any)
+			if !ok {
+				continue
+			}
+			for key, held := range union {
+				entries, ok := held.([]any)
+				if !ok {
+					continue
+				}
+				kept := make([]any, 0, len(entries))
+				for _, e := range entries {
+					entry, ok := e.(map[string]any)
+					if !ok {
+						kept = append(kept, e)
+						continue
+					}
+					value, isBytes := entry["value"].([]byte)
+					if !isBytes || !stringColumns[int(asInt64(entry["key"]))] || utf8.Valid(value) {
+						kept = append(kept, e)
+						continue
+					}
+					repaired++
+					if which == "lower_bounds" {
+						entry["value"] = validPrefix(value)
+						kept = append(kept, e)
+						continue
+					}
+					if raised, ok := raisedPrefix(value); ok {
+						entry["value"] = raised
+						kept = append(kept, e)
+					}
+				}
+				union[key] = kept
+			}
+		}
+	}
+	return repaired
+}
+
+// validPrefix is the longest prefix of b that is whole UTF-8.
+func validPrefix(b []byte) []byte {
+	for n := len(b); n > 0; n-- {
+		if utf8.Valid(b[:n]) {
+			return b[:n]
+		}
+	}
+	return []byte{}
+}
+
+// raisedPrefix is the shortest string that is still above everything the
+// truncated bound was above: the valid prefix with its last raisable
+// character raised by one. It answers false when there is none — an empty
+// prefix, or one whose every character is already the highest there is.
+func raisedPrefix(b []byte) ([]byte, bool) {
+	runes := []rune(string(validPrefix(b)))
+	for i := len(runes) - 1; i >= 0; i-- {
+		if runes[i] >= utf8.MaxRune {
+			continue // no room to raise this one; drop it and try the one before
+		}
+		next := runes[i] + 1
+		// Surrogates are not characters; the next real code point is past them.
+		if next >= 0xD800 && next <= 0xDFFF {
+			next = 0xE000
+		}
+		out := append([]rune{}, runes[:i]...)
+		return []byte(string(append(out, next))), true
+	}
+	return nil, false
 }
