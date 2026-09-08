@@ -273,5 +273,5 @@ func (r *reader) readApplicationException() error {
 	if message == "" {
 		message = "unspecified"
 	}
-	return fmt.Errorf("hmsthrift: metastore returned an application error (code %d): %s", code, message)
+	return &AppError{Code: int(code), Message: message}
 }
