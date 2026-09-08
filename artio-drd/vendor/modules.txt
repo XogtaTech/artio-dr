@@ -1,4 +1,4 @@
-# github.com/colinmarc/hdfs/v2 v2.4.0
+# github.com/colinmarc/hdfs/v2 v2.4.0 => ../third_party/hdfs
 ## explicit; go 1.17
 github.com/colinmarc/hdfs/v2
 github.com/colinmarc/hdfs/v2/hadoopconf
@@ -97,7 +97,7 @@ github.com/modern-go/concurrent
 ## explicit; go 1.12
 github.com/modern-go/reflect2
 # github.com/xogtatech/thriftsasl v0.0.0 => ../../thriftsasl
-## explicit; go 1.25
+## explicit; go 1.26
 github.com/xogtatech/thriftsasl
 # golang.org/x/crypto v0.11.0
 ## explicit; go 1.17
@@ -136,4 +136,5 @@ google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
+# github.com/colinmarc/hdfs/v2 => ../third_party/hdfs
 # github.com/xogtatech/thriftsasl => ../../thriftsasl

@@ -1,6 +1,6 @@
 module github.com/xogtatech/artio-dr/artio-drd
 
-go 1.25
+go 1.26
 
 require (
 	github.com/colinmarc/hdfs/v2 v2.4.0
@@ -31,5 +31,12 @@ require (
 	golang.org/x/net v0.12.0 // indirect
 	google.golang.org/protobuf v1.31.0 // indirect
 )
+
+// The HDFS client is a fork: inotify edit-log streaming, KMS encryption-at-
+// rest, and sealed GSSAPI wrap tokens, none of which upstream v2.4.0 has.
+// It lived in vendor/ until a dependency upgrade regenerated vendor/ from
+// upstream and silently deleted all of it. vendor/ is a cache; a fork is
+// source, and this is where the source lives. See third_party/hdfs/PATCHES.md.
+replace github.com/colinmarc/hdfs/v2 => ../third_party/hdfs
 
 replace github.com/xogtatech/thriftsasl => ../../thriftsasl
