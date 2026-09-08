@@ -1,6 +1,7 @@
 package icebergrepl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,7 +57,12 @@ func (f *fakeTarget) Load(_ context.Context, ns, table string) (*iceberg.TableMe
 		return m, nil
 	}
 
-	return nil, cloud.ErrNotFound
+	// iceberg.ErrNotFound, which is what every real catalog returns for a
+	// table that is not there (rest.go, glue.go, sides.go) and the only
+	// sentinel loadTarget reads as "no replica yet". The fake used to answer
+	// cloud.ErrNotFound, which the replicator treats as a fatal error — a
+	// difference no test could see while none of them reached loadTarget.
+	return nil, fmt.Errorf("%w: %s.%s", iceberg.ErrNotFound, ns, table)
 }
 
 func (f *fakeTarget) EnsureNamespace(_ context.Context, ns string) error {
@@ -165,15 +171,13 @@ func TestACommitTheStateFileNeverLearnedOfIsReplayed(t *testing.T) {
 // table in the same pass may have succeeded and deserves recording. A failed
 // table must not ride along on that save.
 //
-// What this does NOT cover, and should be read as a gap rather than a claim:
-// the replicator here fails inside the data path, before it reaches the target
-// commit at all — it has no stores. So the ordering of remember() against
-// Commit() is not exercised, and moving remember() to before the commit still
-// passes this test. Proving that ordering needs the whole data path stood up
-// with real metadata, which is the next piece of this task rather than part of
-// it. What is proven is narrower and still worth having: a table that did not
-// complete leaves nothing behind, and a table that did is not lost when a
-// later one fails.
+// What this covers is narrow: the replicator here has no stores, so it fails
+// inside the data path before reaching the target commit at all, and the
+// ordering of remember() against Commit() would survive being reversed. That
+// ordering is proven separately, by TestTheCommitIsRecordedOnlyAfterItHappens
+// below, which stands the data path up far enough to reach the commit. What
+// this one proves is the pass-level half: a table that did not complete leaves
+// nothing behind, and a table that did is not lost when a later one fails.
 func TestAnIncompleteTableIsNeverRecorded(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "state.json")
@@ -311,5 +315,188 @@ func TestACorruptStateFileIsRefusedRatherThanTreatedAsEmpty(t *testing.T) {
 	r := &Replicator{Config: Config{StateFile: path}}
 	if err := r.loadState(); err == nil {
 		t.Fatal("a corrupt state file must not read as an empty one")
+	}
+}
+
+// The ordering the gap above left unproven: remember() after Commit().
+//
+// The test before this one fails inside the data path, so it never reaches the
+// target commit and would pass with remember() moved to before it. This one
+// stands the data path up far enough to reach Commit — a source metadata
+// document with no snapshots, which is a real state (a table created and not
+// yet written to) and the one that needs no manifest or data copying to get
+// there — and then fails the commit.
+//
+// What must hold: the replica does not have the table, so the state file must
+// not say the replicator brought it there. A state file that runs ahead of the
+// target is the failure that matters here, because the next pass reads it and
+// skips the table: the replica would sit one metadata version behind for good,
+// and nothing would say so. Being behind the target is safe by comparison —
+// the next pass redoes work already done, and the commit is idempotent on the
+// metadata location.
+type memStore struct {
+	mu   sync.Mutex
+	objs map[string][]byte
+}
+
+func newMemStore() *memStore { return &memStore{objs: map[string][]byte{}} }
+
+func (m *memStore) Get(_ context.Context, key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.objs[key]
+	if !ok {
+		return nil, cloud.ErrNotFound
+	}
+	return append([]byte(nil), b...), nil
+}
+
+func (m *memStore) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
+	b, err := m.Get(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(b)), nil
+}
+
+func (m *memStore) Exists(_ context.Context, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.objs[key]
+	return ok, nil
+}
+
+func (m *memStore) Length(ctx context.Context, key string) (int64, error) {
+	b, err := m.Get(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	return int64(len(b)), nil
+}
+
+func (m *memStore) Put(_ context.Context, key string, body []byte, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objs[key] = append([]byte(nil), body...)
+	return nil
+}
+
+func (m *memStore) PutStream(ctx context.Context, key string, body io.Reader, ct string) (cloud.UploadResult, error) {
+	b, err := io.ReadAll(body)
+	if err != nil {
+		return cloud.UploadResult{}, err
+	}
+	return cloud.UploadResult{}, m.Put(ctx, key, b, ct)
+}
+
+// emptyTableMetadata is a table that exists and has never been written to:
+// no snapshots, so replication has nothing to copy and goes straight to the
+// commit that registers it.
+func emptyTableMetadata(location string) []byte {
+	return []byte(`{
+	  "format-version": 2,
+	  "table-uuid": "0f4c1f0e-0000-4000-8000-000000000001",
+	  "location": "` + location + `",
+	  "last-sequence-number": 0,
+	  "last-updated-ms": 1757289600000,
+	  "last-column-id": 2,
+	  "current-schema-id": 0,
+	  "schemas": [{"type": "struct", "schema-id": 0, "fields": [
+	    {"id": 1, "name": "id", "required": false, "type": "string"},
+	    {"id": 2, "name": "day", "required": false, "type": "string"}]}],
+	  "default-spec-id": 0,
+	  "partition-specs": [{"spec-id": 0, "fields": []}],
+	  "last-partition-id": 999,
+	  "default-sort-order-id": 0,
+	  "sort-orders": [{"order-id": 0, "fields": []}],
+	  "properties": {},
+	  "current-snapshot-id": -1,
+	  "snapshots": [],
+	  "snapshot-log": [],
+	  "metadata-log": []
+	}`)
+}
+
+// replicatorReachingCommit wires both sides so ReplicateTable gets as far as
+// Target.Commit, and returns it with the state file's path.
+func replicatorReachingCommit(t *testing.T, target *fakeTarget) (*Replicator, string) {
+	t.Helper()
+	const (
+		srcBucket = "lake"
+		dstBucket = "lake-dr"
+		srcLoc    = "s3://lake/raw/ledger"
+		srcMeta   = "s3://lake/raw/ledger/metadata/v2.json"
+	)
+	src := newMemStore()
+	if err := src.Put(context.Background(), "raw/ledger/metadata/v2.json",
+		emptyTableMetadata(srcLoc), "application/json"); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "state.json")
+	r := &Replicator{
+		Config:   Config{StateFile: path},
+		Source:   &fakeSource{tables: []TableRef{{Namespace: "raw", Name: "ledger", MetadataLocation: srcMeta}}},
+		Target:   target,
+		SrcStore: src,
+		DstStore: newMemStore(),
+		Log:      log.New(io.Discard, "", 0),
+	}
+	r.Config.Source.Store.Kind = "s3"
+	r.Config.Source.Store.Bucket = srcBucket
+	r.Config.Source.Namespaces = []string{"raw"}
+	r.Config.Target.Store.Kind = "s3"
+	r.Config.Target.Store.Bucket = dstBucket
+	r.Config.Target.Catalog.Location = "s3://" + dstBucket + "/warehouse"
+	if err := r.loadState(); err != nil {
+		t.Fatal(err)
+	}
+	return r, path
+}
+
+func TestTheCommitIsRecordedOnlyAfterItHappens(t *testing.T) {
+	ctx := context.Background()
+	target := &fakeTarget{loaded: map[string]*iceberg.TableMetadata{},
+		failCommit: func(int) error { return errCut }}
+	r, path := replicatorReachingCommit(t, target)
+
+	out := r.ReplicateTable(ctx, "raw", "ledger", "s3://lake/raw/ledger/metadata/v2.json")
+	if out.Err == nil {
+		t.Fatal("the commit was set to fail and the table came back clean; the data path is not reaching it")
+	}
+	if target.calls != 1 {
+		t.Fatalf("Target.Commit was called %d times, want 1 — this test only means something if the commit is reached", target.calls)
+	}
+	if st := r.state.Tables["raw.ledger"]; st.MetadataLocation != "" {
+		t.Fatalf("a failed commit was remembered in memory: %+v", st)
+	}
+	if err := r.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOnDisk(t, path).Tables["raw.ledger"]; st.MetadataLocation != "" {
+		t.Fatalf("a failed commit reached the state file: %+v", st)
+	}
+}
+
+// And the other half: a commit that did happen is recorded, so the next pass
+// does not redo it. Without this the test above passes for a replicator that
+// never records anything at all.
+func TestACommitThatHappenedIsRecorded(t *testing.T) {
+	ctx := context.Background()
+	target := &fakeTarget{loaded: map[string]*iceberg.TableMetadata{}}
+	r, path := replicatorReachingCommit(t, target)
+
+	const srcMeta = "s3://lake/raw/ledger/metadata/v2.json"
+	if out := r.ReplicateTable(ctx, "raw", "ledger", srcMeta); out.Err != nil {
+		t.Fatalf("replicate: %v", out.Err)
+	}
+	if target.calls != 1 {
+		t.Fatalf("Target.Commit was called %d times, want 1", target.calls)
+	}
+	if err := r.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if st := stateOnDisk(t, path).Tables["raw.ledger"]; st.MetadataLocation != srcMeta {
+		t.Fatalf("a committed table was not recorded: %+v", st)
 	}
 }
