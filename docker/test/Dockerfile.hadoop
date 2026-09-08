@@ -21,7 +21,13 @@ RUN apt-get update -qq && \
         curl netcat-openbsd procps less vim-tiny python3 && \
     rm -rf /var/lib/apt/lists/*
 
-RUN curl -fsSL "https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz" \
+# archive.apache.org is the only host still carrying a release this old, and
+# it is heavily rate-limited — around 400 KB/s for a ~700 MB tarball, with the
+# connection dropped often enough that a plain curl fails the build outright
+# (exit 56, recv failure). Retrying with resume turns a 30-minute download
+# that usually fails into one that usually finishes.
+RUN curl -fSL --retry 20 --retry-delay 5 --retry-all-errors -C - \
+        "https://archive.apache.org/dist/hadoop/common/hadoop-${HADOOP_VERSION}/hadoop-${HADOOP_VERSION}.tar.gz" \
         -o /tmp/hadoop.tgz && \
     tar -xzf /tmp/hadoop.tgz -C /opt && \
     mv /opt/hadoop-${HADOOP_VERSION} ${HADOOP_HOME} && \
