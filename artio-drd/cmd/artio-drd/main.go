@@ -112,6 +112,15 @@ func runDaemon(ctx context.Context, args []string) int {
 		return 1
 	}
 	defer state.Close()
+	if state.Insecure() {
+		// Said once, at startup, rather than left to whoever reads the ACLs
+		// later: the watermark this daemon keeps in ZooKeeper is the record of
+		// what has been replicated, and unauthenticated it is writable by
+		// anything that can reach the ensemble.
+		fmt.Fprintln(os.Stderr,
+			"artio-drd: ZooKeeper session is unauthenticated — replication state is "+
+				"world-writable; set artio.dr.zk.digestAuth to user:password")
+	}
 	// Built before the pipeline so the sinks, handler and poller report into
 	// it. Names match the Java engine's, so the shipped dashboard and alert
 	// rules work against whichever tier is running.

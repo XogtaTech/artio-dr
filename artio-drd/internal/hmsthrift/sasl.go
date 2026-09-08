@@ -1,6 +1,7 @@
 package hmsthrift
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -34,6 +35,10 @@ const (
 	maxSASLPayload          = 1 << 24 // a negotiation payload is never large
 	maxSASLFrame            = 1 << 30 // but a notification batch can be
 	maxSASLRounds           = 10      // GSSAPI needs at most three; bound anyway
+	// frameGrowHint is how much of a claimed frame is reserved before the
+	// bytes arrive. Large enough that an ordinary batch does not re-grow
+	// repeatedly, small enough that a hostile header buys nothing.
+	frameGrowHint = 1 << 20
 )
 
 // NewKerberosClient returns a client that authenticates to the metastore with
@@ -240,6 +245,7 @@ type saslFrameConn struct {
 	layer      byte
 	sessionKey krbtypes.EncryptionKey
 	sendSeq    uint64
+	recvSeq    uint64
 }
 
 func newSASLFrameConn(conn net.Conn, layer byte, sessionKey *krbtypes.EncryptionKey) *saslFrameConn {
@@ -283,7 +289,18 @@ func (conn *saslFrameConn) unwrap(frame []byte) ([]byte, error) {
 		return frame, nil
 	}
 	if conn.layer == layerConf {
-		return openWrapToken(conn.sessionKey, frame)
+		payload, err := openWrapToken(conn.sessionKey, frame)
+		if err != nil {
+			return nil, err
+		}
+		// The sealed token's sequence sits in its header, which openWrapToken
+		// does not return; read it there so auth-conf is checked like auth-int.
+		if len(frame) >= gssHeaderLen {
+			if err := conn.checkRecvSeq(binary.BigEndian.Uint64(frame[8:16])); err != nil {
+				return nil, err
+			}
+		}
+		return payload, nil
 	}
 	var token gssapi.WrapToken
 	if err := token.Unmarshal(frame, true); err != nil {
@@ -292,7 +309,29 @@ func (conn *saslFrameConn) unwrap(frame []byte) ([]byte, error) {
 	if _, err := token.Verify(conn.sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL); err != nil {
 		return nil, fmt.Errorf("hmsthrift: unverifiable frame from the metastore: %w", err)
 	}
+	if err := conn.checkRecvSeq(token.SndSeqNum); err != nil {
+		return nil, err
+	}
 	return token.Payload, nil
+}
+
+// checkRecvSeq enforces that the metastore's frames arrive in order. The
+// checksum proves a frame came from the peer, not that it belongs here:
+// without this a replayed or reordered frame still verifies.
+func (conn *saslFrameConn) checkRecvSeq(got uint64) error {
+	conn.recvSeq++
+	if got != conn.recvSeq {
+		// Implementations differ on the first value; only the sequence
+		// matters. Re-base once, on the first frame only.
+		if conn.recvSeq == 1 && got == 0 {
+			conn.recvSeq = 0
+			return nil
+		}
+		return fmt.Errorf(
+			"hmsthrift: frame carries sequence %d, expected %d — the stream has "+
+				"been reordered, replayed or truncated", got, conn.recvSeq)
+	}
+	return nil
 }
 
 func (conn *saslFrameConn) Read(p []byte) (int, error) {
@@ -308,12 +347,19 @@ func (conn *saslFrameConn) Read(p []byte) (int, error) {
 		if length > maxSASLFrame {
 			return 0, fmt.Errorf("hmsthrift: SASL frame length %d exceeds %d", length, maxSASLFrame)
 		}
-		conn.buf = make([]byte, length)
-		conn.offset = 0
-		if _, err := io.ReadFull(conn.Conn, conn.buf); err != nil {
+		// The length is the peer's claim, and the cap above is generous
+		// because a notification batch can be large. Allocating it up front
+		// would let a four-byte header cost a gigabyte before a single body
+		// byte arrives, so the buffer grows with what actually turns up: a
+		// lying header now costs one chunk and then fails on the read.
+		var body bytes.Buffer
+		body.Grow(int(min(uint32(frameGrowHint), length)))
+		if _, err := io.CopyN(&body, conn.Conn, int64(length)); err != nil {
 			conn.buf = nil
 			return 0, err
 		}
+		conn.buf = body.Bytes()
+		conn.offset = 0
 		plain, err := conn.unwrap(conn.buf)
 		if err != nil {
 			conn.buf = nil

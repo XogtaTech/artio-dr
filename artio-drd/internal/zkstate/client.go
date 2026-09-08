@@ -49,7 +49,15 @@ type Client struct {
 	lost          chan struct{}
 	lostOnce      atomic.Bool
 	acl           []zk.ACL
+	authenticated bool
 }
+
+// Insecure reports that this session authenticated to ZooKeeper with nothing,
+// so every node it creates is world-writable. The caller decides what to do
+// about it — refuse to start, or say so once at startup — but it can no
+// longer be true without anyone being able to tell.
+func (c *Client) Insecure() bool { return !c.authenticated }
+
 // Connect joins the ensemble and the leader election.
 //
 // digestAuth is an optional "user:password" credential: when set, the session
@@ -64,6 +72,12 @@ func Connect(ctx context.Context, servers, namespace string, sessionTimeout, con
 		return nil, errors.New("ZooKeeper server list is empty")
 	}
 	client := &Client{
+		// World-writable, and deliberately visible: without a credential any
+		// principal that can reach the ensemble can rewrite the replication
+		// watermark. Unauthenticated is a legitimate choice on a closed
+		// network and a bad one anywhere else, so the client records which it
+		// got and Insecure reports it rather than leaving it to a reader of
+		// this file.
 		acl: zk.WorldACL(zk.PermAll),
 	}
 	if len(digestAuth) > 0 && strings.TrimSpace(digestAuth[0]) != "" {
@@ -72,6 +86,7 @@ func Connect(ctx context.Context, servers, namespace string, sessionTimeout, con
 			return nil, errors.New("ZooKeeper digestAuth must be user:password")
 		}
 		client.acl = zk.DigestACL(zk.PermAll, user, password)
+		client.authenticated = true
 	}
 	connection, events, err := zk.Connect(serverList, sessionTimeout)
 	if err != nil {
