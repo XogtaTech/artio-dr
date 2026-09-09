@@ -23,8 +23,8 @@ type oauthTokenSource struct {
 	// https://<databricks-host>/oidc/v1/token,
 	// https://<account>.snowflakecomputing.com/oauth/token,
 	// or a Polaris deployment's /api/catalog/v1/oauth/tokens.
-	TokenURL   string
-	ClientID   string
+	TokenURL     string
+	ClientID     string
 	ClientSecret string
 	// Scope is optional; Databricks wants "all-apis" (or "sql" for
 	// warehouse-only), Snowflake a role scope like
@@ -33,9 +33,9 @@ type oauthTokenSource struct {
 
 	HTTP *http.Client
 
-	mu       sync.Mutex
-	token    string
-	expires  time.Time
+	mu      sync.Mutex
+	token   string
+	expires time.Time
 }
 
 // NewOAuthTokenSource builds the client-credentials source.

@@ -1,3 +1,6 @@
+# NOTE: this workflow has never run — there is no remote for this repository,
+# so nothing dispatches it. ci/check.sh is the gate that holds today.
+#
 name: ci
 
 on:
