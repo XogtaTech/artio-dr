@@ -1,13 +1,13 @@
 # Artio DR
 
-**Continuous, event-driven disaster recovery for Hadoop — Apache 2.0.**
+**Continuous, event-driven disaster recovery for Hadoop and Iceberg lakes — source-available.**
 
 Artio DR mirrors a primary Hadoop cluster to a DR cluster or to cloud object
-storage, driven by change events rather than scheduled scans. It is an
-open-source alternative to Cloudera BDR, Cirata LiveData Migrator, and
+storage, driven by change events rather than scheduled scans. It is a
+source-available alternative to Cloudera BDR, Cirata LiveData Migrator, and
 hand-scheduled `distcp`.
 
-- **License:** Apache 2.0
+- **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 on 2030-08-31 (see [License](#license))
 - **Status:** early access — see [Maturity](#maturity) before deploying.
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
@@ -143,7 +143,7 @@ good at both.
 | Data path | MapReduce, across the cluster | MapReduce, across the cluster | Vendor agents | Go tier: one node. Spark tier: across DataNodes |
 | Cloud targets | Via filesystem connectors | Yes | Yes — a primary focus | S3, ADLS Gen2, GCS, incl. WORM |
 | Table-format lakes | N/A | N/A | N/A | Iceberg snapshot-log replication (Go tier) |
-| Licence | Apache 2.0 | Proprietary | Proprietary | Apache 2.0 |
+| Licence | Apache 2.0 | Proprietary | Proprietary | BSL 1.1: free under 50 employees and US$50M revenue, commercial above |
 | Platform requirement | Hadoop | Cloudera subscription | Cirata licence | Any Hadoop 3.x + ZooKeeper |
 | Support | Community | Vendor | Vendor | Community |
 | Maturity | ~15 years | Mature | Mature | Early access |
@@ -429,6 +429,11 @@ artio-drd verify \
 
 ## License
 
-Copyright 2026 xogtatech.com
+Copyright 2026 Xogta Technologies Limited
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+Licensed under the **Business Source License 1.1**, converting to Apache-2.0 on
+2030-08-31. Production use is free for an organization that, with its
+affiliates, has fewer than 50 employees and less than US$50 million in annual
+revenue; any other production deployment needs a commercial licence from Xogta
+Technologies Limited. Development, testing and evaluation are free for
+everyone. See [LICENSE](LICENSE).
