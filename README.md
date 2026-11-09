@@ -7,7 +7,7 @@ storage, driven by change events rather than scheduled scans. It is a
 source-available alternative to Cloudera BDR, Cirata LiveData Migrator, and
 hand-scheduled `distcp`.
 
-- **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 on 2030-08-31 (see [License](#license))
+- **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 four years after each version's release (see [License](#license))
 - **Status:** early access — see [Maturity](#maturity) before deploying.
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
@@ -431,8 +431,8 @@ artio-drd verify \
 
 Copyright 2026 Xogta Technologies Limited
 
-Licensed under the **Business Source License 1.1**, converting to Apache-2.0 on
-2030-08-31. Production use is free for an organization that, with its
+Licensed under the **Business Source License 1.1**, converting to Apache-2.0 four
+years after each version's first public release. Production use is free for an organization that, with its
 affiliates, has fewer than 50 employees and less than US$50 million in annual
 revenue; any other production deployment needs a commercial licence from Xogta
 Technologies Limited. Development, testing and evaluation are free for
