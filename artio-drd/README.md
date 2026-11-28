@@ -44,7 +44,7 @@ assurance run, its retries, identity, and alerting.
 
 ## Governance contract
 
-Adding `--raaga-context` and `--evidence-out` together makes the run emit an
+Adding `--artio-orchestra-context` and `--evidence-out` together makes the run emit an
 evidence bundle as well. Both are optional; the health check above needs
 neither. The context is non-secret and supplied by the scheduler:
 

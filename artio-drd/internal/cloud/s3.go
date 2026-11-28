@@ -6,7 +6,7 @@
 // into a binary whose whole point is to be a single static file with no runtime
 // dependencies. What a DR sink needs of S3 is four verbs.
 //
-// One client covers three of the four providers snook-ship supports, because
+// One client covers three of the four providers artio-ship supports, because
 // they all speak the S3 API: AWS proper, S3-compatible stores (MinIO, Wasabi,
 // Backblaze), and GCS through its HMAC interoperability endpoint. ADLS Gen2 is
 // a genuinely different API — different signing, blocks instead of parts, no

@@ -92,7 +92,7 @@ func TestPlacementDefaultsToTheLocation(t *testing.T) {
 const glueSourceMetadata = `{
   "format-version": 2,
   "table-uuid": "s1",
-  "location": "s3://lake/snook_demo.db/branch",
+  "location": "s3://lake/artio_demo.db/branch",
   "current-schema-id": 1,
   "current-snapshot-id": 7,
   "default-spec-id": 0,
@@ -249,17 +249,17 @@ func TestPlacedReplicaSendsMetadataAndDataToDifferentDirectories(t *testing.T) {
 		t.Fatalf("placedReplica: %v", err)
 	}
 	for _, tc := range []struct{ from, want string }{
-		{"s3://lake/snook_demo.db/branch/metadata/00004-x.metadata.json",
+		{"s3://lake/artio_demo.db/branch/metadata/00004-x.metadata.json",
 			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/_iceberg/metadata/00004-x.metadata.json"},
-		{"s3://lake/snook_demo.db/branch/metadata/snap-1-0-m.avro",
+		{"s3://lake/artio_demo.db/branch/metadata/snap-1-0-m.avro",
 			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/_iceberg/metadata/snap-1-0-m.avro"},
 		// A landed file outside the table's own directory, which is where a
 		// Glue lake's data actually lives.
 		{"s3://lake/landed/branch/branch-lookup.parquet",
 			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/data/landed/branch/branch-lookup.parquet"},
 		// And one inside it, which must not land under the metadata subtree.
-		{"s3://lake/snook_demo.db/branch/data/00000-0-a.parquet",
-			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/data/snook_demo.db/branch/data/00000-0-a.parquet"},
+		{"s3://lake/artio_demo.db/branch/data/00000-0-a.parquet",
+			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/data/artio_demo.db/branch/data/00000-0-a.parquet"},
 	} {
 		if got := rep.rw.Apply(tc.from); got != tc.want {
 			t.Fatalf("%s\n  became %s\n  want   %s", tc.from, got, tc.want)

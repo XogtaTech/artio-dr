@@ -17,7 +17,7 @@ func (provider staticProvider) Watermarks() (Watermarks, error) {
 	return provider.watermarks, nil
 }
 
-func TestServerExposesRaagaHealthAndHandoffWatermarks(t *testing.T) {
+func TestServerExposesArtioOrchestraHealthAndHandoffWatermarks(t *testing.T) {
 	updatedAt := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
 	server, err := Start("127.0.0.1:0", staticProvider{
 		health:     Health{HARole: "ACTIVE", Phase: "LIVE", ZKConnected: true},

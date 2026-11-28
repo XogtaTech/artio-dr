@@ -11,7 +11,7 @@ package cloud
 // This client uses the Blob endpoint. A DR sink writes whole files and deletes
 // them; it never needs the directory semantics the DFS endpoint exists to
 // provide, and the Blob endpoint is what SAS tokens are minted against —
-// snook-ship hit exactly that, where a SAS valid for the SDK's blob endpoint
+// artio-ship hit exactly that, where a SAS valid for the SDK's blob endpoint
 // was rejected by azcopy's dfs endpoint.
 //
 // The one thing given up is atomic rename, which an HNS account really does
@@ -884,7 +884,7 @@ func (c *AzureClient) Rename(ctx context.Context, from, to string) (bool, error)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusForbidden,
 		http.StatusNotImplemented:
 		// A non-hierarchical account rejects rename outright, and a Blob-scoped
-		// SAS is not honoured by the DFS endpoint — the mismatch snook-ship hit
+		// SAS is not honoured by the DFS endpoint — the mismatch artio-ship hit
 		// between its SDK and azcopy. Neither will start working; latch.
 		c.disableDFS(azureStatusError("PUT rename", to, resp).Error())
 		return false, nil

@@ -10,7 +10,7 @@ import (
 
 // Does our own Thrift client reach a metastore?
 //
-//	SNOOK_HMS_ADDR=127.0.0.1:9083 go test ./internal/hmsthrift/ -run LiveMetastore -v
+//	ARTIO_HMS_ADDR=127.0.0.1:9083 go test ./internal/hmsthrift/ -run LiveMetastore -v
 //
 // This exists because of what it settled, and the answer took two turns.
 //
@@ -35,9 +35,9 @@ import (
 // needs DbNotificationListener configured, which a metastore stood up for
 // plain catalog work will not have.
 func TestLiveMetastoreAnswersOurClient(t *testing.T) {
-	addr := os.Getenv("SNOOK_HMS_ADDR")
+	addr := os.Getenv("ARTIO_HMS_ADDR")
 	if addr == "" {
-		t.Skip("SNOOK_HMS_ADDR is not set")
+		t.Skip("ARTIO_HMS_ADDR is not set")
 	}
 	c := NewClient(addr, 10*time.Second)
 	defer c.Close()

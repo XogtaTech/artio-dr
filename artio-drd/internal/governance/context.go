@@ -14,7 +14,7 @@ const (
 	defaultClassification = "INTERNAL"
 )
 
-// Context is the non-secret execution identity supplied by Raaga.
+// Context is the non-secret execution identity supplied by Artio Orchestra.
 type Context struct {
 	TenantID            string `json:"tenant_id"`
 	ProjectID           string `json:"project_id"`
@@ -33,16 +33,16 @@ type Context struct {
 func LoadContext(path string) (Context, error) {
 	payload, err := os.ReadFile(path)
 	if err != nil {
-		return Context{}, fmt.Errorf("read Raaga context: %w", err)
+		return Context{}, fmt.Errorf("read Artio Orchestra context: %w", err)
 	}
 	var context Context
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&context); err != nil {
-		return Context{}, fmt.Errorf("parse Raaga context: %w", err)
+		return Context{}, fmt.Errorf("parse Artio Orchestra context: %w", err)
 	}
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return Context{}, fmt.Errorf("parse Raaga context: trailing JSON content")
+		return Context{}, fmt.Errorf("parse Artio Orchestra context: trailing JSON content")
 	}
 	if err := context.Validate(); err != nil {
 		return Context{}, err
@@ -62,7 +62,7 @@ func (context *Context) Validate() error {
 	}
 	for name, value := range required {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("Raaga context requires %s", name)
+			return fmt.Errorf("Artio Orchestra context requires %s", name)
 		}
 	}
 	if context.RetentionClass == "" {

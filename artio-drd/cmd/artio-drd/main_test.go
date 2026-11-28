@@ -33,7 +33,7 @@ func TestVerifyWritesSuccessfulEvidenceForActivePassiveFleet(t *testing.T) {
 	}
 
 	exitCode := runVerify([]string{
-		"--raaga-context", contextPath,
+		"--artio-orchestra-context", contextPath,
 		"--evidence-out", evidencePath,
 		"--health-url", active.URL,
 		"--health-url", passive.URL,
@@ -76,7 +76,7 @@ func TestVerifyReturnsOneAndStillWritesEvidenceWhenLeaderIsMissing(t *testing.T)
 	}
 
 	exitCode := runVerify([]string{
-		"--raaga-context", contextPath,
+		"--artio-orchestra-context", contextPath,
 		"--evidence-out", evidencePath,
 		"--health-url", passive.URL,
 	})
@@ -136,7 +136,7 @@ func TestVerifyRejectsContextAndEvidenceGivenSeparately(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"--health-url", active.URL, "--evidence-out", filepath.Join(directory, "e.json")},
-		{"--health-url", active.URL, "--raaga-context", filepath.Join(directory, "c.json")},
+		{"--health-url", active.URL, "--artio-orchestra-context", filepath.Join(directory, "c.json")},
 	} {
 		if code := runVerify(args); code != 2 {
 			t.Fatalf("exit code = %d for %v, want 2", code, args)

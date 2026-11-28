@@ -585,10 +585,10 @@ func renewKerberos(ctx context.Context, resources *daemonruntime.HDFSResources) 
 func runVerify(args []string) int {
 	flags := flag.NewFlagSet("artio-drd verify", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
-	contextPath := flags.String("raaga-context", "",
+	contextPath := flags.String("artio-orchestra-context", "",
 		"non-secret execution context JSON; with --evidence-out, emits an evidence bundle")
 	evidencePath := flags.String("evidence-out", "",
-		"evidence bundle output path; requires --raaga-context")
+		"evidence bundle output path; requires --artio-orchestra-context")
 	var healthURLs repeatedStrings
 	flags.Var(&healthURLs, "health-url", "Artio DR /health endpoint; repeat for each instance")
 	if err := flags.Parse(args); err != nil {
@@ -601,7 +601,7 @@ func runVerify(args []string) int {
 	// A bundle needs both a context to stamp and somewhere to write it, so the
 	// two are optional together. Health checking works without either.
 	if (*contextPath == "") != (*evidencePath == "") {
-		fmt.Fprintln(os.Stderr, "--raaga-context and --evidence-out must be given together")
+		fmt.Fprintln(os.Stderr, "--artio-orchestra-context and --evidence-out must be given together")
 		return 2
 	}
 	emitEvidence := *contextPath != ""
