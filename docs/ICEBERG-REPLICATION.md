@@ -322,7 +322,7 @@ Proven against the platform demo, 2026-09-07: `snook_demo.branch` on
 Glue over S3 — four snapshots, two schemas, a partition spec, files
 landed outside the table directory — replicated into
 `snook_demo_dbx.probe.branch`, a Unity managed table, and read back
-through the catalog, through `snook-etl` over Unity's Iceberg REST
+through the catalog, through `artio-etl` over Unity's Iceberg REST
 endpoint (60 rows), and through Databricks SQL, at the head and at an
 earlier version. And the reverse: `snook_demo_dbx.precheck.branch`, a
 Unity managed table, replicated out to BigLake over GCS and loaded there
@@ -360,7 +360,7 @@ target:
   namespaceSuffix: _replica
   # namespaceMap renames a namespace outright, for the ones whose name on
   # the other side is not the source's with a suffix:
-  # namespaceMap: {snook_demo: probe}
+  # namespaceMap: {artio_demo: probe}
 stateFile: /var/lib/artio/iceberg-state.json
 pollIntervalMs: 60000
 copyWorkers: 8
