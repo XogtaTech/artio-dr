@@ -274,7 +274,7 @@ public final class DaemonConfig {
         b.distcpMappers              = intv(distcp, "mappers", 50);
         b.acidAction                 = AcidAction.valueOf(str(hms, "acidAction"));
         b.adminHttpPort              = intv(admin,  "httpPort",    8080);
-        String bind = str(admin, "bindAddress");
+        String bind = strOr(admin, "bindAddress", null);
         if (bind == null || bind.isBlank()) {
             bind = System.getenv().getOrDefault("ARTIO_DR_ADMIN_BIND", "127.0.0.1");
         }
@@ -283,7 +283,7 @@ public final class DaemonConfig {
         // tends to be committed. Never a flag; a flag is in the process list.
         String token = System.getenv("ARTIO_DR_ADMIN_TOKEN");
         if (token == null || token.isBlank()) {
-            token = str(admin, "token");
+            token = strOr(admin, "token", null);
         }
         b.adminToken                 = (token == null || token.isBlank()) ? null : token;
         b.metricsPort                = intv(metrics,"port",        9090);
