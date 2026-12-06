@@ -1,7 +1,7 @@
 # Artio DR Daemon Dockerfile
 # Builds the Go daemon and packages it with config for dual-cluster deployment
 
-FROM golang:1.24-bookworm AS builder
+FROM golang:1.26.11-bookworm AS builder
 
 WORKDIR /src
 COPY artio-drd/ ./artio-drd/

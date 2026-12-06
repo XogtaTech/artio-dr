@@ -336,3 +336,28 @@ func TestOpenCatalogRESTWithClientCredentials(t *testing.T) {
 		t.Fatal("rest with an access token built a Google token source")
 	}
 }
+
+func TestOpenCatalogRESTWithoutAuthTakesNoCredentials(t *testing.T) {
+	// A self-hosted catalog with no authentication (Nessie, the Iceberg REST
+	// fixture): no token source at all, so no Authorization header and no
+	// call to Google's metadata server.
+	side, err := openCatalog(CatalogConfig{Kind: "rest", URI: "http://127.0.0.1:8181", Auth: "none"}, StoreConfig{})
+	if err != nil {
+		t.Fatalf("rest with auth none: %v", err)
+	}
+	if rest := side.(*restSide); rest.cat.Tokens != nil || rest.cat.URI != "http://127.0.0.1:8181" {
+		t.Fatalf("rest with auth none: tokens %T, uri %s", rest.cat.Tokens, rest.cat.URI)
+	}
+	if _, err := openCatalog(CatalogConfig{Kind: "rest", URI: "http://x", Auth: "none", AccessToken: "t"}, StoreConfig{}); err == nil ||
+		!strings.Contains(err.Error(), "credentials are given too") {
+		t.Fatalf("auth none with a token: %v", err)
+	}
+	if _, err := openCatalog(CatalogConfig{Kind: "biglake", Auth: "none"}, StoreConfig{}); err == nil ||
+		!strings.Contains(err.Error(), "rest catalog only") {
+		t.Fatalf("biglake with auth none: %v", err)
+	}
+	if _, err := openCatalog(CatalogConfig{Kind: "rest", URI: "http://x", Auth: "basic"}, StoreConfig{}); err == nil ||
+		!strings.Contains(err.Error(), "is not none") {
+		t.Fatalf("an unknown auth: %v", err)
+	}
+}

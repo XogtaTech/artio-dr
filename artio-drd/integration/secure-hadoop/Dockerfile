@@ -1,4 +1,4 @@
-FROM golang:1.24-bookworm AS go-builder
+FROM golang:1.26.11-bookworm AS go-builder
 
 WORKDIR /src/artio-drd
 COPY artio-drd/go.mod artio-drd/go.sum ./

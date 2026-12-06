@@ -58,6 +58,12 @@ type CatalogConfig struct {
 	// AccessToken is a pre-minted bearer token, when the deployment mints
 	// them out of band and the replicator should hold no client secret.
 	AccessToken string `yaml:"accessToken"`
+	// Auth "none" is a REST catalog that takes no credentials: Nessie or the
+	// Iceberg REST fixture on a private network. It must be said, because a
+	// rest catalog given no credentials otherwise authenticates with Google's
+	// (BigLake reached through its REST endpoint), and an on-premises
+	// catalog then failed on a metadata server it has never heard of.
+	Auth string `yaml:"auth"`
 	// Location is where this catalog keeps tables, and TableLayout how a
 	// table's directory is named under it: "{ns}/{table}" for BigLake's
 	// warehouse, "{ns}.db/{table}" for the demo's Glue convention. A target
@@ -341,6 +347,19 @@ func restAuth(c CatalogConfig) (string, iceberg.TokenSource, map[string]string, 
 			iceberg.NewOAuthTokenSource(tokenURL, c.ClientID, c.ClientSecret, scope), headers, nil
 
 	default: // rest, biglake
+		switch strings.ToLower(c.Auth) {
+		case "":
+		case "none":
+			if !strings.EqualFold(c.Kind, "rest") {
+				return "", nil, nil, fmt.Errorf("%s catalog: auth none is for a rest catalog only", c.Kind)
+			}
+			if c.AccessToken != "" || c.ClientID != "" || c.ClientSecret != "" || c.ServiceAccountKey != "" {
+				return "", nil, nil, fmt.Errorf("rest catalog %s: auth none, but credentials are given too", c.URI)
+			}
+			return c.URI, nil, headers, nil
+		default:
+			return "", nil, nil, fmt.Errorf("catalog %s: auth %q is not none (leave it out for the kind's own)", c.URI, c.Auth)
+		}
 		if strings.EqualFold(c.Kind, "rest") && c.AccessToken != "" {
 			// A pre-minted bearer token: the deployment mints it out of
 			// band and the replicator holds no client secret.

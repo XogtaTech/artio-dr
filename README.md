@@ -106,7 +106,7 @@ one interface pair:
 | Azure | `rest` (Polaris on ADLS) | `azure` (ADLS Gen2: shared key, SAS, or service principal) |
 | Databricks | `databricks` — Unity Catalog's Iceberg REST endpoint, OAuth client credentials or a pre-minted token | `azure` or `s3` (wherever the UC table's storage lives) |
 | Snowflake | `snowflake` — the account's Iceberg REST endpoint, OAuth client credentials | `s3`, `gcs` or `azure` (the external volume) |
-| On-premises | `rest` (a self-hosted REST catalog — Gravitino, Nessie, Polaris) | `local` (a mounted lake directory) or `s3`-compatible (MinIO) |
+| On-premises | `rest` (a self-hosted REST catalog — Gravitino, Nessie, Polaris; `auth: none` for one that takes no credentials) | `local` (a mounted lake directory) or `s3`-compatible (MinIO) |
 
 Any catalog pairs with any store on its side — Databricks UC over S3, UC over
 ADLS, Snowflake over any external volume, a self-hosted catalog on a mounted

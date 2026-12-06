@@ -1,36 +1,85 @@
-# NOTE: this workflow has never run — there is no remote for this repository,
-# so nothing dispatches it. ci/check.sh is the gate that holds today.
+# Runs on GitHub (XogtaTech/artio-dr) on every push and pull request.
+# ci/check.sh is the Go gate; the Maven build is the Java one.
 #
+# Sibling: thriftsasl. artio-drd/go.mod has
+#   replace github.com/xogtatech/thriftsasl => ../../thriftsasl
+# but artio-drd is vendored (artio-drd/vendor is committed, thriftsasl
+# included), so the build, vet and tests read the vendored copy and need no
+# checkout. What does need the sibling is the claim that the vendored copy IS
+# thriftsasl: the vendor job re-vendors against thriftsasl's main beside this
+# repository and fails on any difference. A thriftsasl change that has not
+# been re-vendored here (`cd artio-drd && go mod vendor`) fails that job.
+#
+# thriftsasl is private, so the clone uses ARTIO_THRIFTSASL_DEPLOY_KEY: the
+# private half of a read-only deploy key on thriftsasl, used by CI and nothing
+# else. Without it the job fails; nothing is skipped.
+
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "**"]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   go-daemon:
-    name: Go daemon (build · vet · test -race)
-    runs-on: ubuntu-latest
+    name: Go (ci/check.sh)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: artio-drd/go.mod
           cache-dependency-path: artio-drd/go.sum
-      - name: Build
+      - name: ci/check.sh
+        run: sh ci/check.sh
+
+  vendor:
+    name: Vendored thriftsasl matches its main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sibling repositories
+        env:
+          KEY: ${{ secrets.ARTIO_THRIFTSASL_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::artio-drd needs XogtaTech/thriftsasl checked out beside this repository (artio-drd/go.mod replaces ../../thriftsasl), and the ARTIO_THRIFTSASL_DEPLOY_KEY secret is not set. Add a read-only deploy key to XogtaTech/thriftsasl and its private half to this repository as ARTIO_THRIFTSASL_DEPLOY_KEY."
+            exit 1
+          fi
+          mkdir -p ~/.ssh && printf '%s\n' "$KEY" > ~/.ssh/thriftsasl && chmod 600 ~/.ssh/thriftsasl
+          GIT_SSH_COMMAND="ssh -i $HOME/.ssh/thriftsasl -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
+            git clone --depth 1 --branch main git@github.com:XogtaTech/thriftsasl.git ../thriftsasl
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: artio-drd/go.mod
+          cache-dependency-path: artio-drd/go.sum
+
+      - name: go mod vendor, compared
         working-directory: artio-drd
-        run: CGO_ENABLED=0 go build -mod=vendor ./...
-      - name: Vet
-        working-directory: artio-drd
-        run: go vet ./...
-      - name: Test
-        working-directory: artio-drd
-        run: go test -race -timeout 600s ./...
+        run: |
+          fresh=$(mktemp -d)/vendor
+          go mod vendor -o "$fresh"
+          if ! diff -r "$fresh" vendor; then
+            echo "::error::artio-drd/vendor differs from what go mod vendor produces against thriftsasl main and go.sum; run: cd artio-drd && go mod vendor"
+            exit 1
+          fi
 
   java-engine:
     name: Java engine (mvn clean verify)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
