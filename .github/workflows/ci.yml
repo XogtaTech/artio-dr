@@ -57,6 +57,19 @@ jobs:
           done
       - name: ci/check.sh
         run: sh ci/check.sh
+      # check.sh runs without -v, where a skip looks like a pass. Run the
+      # object-store packages again verbosely and fail if any test skipped
+      # because an emulator did not answer.
+      - name: The object-store tests reached the emulators
+        working-directory: artio-drd
+        run: |
+          set -o pipefail
+          go test -count=1 -v ./internal/cloud/ ./internal/replication/ ./internal/daemonruntime/ > "$RUNNER_TEMP/objstore.log" 2>&1 || { cat "$RUNNER_TEMP/objstore.log"; exit 1; }
+          if grep -E 'not reachable|cannot create bucket' "$RUNNER_TEMP/objstore.log"; then
+            echo "::error::an object-store test skipped: its emulator did not answer"
+            exit 1
+          fi
+          echo "passed against the emulators: $(grep -cE -- '--- PASS' "$RUNNER_TEMP/objstore.log") tests and subtests"
       - name: Emulator logs on failure
         if: failure()
         run: for c in azurite fake-gcs s3; do echo "== $c"; docker logs --tail 50 $c || true; done
