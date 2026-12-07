@@ -29,7 +29,7 @@
 package hadoop_hdfs
 
 import (
-	hadoop_common "github.com/colinmarc/hdfs/v2/internal/protocol/hadoop_common"
+	hadoop_common "github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_common"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"

@@ -8,8 +8,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/colinmarc/hdfs/v2"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 type OperationKind string

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/colinmarc/hdfs/v2"
 	krbclient "github.com/jcmturner/gokrb5/v8/client"
 	krbconfig "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/keytab"
@@ -20,6 +19,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 type HDFSResources struct {

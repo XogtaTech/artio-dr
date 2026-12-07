@@ -1,12 +1,3 @@
-# github.com/colinmarc/hdfs/v2 v2.4.0 => ../third_party/hdfs
-## explicit; go 1.17
-github.com/colinmarc/hdfs/v2
-github.com/colinmarc/hdfs/v2/hadoopconf
-github.com/colinmarc/hdfs/v2/internal/protocol/hadoop_common
-github.com/colinmarc/hdfs/v2/internal/protocol/hadoop_hdfs
-github.com/colinmarc/hdfs/v2/internal/rpc
-github.com/colinmarc/hdfs/v2/internal/sasl
-github.com/colinmarc/hdfs/v2/internal/transfer
 # github.com/go-viper/mapstructure/v2 v2.4.0
 ## explicit; go 1.18
 github.com/go-viper/mapstructure/v2
@@ -96,7 +87,16 @@ github.com/modern-go/concurrent
 # github.com/modern-go/reflect2 v1.0.2
 ## explicit; go 1.12
 github.com/modern-go/reflect2
-# github.com/xogtatech/thriftsasl v0.0.0 => ../../thriftsasl
+# github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-00010101000000-000000000000 => ../third_party/hdfs
+## explicit; go 1.17
+github.com/xogtatech/artio-dr/third_party/hdfs
+github.com/xogtatech/artio-dr/third_party/hdfs/hadoopconf
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_common
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_hdfs
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
+# github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6
 ## explicit; go 1.26.11
 github.com/xogtatech/thriftsasl
 # golang.org/x/crypto v0.11.0
@@ -136,5 +136,4 @@ google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
-# github.com/colinmarc/hdfs/v2 => ../third_party/hdfs
-# github.com/xogtatech/thriftsasl => ../../thriftsasl
+# github.com/xogtatech/artio-dr/third_party/hdfs => ../third_party/hdfs

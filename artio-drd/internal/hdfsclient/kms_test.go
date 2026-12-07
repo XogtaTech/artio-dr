@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/colinmarc/hdfs/v2"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 func TestKMSClientDecryptsNameNodeEDEK(t *testing.T) {

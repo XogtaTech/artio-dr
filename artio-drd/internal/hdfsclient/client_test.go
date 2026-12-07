@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/colinmarc/hdfs/v2"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 type fakeEditsRPC struct {

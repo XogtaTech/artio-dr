@@ -11,9 +11,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/colinmarc/hdfs/v2"
 	krb "github.com/jcmturner/gokrb5/v8/client"
 	"github.com/jcmturner/gokrb5/v8/spnego"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 const maxKMSResponseBytes = 1 << 20

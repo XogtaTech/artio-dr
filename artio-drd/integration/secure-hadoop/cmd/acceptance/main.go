@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/colinmarc/hdfs/v2"
 	krbclient "github.com/jcmturner/gokrb5/v8/client"
 	krbconfig "github.com/jcmturner/gokrb5/v8/config"
 	"github.com/jcmturner/gokrb5/v8/keytab"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
 	hmsstream "github.com/xogtatech/artio-dr/artio-drd/internal/hmsstream"
 	hmsthrift "github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 const payload = "artio-dr secure hdfs acceptance payload\n"

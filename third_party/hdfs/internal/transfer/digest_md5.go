@@ -10,7 +10,7 @@ import (
 	"net"
 	"strings"
 
-	"github.com/colinmarc/hdfs/v2/internal/sasl"
+	"github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl"
 )
 
 const (

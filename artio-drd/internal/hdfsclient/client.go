@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/colinmarc/hdfs/v2"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 // New creates the HDFS client used by the continuous daemon. ClientOptions

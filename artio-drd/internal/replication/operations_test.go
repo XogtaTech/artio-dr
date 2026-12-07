@@ -3,7 +3,7 @@ package replication
 import (
 	"testing"
 
-	"github.com/colinmarc/hdfs/v2"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 func TestTranslateRenameAcrossFilterBoundaries(t *testing.T) {

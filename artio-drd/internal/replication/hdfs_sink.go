@@ -10,7 +10,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/colinmarc/hdfs/v2"
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 type HDFSFileSystem interface {
