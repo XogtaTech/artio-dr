@@ -392,6 +392,20 @@ things it does not cover — the live databases, the cloud accounts, the
 fuzzers beyond their seed corpus. A gate that quietly covers less than the
 reader assumes is how a guarantee turns back into a habit.
 
+### What CI runs
+
+Every push and pull request (`.github/workflows/ci.yml`): `ci/check.sh`, the
+Maven build, and a check that the vendored modules match `go.mod`. The Go
+job starts three object-store emulators first — Azurite, fake-gcs-server
+and an S3 server (versitygw, with the credentials `s3_minio_test.go` uses)
+— and then re-runs the object-store packages verbosely, failing if any of
+their tests skipped because an emulator did not answer.
+
+Not run in CI: a Hive Metastore (`ARTIO_HMS_ADDR`), the Parquet and Avro
+fixture tests that read a file named by `ARTIO_TEST_PARQUET` or
+`ARTIO_TEST_AVRO`, and real cloud accounts (S3, GCS, Azure); the emulators
+stand in for the last.
+
 ## Build
 
 Requires **JDK 17**. Hadoop's `UserGroupInformation` calls
