@@ -1,7 +1,10 @@
 # Maintained HDFS extension
 
-`artio-drd` pins `github.com/colinmarc/hdfs/v2` v2.4.0 and carries two narrow
-extensions in `vendor/github.com/colinmarc/hdfs/v2`:
+`artio-drd` uses a fork of `github.com/colinmarc/hdfs/v2` v2.4.0. Its source
+is `../third_party/hdfs`, the module
+`github.com/xogtatech/artio-dr/third_party/hdfs`, which `go.mod` requires at
+the commit that holds it (no `replace`, so `go install` of the daemon by
+version works). `vendor/` holds a copy of that commit. The extensions:
 
 - `inotify.go` exposes `getEditsFromTxid` and typed event decoding over the
   existing NameNode connection.
@@ -64,16 +67,20 @@ The adjacent `inotify_test.go` and `encryption_test.go` are the executable
 patch specification. Run:
 
 ```bash
-go test github.com/colinmarc/hdfs/v2
+(cd ../third_party/hdfs && go test ./...)
 go test ./internal/hdfsclient
 ```
 
-Do not run `go mod vendor` without first preserving and then reapplying these
-files and edits; the command replaces the maintained extension with pristine
-upstream v2.4.0. A future upstream fork or release may replace this vendored
-patch only after the same tests and the live Kerberos/KMS scenarios pass.
+To change the fork: edit `../third_party/hdfs`, commit and push, then pin
+`artio-drd` to that commit and re-vendor:
 
-For unrelated dependencies, generate vendor output into a temporary directory
-with `go mod vendor -o <temporary-path>`, copy only the new module subtree into
-`vendor/`, and add only that module's marker to `vendor/modules.txt`. This keeps
-the maintained HDFS files byte-for-byte unchanged.
+```bash
+go get github.com/xogtatech/artio-dr/third_party/hdfs@<commit>
+go mod vendor
+```
+
+`go mod vendor` is safe to run at any time: it copies the fork from the
+pinned commit, never from upstream. CI fails when `third_party/hdfs` differs
+from the commit `go.mod` requires, so a fork change cannot ship un-pinned. A
+future upstream release may replace the fork only after the same tests and
+the live Kerberos/KMS scenarios pass.

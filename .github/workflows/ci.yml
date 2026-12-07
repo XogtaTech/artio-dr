@@ -1,18 +1,16 @@
 # Runs on GitHub (XogtaTech/artio-dr) on every push and pull request.
 # ci/check.sh is the Go gate; the Maven build is the Java one.
 #
-# Sibling: thriftsasl. artio-drd/go.mod has
-#   replace github.com/xogtatech/thriftsasl => ../../thriftsasl
-# but artio-drd is vendored (artio-drd/vendor is committed, thriftsasl
-# included), so the build, vet and tests read the vendored copy and need no
-# checkout. What does need the sibling is the claim that the vendored copy IS
-# thriftsasl: the vendor job re-vendors against thriftsasl's main beside this
-# repository and fails on any difference. A thriftsasl change that has not
-# been re-vendored here (`cd artio-drd && go mod vendor`) fails that job.
-#
-# thriftsasl is private, so the clone uses ARTIO_THRIFTSASL_DEPLOY_KEY: the
-# private half of a read-only deploy key on thriftsasl, used by CI and nothing
-# else. Without it the job fails; nothing is skipped.
+# Siblings: none. artio-drd/go.mod has no replace directive. thriftsasl is
+# required at a pseudo-version of a pushed commit, and the HDFS fork in
+# third_party/hdfs is its own module (github.com/xogtatech/artio-dr/
+# third_party/hdfs), required at the commit that holds it. artio-drd is
+# vendored (artio-drd/vendor is committed), so the build, vet and tests read
+# the vendored copies. The vendor job checks that vendor/ is what go.mod and
+# go.sum produce, and that third_party/hdfs (its code; notes may differ) has
+# not changed since the commit go.mod requires: a fork change that has not been re-pinned fails it
+# (cd artio-drd && go get github.com/xogtatech/artio-dr/third_party/hdfs@<sha>
+# && go mod vendor, once the fork change is pushed).
 
 name: ci
 
@@ -64,23 +62,13 @@ jobs:
         run: for c in azurite fake-gcs s3; do echo "== $c"; docker logs --tail 50 $c || true; done
 
   vendor:
-    name: Vendored thriftsasl matches its main
+    name: Vendored modules match go.mod; the HDFS fork matches its pin
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Sibling repositories
-        env:
-          KEY: ${{ secrets.ARTIO_THRIFTSASL_DEPLOY_KEY }}
-        run: |
-          if [ -z "$KEY" ]; then
-            echo "::error::artio-drd needs XogtaTech/thriftsasl checked out beside this repository (artio-drd/go.mod replaces ../../thriftsasl), and the ARTIO_THRIFTSASL_DEPLOY_KEY secret is not set. Add a read-only deploy key to XogtaTech/thriftsasl and its private half to this repository as ARTIO_THRIFTSASL_DEPLOY_KEY."
-            exit 1
-          fi
-          mkdir -p ~/.ssh && printf '%s\n' "$KEY" > ~/.ssh/thriftsasl && chmod 600 ~/.ssh/thriftsasl
-          GIT_SSH_COMMAND="ssh -i $HOME/.ssh/thriftsasl -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" \
-            git clone --depth 1 --branch main git@github.com:XogtaTech/thriftsasl.git ../thriftsasl
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -93,7 +81,17 @@ jobs:
           fresh=$(mktemp -d)/vendor
           go mod vendor -o "$fresh"
           if ! diff -r "$fresh" vendor; then
-            echo "::error::artio-drd/vendor differs from what go mod vendor produces against thriftsasl main and go.sum; run: cd artio-drd && go mod vendor"
+            echo "::error::artio-drd/vendor differs from what go mod vendor produces from go.mod and go.sum; run: cd artio-drd && go mod vendor"
+            exit 1
+          fi
+
+      - name: third_party/hdfs is the commit go.mod requires
+        run: |
+          version=$(cd artio-drd && go list -m -f '{{.Version}}' github.com/xogtatech/artio-dr/third_party/hdfs)
+          pinned=${version##*-}
+          if ! git diff --quiet "$pinned" HEAD -- third_party/hdfs ':!third_party/hdfs/*.md'; then
+            git diff --stat "$pinned" HEAD -- third_party/hdfs ':!third_party/hdfs/*.md'
+            echo "::error::third_party/hdfs differs from $pinned, the commit artio-drd/go.mod requires ($version). Push the fork change, then: cd artio-drd && go get github.com/xogtatech/artio-dr/third_party/hdfs@<that commit> && go mod vendor"
             exit 1
           fi
 

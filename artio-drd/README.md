@@ -163,15 +163,16 @@ older standalone Hive are migration-only compatibility targets. CDP-managed
 transactional listeners, including Kudu plugins where present, must be preserved
 when enabling or verifying `DbNotificationListener`.
 
-The HDFS changes are a maintained extension of pinned
-`github.com/colinmarc/hdfs/v2` v2.4.0 under `vendor/`. Read `VENDORING.md`
+The HDFS changes are a maintained fork of `github.com/colinmarc/hdfs/v2`
+v2.4.0 in `../third_party/hdfs`, published as the module
+`github.com/xogtatech/artio-dr/third_party/hdfs`. Read `VENDORING.md`
 before changing that dependency.
 
 ## Test
 
 ```bash
 go test ./...
-go test github.com/colinmarc/hdfs/v2
+(cd ../third_party/hdfs && go test ./...)
 go vet ./...
 ./integration/secure-hadoop/run.sh
 ```

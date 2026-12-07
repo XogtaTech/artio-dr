@@ -53,6 +53,8 @@ github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
 github.com/stretchr/testify v1.9.0 h1:HtqpIVDClZ4nwg75+f6Lvsy/wHu+3BoSGCbBAcpTsTg=
 github.com/stretchr/testify v1.9.0/go.mod h1:r2ic/lqez/lEtzL7wO/rwa5dbSLXVDPFyf8C91i36aY=
+github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261207133827-3b8c1d001778 h1:81YiRZ3llVPIarnrV3RzulN1dTrKSC5Eda4SvaAHey4=
+github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261207133827-3b8c1d001778/go.mod h1:NDT5M6d8LR/shHocZXI9glZACPNpWEq+WlRZ13vYxfc=
 github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6 h1:8Unlyr3Q86hNd6tm5L7f8x7ic2JGoRQk9hS9s9bgKRc=
 github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6/go.mod h1:Ou2FgRsLKbxn/my6fYDmJWVqcKoyNXhtuNfCCQXr1bg=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=

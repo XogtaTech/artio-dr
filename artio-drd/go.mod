@@ -6,7 +6,12 @@ require (
 	github.com/go-zookeeper/zk v1.0.4
 	github.com/hamba/avro/v2 v2.31.0
 	github.com/jcmturner/gokrb5/v8 v8.4.4
-	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-00010101000000-000000000000
+	// The HDFS client is a fork of github.com/colinmarc/hdfs/v2 v2.4.0 (inotify
+	// edit-log streaming, KMS encryption-at-rest, sealed GSSAPI wrap tokens),
+	// kept in ../third_party/hdfs under its own module path and required at
+	// the commit that holds it. CI fails when ../third_party/hdfs differs from
+	// that commit. See third_party/hdfs/PATCHES.md.
+	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261207133827-3b8c1d001778
 	github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -31,10 +36,3 @@ require (
 	golang.org/x/net v0.12.0 // indirect
 	google.golang.org/protobuf v1.31.0 // indirect
 )
-
-// The HDFS client is a fork of github.com/colinmarc/hdfs/v2 v2.4.0: inotify
-// edit-log streaming, KMS encryption-at-rest, and sealed GSSAPI wrap tokens,
-// none of which upstream has. It lives in ../third_party/hdfs under its own
-// module path, so it is required like any other module and go install of
-// artio-drd needs no replace. See third_party/hdfs/PATCHES.md.
-replace github.com/xogtatech/artio-dr/third_party/hdfs => ../third_party/hdfs
