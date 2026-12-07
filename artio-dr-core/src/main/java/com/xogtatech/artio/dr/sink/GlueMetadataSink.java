@@ -32,10 +32,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * (the Hive→Glue naming conversion is 1:1 for simple cases; operators with
  * Lake Formation LF-tag filtering will want to customize).
  *
- * <p><b>Wire-complete skeleton.</b> Like {@code ThriftHmsReplayer}, the Glue
- * SDK delegation is a single-site completion that lands with concrete
- * AWS-side testing rather than in the current Drop 7. The architectural
- * integration — composable via {@link HmsMetadataSink} — is done today.
+ * <p><b>The replayer.</b> {@code GlueSdkReplayer} makes the AWS SDK v2
+ * calls (createDatabase, createTable, updateTable, deleteTable,
+ * batchCreatePartition, deletePartition), loaded by class name so the SDK stays
+ * an optional dependency. {@code GlueSdkReplayerTest} checks the Hive-to-Glue
+ * object mapping; it has not been run against a live Glue catalog.
  *
  * <p><b>Why this wraps {@code HmsMetadataSink} rather than implementing
  * {@code MetadataSink} directly:</b> most of the logic (idempotency swallow,

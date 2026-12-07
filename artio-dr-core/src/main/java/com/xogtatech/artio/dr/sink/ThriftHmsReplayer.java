@@ -24,29 +24,17 @@ import java.util.Objects;
  * <p>Wraps {@code IMetaStoreClient} (Hive's standard interface for HMS Thrift
  * RPCs). Uses {@code RetryingMetaStoreClient} for transient connection recovery.
  *
- * <p><b>Wire-complete skeleton.</b> This class currently provides:
- * <ul>
- *     <li>Lazy client construction and lifecycle
- *     <li>Connection-failure retry via {@code RetryingMetaStoreClient}
- *     <li>Event dispatch by type with clear delegation points for each
- *         HMS operation kind
- *     <li>Exception translation from Hive's checked exceptions to
- *         {@link HmsMetadataSink.AlreadyExistsLike} /
- *         {@link HmsMetadataSink.NoSuchObjectLike}
- * </ul>
- *
- * <p>The actual per-event Thrift calls ({@code create_table_with_environment_context},
- * {@code add_partitions}, {@code alter_table}, etc.) are delegated to
- * {@link #invokeHmsCall}, which is the single site to complete in Drop 7b.
- *
- * <p>The reason for this skeleton-ness: Hive's Thrift deserializers expect
- * specific protobuf/avro schemas for the event body, which vary by Hive version
- * (2.x vs 3.x vs 4.x). Completing the deserialization requires deciding a
- * minimum supported Hive version; that's a product-level decision and operator
- * conversation, not a code detail. For today, the skeleton lets the sink
- * pipeline run end-to-end with an {@code InMemoryHmsReplayer} in tests and
- * no-op Thrift calls in live deployments that opt in to HMS replay but have
- * not yet customized the per-version delegation.
+ * <p><b>What it replays.</b> {@link #invokeHmsCall} deserializes each
+ * notification body with Hive's own {@code MessageDeserializer} (compiled
+ * against Hive 3.1) and makes the matching metastore call: create and drop
+ * database; create, alter and drop table; add, alter and drop partition, with
+ * table and partition locations rewritten for the DR side. Replays are
+ * idempotent: an object already present, or already absent, is not an error.
+ * INSERT and other event kinds carry no metadata change to replay and are
+ * skipped. {@code HmsMetadataSinkTest} covers the sink around it with an
+ * in-memory replayer; these metastore calls themselves have no unit test and
+ * have not been run against a live metastore, so treat HMS replay through this
+ * class as unproven until they have.
  */
 public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
 

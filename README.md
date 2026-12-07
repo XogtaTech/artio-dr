@@ -270,6 +270,14 @@ runs behind it.
 
 Read this section before comparing it to a supported commercial product.
 
+- **Java engine: parts not finished or not yet proven.** The JournalNode
+  (QJM) edit-log reader is a stub that throws if constructed, and no
+  configuration selects it: the Java engine reads HDFS changes through inotify.
+  The Hive metastore replayer (`ThriftHmsReplayer`) and the AWS Glue replayer
+  make real metastore and SDK calls, but neither has been run against a live
+  metastore or Glue catalog. The Go daemon is the continuous path; these are on
+  the Java fallback.
+
 - **Hive ACID tables are excluded** — detected, logged, skipped. On a stock
   Hive 3 estate managed tables are transactional by default, so HMS sync
   covers external tables and views but **not managed transactional tables**.
