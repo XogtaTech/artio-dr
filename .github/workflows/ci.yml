@@ -39,8 +39,29 @@ jobs:
         with:
           go-version-file: artio-drd/go.mod
           cache-dependency-path: artio-drd/go.sum
+      # The object-store tests dial these addresses and skip when nothing
+      # answers: Azurite for the Azure sinks (127.0.0.1:10000),
+      # fake-gcs-server for the GCS ones (127.0.0.1:4443), and an S3 server
+      # on 127.0.0.1:9000 with the minioadmin credentials s3_minio_test.go
+      # uses. MinIO's images are no longer published, so the S3 server is
+      # versitygw, the gateway artio-ingest's stacks use in its place.
+      - name: Object-store emulators
+        run: |
+          docker run -d --name azurite -p 127.0.0.1:10000:10000 \
+            mcr.microsoft.com/azure-storage/azurite:3.38.0 azurite-blob --blobHost 0.0.0.0 --skipApiVersionCheck
+          docker run -d --name fake-gcs -p 127.0.0.1:4443:4443 \
+            fsouza/fake-gcs-server:1.56.1 -scheme http -host 0.0.0.0 -port 4443 -public-host 127.0.0.1:4443
+          docker run -d --name s3 -p 127.0.0.1:9000:9000 --entrypoint /bin/sh \
+            versity/versitygw:v1.11.0 -c 'mkdir -p /data && exec versitygw --access minioadmin --secret minioadmin --port :9000 posix /data'
+          for port in 10000 4443 9000; do
+            for i in $(seq 1 60); do nc -z 127.0.0.1 $port && break; sleep 1; done
+            nc -z 127.0.0.1 $port || { echo "::error::nothing listening on $port"; docker ps -a; exit 1; }
+          done
       - name: ci/check.sh
         run: sh ci/check.sh
+      - name: Emulator logs on failure
+        if: failure()
+        run: for c in azurite fake-gcs s3; do echo "== $c"; docker logs --tail 50 $c || true; done
 
   vendor:
     name: Vendored thriftsasl matches its main
