@@ -67,7 +67,7 @@ under.
 
 Cloudera inherits this for HDFS: Replication Manager drives `distcp` under a
 policy scheduler. The policy layer adds sequencing constraints of its own —
-see the Hive ACID ordering above — but it cannot lower the floor, because the
+see the Hive ACID policy ordering under *What it does well* below — but it cannot lower the floor, because the
 floor is the copy, not the scheduler. Reading events instead of re-deriving
 them is the only way under it, and that is the whole bet of this project.
 
@@ -80,10 +80,13 @@ single execution model.
 continuous path: tail inotify and the HMS notification log, filter, correlate,
 copy, checkpoint. It runs for years without a restart, holds leadership through
 ZooKeeper, and has no JVM, no Spark, and no YARN in the loop. Failure in this
-tier costs a checkpoint resume. Its credentials resolve the way the SDK's
-chain does — static keys from config, or the environment, or a pod's identity
-(Pod Identity / IRSA / GKE Workload Identity) with no keys at all — so the
-same config runs from a laptop and from a cluster.
+tier costs a checkpoint resume. Its credentials come from config or the
+environment, or from a pod's identity with no keys at all: GKE Workload
+Identity (the metadata server) for GCS on both paths, and EKS Pod Identity or
+ECS container credentials for S3 on the Iceberg path only — the HDFS path's S3
+sink takes keys from config or `AWS_*` variables. IRSA (a web-identity token
+exchanged with STS) is not implemented. So the same config runs from a laptop
+and from a cluster.
 
 **The Iceberg replicator (`artio-drd iceberg`).** A second Go path for
 table-format lakes: it reads each table's snapshot log, copies every new
@@ -171,9 +174,10 @@ for the `distcp` behaviour described under encryption below.
 ## What it does well
 
 - **Recovery point is set by how fast changes can be applied, not by a scan
-  interval.** Change detection costs one event, not a namespace listing. On
-  the Java tier the floor is the configured delay window; on the Go tier there
-  is no such floor.
+  interval.** Change detection costs one event, not a namespace listing. The
+  floor is the configured delay window: on the Java tier `delay.windowMs`, on
+  the Go tier `eventSource.delayWindowMs`, which is optional and off by
+  default (zero applies each batch as it is read).
 - **Metadata and data move together, from one stream.** HDFS mutations and HMS
   notifications are correlated into ordered path groups, so a partition's files
   and its metastore entry land coherently — and a database arrives as a whole.
@@ -300,8 +304,11 @@ Read this section before comparing it to a supported commercial product.
   what the Go tier is sized for (`copyWorkers`, default 8).
 - **The Go tier does not fill the audit or catch-up panels.** It exports
   replication lag, phase, HA role, batch throughput and duration, bytes per
-  sink, copy-task outcomes and metadata replay failures — 8 of the dashboard's
-  13 series. The remaining five are the Java tier's: four audit gauges backed
+  sink, copy-task outcomes, metadata replay failures and events, the HMS and
+  HDFS watermarks, the delay window, poll age and how far behind the edit log
+  it is — 19 of the 24 series the dashboard
+  (`artio-dr-deploy/grafana/artio-dr-overview.json`) queries. The remaining
+  five are the Java tier's: four audit gauges backed
   by a JDBC writer the Go daemon does not have, and the catch-up strategy
   counter, since catch-up runs in the Spark engine. They are absent rather
   than zero, because a zero reads as healthy and idle instead of
