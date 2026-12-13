@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/avroguard"
 )
 
 // ManifestFile is one entry of a manifest list: a manifest and the snapshot
@@ -66,18 +67,43 @@ type AvroFile struct {
 	Records  []any
 }
 
+// ManifestLimits bounds what one manifest or manifest list may make ReadAvro
+// do. The file comes from the source store, which the replicator reads but
+// does not control, and ReadAvro keeps every record in memory.
+//
+// hamba/avro v2.31.0 has three advisories with no fixed release
+// (GO-2026-5046 CPU exhaustion, GO-2026-5047 integer overflow, GO-2026-5048
+// unbounded map allocation), and its container reader allocates whatever
+// block size a file declares. So the library's reader is not used here:
+// avroguard parses the container and walks every datum against the schema
+// within these bounds, and only a block that passes is decoded by hamba.
+//
+// Iceberg writers target 8 MiB manifests (commit.manifest.target-size-bytes);
+// 128 MiB, stored or decompressed, is sixteen times that. A single value (a
+// path, a bound, key metadata) is capped at 16 MiB, a header (which carries
+// the table schema and partition spec) at 32 MiB.
+var ManifestLimits = avroguard.Limits{
+	MaxValueBytes:  16 << 20,
+	MaxHeaderBytes: 32 << 20,
+	MaxBlockBytes:  64 << 20,
+	MaxTotalBytes:  128 << 20,
+}
+
+// maxManifestBytes bounds the stored file handed to ReadAvro.
+const maxManifestBytes = 128 << 20
+
 // ReadAvro decodes a whole container file.
 func ReadAvro(body []byte) (*AvroFile, error) {
-	dec, err := ocf.NewDecoder(bytes.NewReader(body))
+	if len(body) > maxManifestBytes {
+		return nil, fmt.Errorf("iceberg: avro: %d bytes, larger than the %d a manifest may be", len(body), maxManifestBytes)
+	}
+	dec, err := avroguard.NewDecoder(bytes.NewReader(body), ManifestLimits)
 	if err != nil {
 		return nil, fmt.Errorf("iceberg: avro: %w", err)
 	}
-	f := &AvroFile{Schema: dec.Schema(), Metadata: map[string][]byte{}, Codec: "null"}
+	defer dec.Close()
+	f := &AvroFile{Schema: dec.Schema(), Metadata: map[string][]byte{}, Codec: dec.Codec()}
 	for k, v := range dec.Metadata() {
-		if k == "avro.codec" {
-			f.Codec = string(v)
-			continue
-		}
 		if strings.HasPrefix(k, "avro.") {
 			continue
 		}
@@ -90,7 +116,7 @@ func ReadAvro(body []byte) (*AvroFile, error) {
 		}
 		f.Records = append(f.Records, rec)
 	}
-	if err := dec.Error(); err != nil && err != io.EOF {
+	if err := dec.Error(); err != nil {
 		return nil, fmt.Errorf("iceberg: avro: %w", err)
 	}
 	return f, nil

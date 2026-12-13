@@ -45,6 +45,31 @@ credentials to do so. Areas of particular sensitivity:
 Out of scope: vulnerabilities in Apache Hadoop/Hive/Spark/ZooKeeper or cloud
 provider SDKs themselves — report those upstream, and we will track the fix.
 
+## Known advisories without a fixed release
+
+`govulncheck ./...` in `artio-drd` lists three advisories against
+`github.com/hamba/avro/v2` v2.31.0, the newest release, which has no fix:
+GO-2026-5046 (CPU exhaustion when an array or map block count is huge),
+GO-2026-5047 (integer overflow: MinInt64 counts, overflowing cumulative
+counts, negative block sizes) and GO-2026-5048 (unbounded map allocation).
+They will stay listed until upstream ships a fix.
+
+The daemon decodes Avro in one place: `internal/iceberg.ReadAvro`, for the
+Iceberg manifests and manifest lists it reads from a source store. It does not
+hand the library raw bytes. `artio-drd/internal/avroguard` parses the container
+header and every block itself, refusing a file over 128 MiB stored or
+decompressed, a block over 64 MiB, more than 4,194,304 records in a block, a
+value over 16 MiB, more than 4,194,304 items in one array or map (summed
+across its blocks), nesting deeper than 128 levels and schema text nested
+deeper than 512 (Iceberg writers target 8 MiB manifests). It then walks every
+datum against the schema, so each count the library will loop over has been
+checked (MinInt64 refused, sums bounded, items present in the block's bytes,
+zero-width items capped at 1,048,576 per block) before the library decodes it
+under a dedicated `avro.Config` behind a `recover`. The limits are
+`iceberg.ManifestLimits`. Crafted inputs for each advisory are in
+`internal/avroguard/avroguard_test.go` and
+`internal/iceberg/manifest_bounds_test.go`.
+
 ## Hardening checklist for deployments
 
 - Kerberos on both clusters; distinct KMS keys per site (key-disjoint DR).
