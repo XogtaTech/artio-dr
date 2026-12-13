@@ -5,9 +5,14 @@ import (
 	"time"
 )
 
-// datanodeFailures is a global map of address to the last recorded failure
+// datanodeFailureTTL bounds how long a recorded datanode failure deprioritizes
+// a node. After the TTL elapses, the node is treated as healthy again and stale
+// entries are evicted so decommissioned nodes do not leak memory.
+const datanodeFailureTTL = 5 * time.Minute
+
+// datanodeFailures is a global map of address to the last recorded failure.
 var datanodeFailures = make(map[string]time.Time)
-var datanodeFailuresLock sync.Mutex
+var datanodeFailuresLock sync.RWMutex
 
 // a datanodeFailover provides some common code for trying multiple datanodes
 // in the context of a single operation on a single block.
@@ -26,11 +31,45 @@ func newDatanodeFailover(datanodes []string) *datanodeFailover {
 }
 
 func (df *datanodeFailover) recordFailure(err error) {
-	datanodeFailuresLock.Lock()
-	defer datanodeFailuresLock.Unlock()
-
-	datanodeFailures[df.currentDatanode] = time.Now()
 	df.err = err
+	if df.currentDatanode == "" {
+		return
+	}
+
+	now := time.Now()
+	datanodeFailuresLock.Lock()
+	datanodeFailures[df.currentDatanode] = now
+	// Opportunistically prune expired entries if the map grows large.
+	if len(datanodeFailures) > 64 {
+		for addr, failedAt := range datanodeFailures {
+			if now.Sub(failedAt) >= datanodeFailureTTL {
+				delete(datanodeFailures, addr)
+			}
+		}
+	}
+	datanodeFailuresLock.Unlock()
+}
+
+// clearFailure drops the recorded failure for the datanode we just used
+// successfully. Failures are only hints for ordering candidates; they should
+// not permanently demote a node that has recovered.
+func (df *datanodeFailover) clearFailure() {
+	if df.currentDatanode == "" {
+		return
+	}
+
+	// Fast path: most block reads succeed against healthy nodes with no
+	// recorded failure, so avoid taking the exclusive lock.
+	datanodeFailuresLock.RLock()
+	_, exists := datanodeFailures[df.currentDatanode]
+	datanodeFailuresLock.RUnlock()
+	if !exists {
+		return
+	}
+
+	datanodeFailuresLock.Lock()
+	delete(datanodeFailures, df.currentDatanode)
+	datanodeFailuresLock.Unlock()
 }
 
 func (df *datanodeFailover) next() string {
@@ -40,13 +79,12 @@ func (df *datanodeFailover) next() string {
 
 	var picked = -1
 	var oldestFailure time.Time
+	now := time.Now()
 
+	datanodeFailuresLock.RLock()
 	for i, address := range df.datanodes {
-		datanodeFailuresLock.Lock()
 		failedAt, hasFailed := datanodeFailures[address]
-		datanodeFailuresLock.Unlock()
-
-		if !hasFailed {
+		if !hasFailed || now.Sub(failedAt) >= datanodeFailureTTL {
 			picked = i
 			break
 		} else if oldestFailure.IsZero() || failedAt.Before(oldestFailure) {
@@ -54,6 +92,7 @@ func (df *datanodeFailover) next() string {
 			oldestFailure = failedAt
 		}
 	}
+	datanodeFailuresLock.RUnlock()
 
 	address := df.datanodes[picked]
 	df.datanodes = append(df.datanodes[:picked], df.datanodes[picked+1:]...)

@@ -67,16 +67,29 @@ func (fi *FileInfo) Size() int64 {
 }
 
 func (fi *FileInfo) Mode() os.FileMode {
-	mode := os.FileMode(fi.status.GetPermission().GetPerm())
+	perm := fi.status.GetPermission().GetPerm()
+	mode := os.FileMode(perm & 0777)
+	if perm&04000 != 0 {
+		mode |= os.ModeSetuid
+	}
+	if perm&02000 != 0 {
+		mode |= os.ModeSetgid
+	}
+	if perm&01000 != 0 {
+		mode |= os.ModeSticky
+	}
 	if fi.IsDir() {
 		mode |= os.ModeDir
+	}
+	if fi.IsSymlink() {
+		mode |= os.ModeSymlink
 	}
 
 	return mode
 }
 
 func (fi *FileInfo) ModTime() time.Time {
-	return time.Unix(0, int64(fi.status.GetModificationTime())*int64(time.Millisecond))
+	return time.UnixMilli(int64(fi.status.GetModificationTime()))
 }
 
 func (fi *FileInfo) IsDir() bool {
@@ -102,7 +115,90 @@ func (fi *FileInfo) OwnerGroup() string {
 }
 
 // AccessTime returns the last time the file was accessed. It's not part of the
-// os.FileInfo interface.
+// os.FileInfo interface. Note that if access time tracking is disabled on the
+// namenode (dfs.namenode.accesstime.precision = 0), this will always be the
+// zero time.
 func (fi *FileInfo) AccessTime() time.Time {
-	return time.Unix(int64(fi.status.GetAccessTime())/1000, 0)
+	return time.UnixMilli(int64(fi.status.GetAccessTime()))
+}
+
+// Replication returns the configured block replication factor for a file.
+// It returns 0 for directories.
+func (fi *FileInfo) Replication() int {
+	return int(fi.status.GetBlockReplication())
+}
+
+// BlockSize returns the configured block size for a file, in bytes. It
+// returns 0 for directories.
+func (fi *FileInfo) BlockSize() int64 {
+	return int64(fi.status.GetBlocksize())
+}
+
+// StoragePolicyID returns the block storage policy ID set on the path, or 0
+// when the path does not specify one (BLOCK_STORAGE_POLICY_ID_UNSPECIFIED).
+func (fi *FileInfo) StoragePolicyID() uint32 {
+	return fi.status.GetStoragePolicy()
+}
+
+// IsSymlink returns true if the file is a symlink.
+func (fi *FileInfo) IsSymlink() bool {
+	return fi.status.GetFileType() == hdfs.HdfsFileStatusProto_IS_SYMLINK
+}
+
+// HasAcl returns true if the file or directory has extended ACL entries.
+func (fi *FileInfo) HasAcl() bool {
+	return fi.status.GetFlags()&uint32(hdfs.HdfsFileStatusProto_HAS_ACL) != 0
+}
+
+// IsErasureCoded returns true if the file is stored using an erasure coding
+// policy instead of replication.
+func (fi *FileInfo) IsErasureCoded() bool {
+	return isErasureCodedStatus(fi.status)
+}
+
+// ErasureCodingPolicy returns the name of the erasure coding policy for the
+// file, or "Replicated" if the file uses replication. This mirrors the value
+// printed by `hadoop fs -ls -e` and `hadoop fs -count -e`.
+func (fi *FileInfo) ErasureCodingPolicy() string {
+	if policy := fi.status.GetEcPolicy(); policy != nil {
+		if resolved := erasureCodingPolicyFromProto(policy); resolved.Name != "" {
+			return resolved.Name
+		}
+	}
+
+	return "Replicated"
+}
+
+func isErasureCodedStatus(status *FileStatus) bool {
+	if status == nil {
+		return false
+	}
+
+	// Directories can carry an erasure coding policy for their future
+	// children, but their own data is not striped. Treating them as EC would
+	// make it impossible to list or traverse them.
+	if status.GetFileType() == hdfs.HdfsFileStatusProto_IS_DIR {
+		return false
+	}
+
+	if status.GetEcPolicy() != nil {
+		return true
+	}
+
+	return status.GetFlags()&uint32(hdfs.HdfsFileStatusProto_HAS_EC) != 0
+}
+
+// EncryptionInfo returns the file's transparent-encryption metadata and true
+// when the file is in an HDFS encryption zone, and false otherwise (including
+// for directories, which carry none). The KeyName is the zone's key. It is
+// not part of the os.FileInfo interface.
+func (fi *FileInfo) EncryptionInfo() (FileEncryptionInfo, bool) {
+	if fi == nil {
+		return FileEncryptionInfo{}, false
+	}
+	einfo := fi.status.GetFileEncryptionInfo()
+	if einfo == nil {
+		return FileEncryptionInfo{}, false
+	}
+	return fileEncryptionInfo(einfo), true
 }

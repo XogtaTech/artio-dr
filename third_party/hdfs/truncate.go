@@ -13,6 +13,10 @@ import (
 // of any error or, if the error is nil, if HDFS indicated that the operation
 // will be performed asynchronously and is not yet complete.
 func (c *Client) Truncate(name string, size int64) (bool, error) {
+	if size < 0 {
+		return false, &os.PathError{"truncate", name, os.ErrInvalid}
+	}
+
 	req := &hdfs.TruncateRequestProto{
 		Src:        proto.String(name),
 		NewLength:  proto.Uint64(uint64(size)),

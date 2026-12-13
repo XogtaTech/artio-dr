@@ -1,151 +1,144 @@
-# colinmarc/hdfs v2.4.0, forked
+# colinmarc/hdfs v2.12.0, forked
 
-`github.com/colinmarc/hdfs/v2` at v2.4.0 with local changes that upstream
-does not have, under its own module path,
+`github.com/colinmarc/hdfs/v2` at v2.12.0 with the local changes that
+upstream does not have, under its own module path,
 `github.com/xogtatech/artio-dr/third_party/hdfs`. The daemon imports that
 path and `artio-drd/go.mod` requires it at the commit that holds it — not a
 `replace`, which `go install` of a version does not honour. To change the
 fork, push the change and re-pin: see `artio-drd/VENDORING.md`.
 
+The fork was rebased from v2.4.0 onto v2.12.0 on 2026-12-13: the tree is
+upstream's v2.12.0, and only the patches upstream does not cover were
+re-applied to it. Two of the v2.4.0 fork's patches are gone because upstream
+now does the same thing (see *Dropped*).
+
 ## Base and licence
 
-- **Upstream:** https://github.com/colinmarc/hdfs, tag `v2.4.0` (commit
-  `13d9368869e6f7f0a8db9d92e52c2ab54dae483e`, 2023-07-16).
+- **Upstream:** https://github.com/colinmarc/hdfs, tag `v2.12.0` (commit
+  `31f5dae8ec83795f4d8e1c09b81bbf7d7e6d0755`, 2026-12-10). The project is
+  now maintained at https://github.com/wgzhao/hdfs (colinmarc/hdfs redirects
+  there); the tags and the module path `github.com/colinmarc/hdfs/v2` are
+  unchanged.
 - **Licence:** MIT. Upstream's `LICENSE.txt` (its copyright notice and
   permission notice) is kept unchanged in this directory, as MIT requires.
-  Upstream's `README.md` and `CODE_OF_CONDUCT.md` are kept unchanged too.
+  Upstream's `README.md`, `CODE_OF_CONDUCT.md` and `.gitignore` are kept
+  unchanged too.
 - **Not copied:** upstream's `cmd/` (the `hdfs` command-line tool), `docs/`,
-  `testdata/`, `.github/` and its own `*_test.go` files.
+  `testdata/` (including `hadoopconf/testdata/`), `.github/`, its own
+  `*_test.go` files, and its contributor files `AGENTS.md`, `CLAUDE.md`,
+  `CONTRIBUTING.md` and `SECURITY.md` (this repository's `SECURITY.md`
+  covers the fork).
 - **Module path:** every import of `github.com/colinmarc/hdfs/v2` was
   rewritten to `github.com/xogtatech/artio-dr/third_party/hdfs`, including the
   `go_package` options in the `.proto` files, the generated `.pb.go` files and
   the `Makefile`'s proto mapping. Those are one- or two-line changes in about
-  fifty files and are not listed below as patches.
-- **go.mod:** Go 1.26; `google.golang.org/protobuf` v1.36.12 (GO-2024-2611),
-  `golang.org/x/crypto` v0.61.0 and `golang.org/x/net` v0.65.0; the test-only
-  requirements (testify, getopt) dropped with the tests and the CLI.
+  fifty files and are not listed below as patches. The package comment in
+  `hdfs.go` and `README.md`, which name the upstream module, are left as
+  upstream wrote them. The rewrite moves some imports out of gofmt's sort
+  order; that is left alone so the diff against upstream stays the rewrite.
+- **go.mod:** `go 1.26.0` (upstream says 1.26.9; the lower floor keeps
+  `artio-drd`'s directive where it is); `golang.org/x/crypto` v0.61.0 and
+  `golang.org/x/net` v0.65.0 (upstream has v0.60.0 and v0.63.0); the
+  test-only and CLI requirements (testify, getopt, yaml) dropped with the
+  tests and the CLI.
 
 ## Why it is here and not in vendor/
 
 It used to live in `artio-drd/vendor/`. That worked until someone ran a
 dependency upgrade: `go mod vendor` rebuilt the directory from pristine
 upstream and deleted every local file in it, and the build then failed on
-`InotifyEdits` and `FileEncryptionInfo` being undefined. The symptom looked
-like an incompatibility with a newer `x/net`; it was not. `vendor/` is a
-cache the toolchain owns and regenerates, so a fork kept only there is one
+`InotifyEdits` and `FileEncryptionInfo` being undefined. `vendor/` is a cache
+the toolchain owns and regenerates, so a fork kept only there is one
 `go mod vendor` away from being lost.
 
 The source of truth is now this directory, which is tracked. `go mod vendor`
 regenerates `vendor/` *from* here (from the commit of it that
 `artio-drd/go.mod` requires), so an upgrade can no longer erase the
-fork — it can only fail to compile against it, which is a conversation
-rather than a silent deletion.
+fork — it can only fail to compile against it.
 
-## What is added
+## Kept: what upstream v2.12.0 does not do
 
-| File | Lines | Why |
+Line counts are against upstream v2.12.0 after the module-path rewrite.
+
+| Patch | Files | Lines | Exit condition |
+|---|---|---|---|
+| **NameNode inotify** — `Client.GetEditsFromTxID`, `InotifyEdits`, typed event decoding. How the replicator learns what changed without polling. Upstream has the generated `inotify.pb.go` but no API over it. | `inotify.go` (new) | 198 | An upstream release exposes `getEditsFromTxid` and decodes its events. |
+| **Kerberos security-layer selection** — answer the NameNode's RFC 4752 layer bitmask with the strongest layer both sides support, and engage the SASL transport for it. Upstream still echoes the server's payload (the `TODO` is still there); its QOP choice (unchanged since v2.4.0) is driven only by a TOKEN/DIGEST-MD5 challenge, which a Kerberos-only NameNode does not send. | `internal/rpc/kerberos.go` | +51 −4 | Upstream selects a layer from the GSSAPI token's bitmask. |
+| **Wrapped outgoing NameNode requests** — `saslTransport.writeRequest`, signing for `auth-int` and sealing for `auth-conf`, with a per-connection sequence counter. Upstream's `saslTransport` still implements only `readResponse`, so it unwraps replies and sends requests in the clear. | `internal/rpc/sasl_transport.go` | +74 −10 | Upstream's `saslTransport` implements `writeRequest`. |
+| **Sealed GSSAPI wrap tokens** (RFC 4121 §4.2.4), for `hadoop.rpc.protection=privacy`. gokrb5 v8.4.4 builds only unsealed tokens; upstream's privacy read decrypts the payload of an unsealed token, a shape no Java peer sends. | `internal/rpc/wrap_token_sealed.go` (new), `internal/rpc/sasl_transport.go` | 148 | gokrb5 or upstream builds and opens sealed wrap tokens. |
+| **`ClientOptions.EDEKDecryptor`** — a caller-supplied EDEK decryptor used in place of upstream's built-in KMS client. Upstream finds the KMS only through the NameNode's key-provider URI and authenticates with the client's own Kerberos credentials and an SPN derived from the URL; the daemon names each cluster's KMS URL and SPN in its configuration (`kmsUrl`, `kmsSpn`) and talks to two clusters' KMSs. Without a decryptor, upstream's KMS client is used unchanged. | `client.go`, `kms.go` | +34, +56 | Upstream accepts a KMS URL/SPN override or a decryptor hook. |
+| **`ClientOptions.RequireEncryption`** — fail `Create` and `Append` when the NameNode returns no encryption-zone metadata, so a missing DR zone cannot turn an encrypted copy into a plaintext one. | `client.go`, `kms.go`, `file_writer.go` | (in the above) +10 | Upstream offers a fail-closed option. |
+| **`ClientOptions.ExpectedEncryptionKey`** — fail `Create` and `Append` unless the zone's key is the named one: `RequireEncryption` proves a zone exists, this proves it is the intended one (a key-disjoint DR copy). | `client.go`, `kms.go`, `file_writer.go` | (in the above) | Upstream offers an expected-key check. |
+| **`FileInfo.EncryptionInfo()`** — the file's encryption metadata (`FileEncryptionInfo`, including `KeyName`) and whether it is in a zone, without reaching through `Sys()` into the internal proto package. `artio-drd`'s plaintext-copy refusal (`replication.HDFSSink.copy`) uses it; it replaced a reflection-based lookup. | `stat.go` | +15 | Upstream exports the file's encryption info. |
+
+Tests for the kept patches: `inotify_test.go`, `inotify_decode_test.go`,
+`encryption_test.go` (the decryptor hook on upstream's AES-CTR streams, fail-
+closed paths, `FileInfo.EncryptionInfo`), `encryption_key_test.go`
+(`RequireEncryption`, `ExpectedEncryptionKey`). The Kerberos patches have no
+unit test of their own; they are exercised by the secure-hadoop fixture at
+`ARTIO_QOP=integrity` and `privacy` (below), and upstream's own
+`internal/rpc` tests pass against them.
+
+Draft upstream proposals for each kept patch are in
+[UPSTREAM-PROPOSALS.md](UPSTREAM-PROPOSALS.md). None has been posted.
+
+## Dropped: covered by upstream
+
+| v2.4.0 fork patch | Covered by | Evidence |
 |---|---|---|
-| `inotify.go` | 198 | Edit-log streaming from the NameNode — `GetEditsFromTxID`, `InotifyEdits`. Upstream has no inotify support at all, and it is how the replicator learns what changed without polling the filesystem. |
-| `internal/rpc/wrap_token_sealed.go` | 148 | Sealed GSSAPI wrap tokens, for a cluster negotiating auth-conf rather than auth-int. |
+| **Encryption at rest** — AES-CTR read, create and append streams with offset-aware seek, KMS decrypt-EEK, the crypto-protocol version on `create`. | v2.9.0 (`Merge pull request #281 from urykhy/encryption`), hardened in v2.11.0 (AES-256 KMS keys, DEK expiry): `aes.go`, `kms.go`, the `enc` paths in `file_reader.go` and `file_writer.go`. | The fork's encryption tests, rewritten against upstream's `kmsGetKey`/`aesCreateCTRStream`/`FileReader.Seek`, pass; the secure-hadoop fixture's key-disjoint copy (read from a zone under one key, written to a zone under another, through MiniKMS) passes at all three protection levels. Only the decryptor hook and the two checks above were re-applied. |
+| **DIGEST-MD5 short read** on protected block reads (`digest_md5_integrity.go`, `digest_md5_privacy.go`). | v2.7.0 (`b9b79fc fix(transfer): account for buffered bytes in SASL conn Read`): `Read` returns a leftover on its own before fetching a new frame; reworked again in v2.11.0 (`83ea9bc`). | `internal/transfer/digest_md5_stream_test.go`, kept here, fails against v2.4.0 (stall and corruption, integrity and privacy) and passes against v2.12.0 unmodified; the fixture's block reads pass at `integrity` and `privacy`. |
 
-Plus their tests: `inotify_test.go`, `inotify_decode_test.go`,
-`encryption_test.go`, `encryption_key_test.go`,
-`internal/transfer/digest_md5_stream_test.go`.
+## Verification of this rebase (2026-12-13)
 
-## What is changed
-
-Line counts are changed-or-added lines against upstream.
-
-| File | Lines | Why |
-|---|---|---|
-| `file_writer.go` | 123 | Encryption-at-rest on write: an EDEK is fetched from the KMS and the stream is enciphered per HDFS transparent encryption. |
-| `client.go` | 86 | Encryption zone awareness, and the entry points the additions above need. |
-| `internal/rpc/sasl_transport.go` | 84 | Negotiating and carrying auth-conf, which pairs with the sealed wrap tokens. |
-| `internal/rpc/kerberos.go` | 54 | The same negotiation on the NameNode connection. |
-| `file_reader.go` | 30 | The read side of encryption-at-rest. |
-| `internal/transfer/digest_md5_integrity.go` | 14 | DIGEST-MD5 framing fixes on the DataNode path. |
-| `internal/transfer/digest_md5_privacy.go` | 14 | As above, for the privacy layer. |
-| `internal/rpc/namenode.go` | 4 | Plumbing for the above. |
-| `internal/transfer/sasl_dialer.go` | 6 | Module path only. |
-
-## Why each change was made
-
-The full reason for each row, including the two upstream defects that left
-`hadoop.rpc.protection=integrity|privacy` broken over Kerberos and the
-DIGEST-MD5 short read that corrupted protected block reads, is in
-[`artio-drd/VENDORING.md`](../../artio-drd/VENDORING.md). In brief:
-
-- **inotify** is how the replicator learns what changed on the source
-  NameNode without polling the filesystem. Upstream has no inotify API.
-- **Encryption at rest** (EDEK decryption through the KMS, AES-CTR read,
-  create and append streams, fail-closed enforcement, and
-  `ClientOptions.ExpectedEncryptionKey`) is what lets the DR copy land in an
-  encryption zone under the DR site's own key, and prove the zone is the
-  intended one. Upstream v2.4.0 had no transparent encryption.
-- **SASL on the NameNode connection** (`kerberos.go`, `sasl_transport.go`):
-  upstream echoed the server's security-layer byte instead of choosing one,
-  and `saslTransport` never wrapped outgoing requests, so only
-  `authentication` worked.
-- **Sealed wrap tokens** (`wrap_token_sealed.go`): gokrb5 builds only unsealed
-  RFC 4121 wrap tokens, so `privacy` needs its own.
-- **DIGEST-MD5 short read** (`digest_md5_integrity.go`,
-  `digest_md5_privacy.go`): upstream returned only the second half of a read
-  that spanned a frame boundary, so protected block reads returned garbage.
-
-## Offered upstream
-
-No issue or pull request has been opened against colinmarc/hdfs for any of
-these changes; none is recorded.
-
-## Upstream status
-
-Checked by reading upstream's source on 2026-12-13, not by running this
-fork's tests against it. After two quiet years upstream released v2.5.0 to
-v2.12.0 between 2026-11-30 and 2026-12-10. v2.12.0 adds transparent
-encryption (a KMS client and AES-CTR streams), selects a QOP during the
-Kerberos handshake, and reworks the DIGEST-MD5 read so a leftover is returned
-on its own. It has no inotify API, no sealed wrap token, no
-`ExpectedEncryptionKey`, and `saslTransport` still implements only
-`readResponse`. Whether its encryption and DIGEST-MD5 code pass this fork's
-tests has not been tried.
-
-## Exit condition
-
-The fork can go when an upstream release has an inotify API
-(`GetEditsFromTxid`), wraps outgoing NameNode requests under
-`integrity` and `privacy`, supports sealed wrap tokens (in this client or in
-gokrb5), and lets a caller require a specific encryption-zone key, and when
-the tests under *What is added* and the secure-hadoop fixture's live Kerberos
-and KMS scenarios pass against it. Rebasing onto v2.12.0 would shrink the
-fork to roughly inotify, the SASL wrapping and the sealed token, and is the
-next step.
+- `go test -race ./...` here: pass.
+- Upstream v2.12.0's own unit tests, copied into a scratch copy of this tree:
+  `internal/rpc`, `internal/sasl`, `internal/transfer`, `internal/security`
+  and `hadoopconf` pass; the root package's failures (tests that need a
+  running MiniDFS) are exactly the same set as on pristine v2.12.0.
+- secure-hadoop fixture (`artio-drd/integration/secure-hadoop`, Kerberos
+  MiniDFS plus MiniKMS, Hadoop 3.4.1), built from this tree:
+  - `ARTIO_QOP=authentication`: `SECURE_HADOOP_ACCEPTANCE=PASS`.
+  - `ARTIO_QOP=integrity` and `privacy`: every HDFS step passes (Kerberos
+    NameNode RPC under the negotiated layer, encrypted read and write through
+    the KMS, key-disjoint copy, expected-key refusal). The run then fails in
+    the Kerberized Hive Metastore step (`hmsthrift: frame carries sequence
+    N, expected 1`), which is not HDFS code; the same failure occurs on the
+    pre-rebase commit (`404ebdd`) built the same way.
 
 ## Re-syncing with upstream
 
-1. Download the new release (`go mod download -json
-   github.com/colinmarc/hdfs/v2@<tag>` gives its directory) and copy its
-   source here, without `cmd/`, `docs/`, `testdata/`, `.github/` or its
-   tests, keeping `LICENSE.txt`.
+1. Download the new release (`git clone https://github.com/colinmarc/hdfs`
+   and `git archive <tag>`, or `go mod download -json
+   github.com/colinmarc/hdfs/v2@<tag>`) and copy its source here, without the
+   files listed under *Not copied*, keeping `LICENSE.txt` and this file.
 2. Rewrite `github.com/colinmarc/hdfs/v2` to this module path throughout
-   (Go imports, `.proto` `go_package` options, `.pb.go` files, `Makefile`).
-3. Re-apply each row of the tables above that the release does not now do
-   itself; `git log -- third_party/hdfs` and the pinned commit hold the
-   current versions. Do not resolve a conflict by taking upstream's file
-   whole: every row is a capability the replicator depends on.
-4. `go test ./...` here: the tests under *What is added* are the ones that
-   fail first if a change is dropped. Then push, re-pin and re-vendor as
-   below, and run the secure-hadoop fixture at each protection level.
+   (Go imports, `.proto` `go_package` options, `.pb.go` files, `Makefile`),
+   but not in `README.md` or the package comment in `hdfs.go`.
+3. For each row of *Kept*, check whether the release now does it (read the
+   source; the exit condition says what to look for). Drop the ones it does,
+   move them to *Dropped* with the release and the evidence, and re-apply the
+   rest. `git log -- third_party/hdfs` and the pinned commit hold the current
+   versions. Do not resolve a conflict by taking upstream's file whole: every
+   kept row is a capability the replicator depends on.
+4. `go test ./...` here, and upstream's own tests against the patched tree
+   in a scratch copy. Then push, re-pin and re-vendor as below, and run the
+   secure-hadoop fixture at each protection level
+   (`ARTIO_QOP=authentication|integrity|privacy`).
+5. If *Kept* becomes empty, delete this directory and require
+   `github.com/colinmarc/hdfs/v2` directly.
 
 ## How CI checks the pin
 
 `artio-drd/go.mod` requires this module at a pseudo-version naming the
-commit that holds it (`b7771bba92c7` as of this writing), and
-`artio-drd/vendor/` holds a copy of that commit. The `vendor` job in
-`.github/workflows/ci.yml` fails when `go mod vendor` would produce anything
-other than the committed `vendor/`, and when `third_party/hdfs` differs from
-the pinned commit (Markdown files excepted, so this file can change without a
-re-pin). A change here therefore cannot ship un-pinned:
+commit that holds it, and `artio-drd/vendor/` holds a copy of that commit.
+The `vendor` job in `.github/workflows/ci.yml` fails when `go mod vendor`
+would produce anything other than the committed `vendor/`, and when
+`third_party/hdfs` differs from the pinned commit (Markdown files excepted,
+so this file can change without a re-pin). A change here therefore cannot
+ship un-pinned:
 
     cd artio-drd
     go get github.com/xogtatech/artio-dr/third_party/hdfs@<pushed commit>
+    go mod tidy
     go mod vendor

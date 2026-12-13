@@ -31,14 +31,19 @@ type SaslDialer struct {
 	Token                     *hadoop.TokenProto
 	EnforceQop                string
 	SkipSaslOnPrivilegedPorts bool
+
+	// cnonce, if set, overrides the random client nonce in the SASL
+	// handshake. For testing only.
+	cnonce string
 }
 
 func (d *SaslDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if d.DialFunc == nil {
-		d.DialFunc = (&net.Dialer{}).DialContext
+	dialFunc := d.DialFunc
+	if dialFunc == nil {
+		dialFunc = (&net.Dialer{}).DialContext
 	}
 
-	conn, err := d.DialFunc(ctx, network, addr)
+	conn, err := dialFunc(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +58,13 @@ func (d *SaslDialer) DialContext(ctx context.Context, network, addr string) (net
 
 	}
 
-	return d.wrapDatanodeConn(conn)
+	wrapped, err := d.wrapDatanodeConn(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	return wrapped, nil
 }
 
 // wrapDatanodeConn performs a shortened SASL negotiation with the datanode,
@@ -67,10 +78,12 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 	auth.Protocol = proto.String(authProtocol)
 
 	ourToken := &hadoop.TokenProto{}
-	ourToken.Kind = d.Token.Kind
-	ourToken.Password = d.Token.Password[:]
-	ourToken.Service = d.Token.Service
-	ourToken.Identifier = d.Token.GetIdentifier()
+	if d.Token != nil {
+		ourToken.Kind = d.Token.Kind
+		ourToken.Password = d.Token.Password[:]
+		ourToken.Service = d.Token.Service
+		ourToken.Identifier = d.Token.GetIdentifier()
+	}
 
 	// If the server defaults have EncryptDataTransfer set but the encryption
 	// key is empty, the namenode doesn't want us to encrypt the block token.
@@ -91,10 +104,11 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 	}
 
 	dgst := digestMD5Handshake{
-		authID:   ourToken.Identifier,
-		passwd:   base64.StdEncoding.EncodeToString(ourToken.Password),
-		hostname: auth.GetServerId(),
-		service:  auth.GetProtocol(),
+		AuthID:   ourToken.Identifier,
+		Passwd:   base64.StdEncoding.EncodeToString(ourToken.Password),
+		Hostname: auth.GetServerId(),
+		Service:  auth.GetProtocol(),
+		Cnonce:   d.cnonce,
 	}
 
 	// Begin the handshake with 0xDEADBEEF and an empty message.
@@ -113,12 +127,41 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 
 	// The response includes a challenge. Compute it and send it back.
 	resp := &hdfs.DataTransferEncryptorMessageProto{}
-	err = readPrefixedMessage(conn, msg)
+	err = readPrefixedMessage(conn, resp)
 	if err != nil {
 		return nil, err
 	}
+	if resp.GetStatus() != hdfs.DataTransferEncryptorMessageProto_SUCCESS {
+		return nil, fmt.Errorf("datanode SASL handshake error (%s): %s", resp.GetStatus().String(), resp.GetMessage())
+	}
 
-	challengeResponse, err := dgst.challengeStep1(msg.Payload)
+	if ch, parseErr := sasl.ParseChallenge(resp.Payload); parseErr == nil {
+		// Honor EnforceQop when the server offers multiple QOPs, while still
+		// allowing a higher protection level (e.g. privacy when integrity is
+		// requested) as required by Hadoop.
+		hasQop := func(q string) bool {
+			for _, o := range ch.Qop {
+				if o == q {
+					return true
+				}
+			}
+			return false
+		}
+		switch d.EnforceQop {
+		case "privacy":
+			if hasQop(sasl.QopPrivacy) {
+				dgst.PreferredQop = sasl.QopPrivacy
+			}
+		case "integrity":
+			if hasQop(sasl.QopPrivacy) && !hasQop(sasl.QopIntegrity) {
+				dgst.PreferredQop = sasl.QopPrivacy
+			} else if hasQop(sasl.QopIntegrity) {
+				dgst.PreferredQop = sasl.QopIntegrity
+			}
+		}
+	}
+
+	challengeResponse, err := dgst.ChallengeStep1(resp.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +169,7 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 	// Use the server's QOP unless one was specified in the local configuration.
 	privacy := false
 	integrity := false
-	switch dgst.token.Qop[0] {
+	switch dgst.Qop() {
 	case sasl.QopPrivacy:
 		privacy = true
 		integrity = true
@@ -139,7 +182,7 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 		integrity = true
 	default:
 		if d.EnforceQop == "privacy" || d.EnforceQop == "integrity" {
-			return nil, fmt.Errorf("negotiating data protection: invalid qop: %s", dgst.token.Qop)
+			return nil, fmt.Errorf("negotiating data protection: invalid qop: %s", dgst.OfferedQops())
 		}
 	}
 
@@ -165,12 +208,16 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 	}
 
 	// Read another response from the server.
+	resp.Reset()
 	err = readPrefixedMessage(conn, resp)
 	if err != nil {
 		return nil, err
 	}
+	if resp.GetStatus() != hdfs.DataTransferEncryptorMessageProto_SUCCESS {
+		return nil, fmt.Errorf("datanode SASL handshake error (%s): %s", resp.GetStatus().String(), resp.GetMessage())
+	}
 
-	err = dgst.challengeStep2(resp.Payload)
+	err = dgst.ChallengeStep2(resp.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -181,15 +228,15 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 		return conn, nil
 	}
 
-	kic, kis := generateIntegrityKeys(dgst.a1())
+	kic, kis := generateIntegrityKeys(dgst.A1())
 
 	var wrapped digestMD5Conn
 	if privacy {
-		if dgst.cipher == "" {
-			return nil, fmt.Errorf("no available cipher among choices: %v", dgst.token.Cipher)
+		if dgst.Cipher() == "" {
+			return nil, fmt.Errorf("no available cipher among choices: %v", dgst.OfferedCiphers())
 		}
 
-		kcc, kcs := generatePrivacyKeys(dgst.a1(), dgst.cipher)
+		kcc, kcs := generatePrivacyKeys(dgst.A1(), dgst.Cipher())
 		wrapped = newDigestMD5PrivacyConn(conn, kic, kis, kcc, kcs)
 	} else {
 		wrapped = newDigestMD5IntegrityConn(conn, kic, kis)
@@ -198,10 +245,13 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 	// If we're going to encrypt, we use the above wrapped connection just for
 	// finishing the handshake.
 	if len(resp.GetCipherOption()) > 0 {
-		cipher := resp.GetCipherOption()[0]
+		cipherOpt := resp.GetCipherOption()[0]
+		if cipherOpt.GetSuite() != hdfs.CipherSuiteProto_AES_CTR_NOPADDING {
+			return nil, fmt.Errorf("unsupported datanode cipher suite: %s", cipherOpt.GetSuite().String())
+		}
 		var outKey []byte
 
-		decoded, err := wrapped.decode(cipher.InKey)
+		decoded, err := wrapped.decode(cipherOpt.InKey)
 		if err != nil {
 			return nil, err
 		}
@@ -209,11 +259,11 @@ func (d *SaslDialer) wrapDatanodeConn(conn net.Conn) (net.Conn, error) {
 		inKey := make([]byte, len(decoded))
 		copy(inKey, decoded)
 
-		if outKey, err = wrapped.decode(cipher.OutKey); err != nil {
+		if outKey, err = wrapped.decode(cipherOpt.OutKey); err != nil {
 			return nil, err
 		}
 
-		return newAesConn(conn, inKey, outKey, cipher.InIv, cipher.OutIv)
+		return newAesConn(conn, inKey, outKey, cipherOpt.InIv, cipherOpt.OutIv)
 	}
 
 	return wrapped, nil

@@ -1,18 +1,21 @@
 package transfer
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
 	"io"
-	"math"
 
 	hdfs "github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_hdfs"
 	"google.golang.org/protobuf/proto"
 )
 
 var errInvalidChecksum = errors.New("invalid checksum")
+
+// maxPacketDataLength caps the payload size of a single datanode packet (64 MiB)
+// to prevent integer overflow or OOM allocations on malformed packet headers.
+const maxPacketDataLength = 64 << 20
+const maxChecksumSize = 64
 
 // blockReadStream implements io.Reader for reading a packet stream for a single
 // block from a single datanode.
@@ -22,8 +25,14 @@ type blockReadStream struct {
 	chunkSize    int
 	checksumSize int
 
-	checksums bytes.Buffer
-	chunk     bytes.Buffer
+	// Reusable buffers to avoid per-packet heap allocations on the read hot path.
+	lenBuf       [6]byte
+	headerBuf    []byte
+	packetHeader hdfs.PacketHeaderProto
+	checksums    []byte
+	chunkBuf     []byte
+	chunkOff     int
+	chunkLen     int
 
 	packetLength int
 	chunkIndex   int
@@ -32,6 +41,12 @@ type blockReadStream struct {
 }
 
 func newBlockReadStream(reader io.Reader, chunkSize int, checksumTab *crc32.Table, checksumSize int) *blockReadStream {
+	if chunkSize <= 0 || chunkSize > maxPacketDataLength {
+		chunkSize = outboundChunkSize
+	}
+	if checksumSize < 0 || checksumSize > maxChecksumSize {
+		checksumSize = 0
+	}
 	return &blockReadStream{
 		reader:       reader,
 		chunkSize:    chunkSize,
@@ -41,43 +56,69 @@ func newBlockReadStream(reader io.Reader, chunkSize int, checksumTab *crc32.Tabl
 }
 
 func (s *blockReadStream) Read(b []byte) (int, error) {
-	if s.chunkIndex == s.numChunks {
+	if len(b) == 0 {
+		return 0, nil
+	}
+
+	// Drain any buffered bytes from a previous small read first, before
+	// checking for end-of-packet / EOF, so trailing bytes in the final chunk
+	// are never silently truncated.
+	if s.chunkOff < s.chunkLen {
+		n := copy(b, s.chunkBuf[s.chunkOff:s.chunkLen])
+		s.chunkOff += n
+		if s.chunkOff == s.chunkLen && s.chunkIndex == s.numChunks && s.lastPacket {
+			return n, io.EOF
+		}
+		return n, nil
+	}
+
+	// Advance past completed or empty packets (Hadoop sends an empty terminal
+	// packet with dataLen == 0 and lastPacketInBlock == true).
+	for s.chunkIndex == s.numChunks {
 		if s.lastPacket {
 			return 0, io.EOF
 		}
 
-		err := s.startPacket()
-		if err != nil {
+		if err := s.startPacket(); err != nil {
 			return 0, err
 		}
 	}
 
-	remainingInPacket := (s.packetLength - (s.chunkIndex * s.chunkSize))
+	remainingInPacket := s.packetLength - (s.chunkIndex * s.chunkSize)
+	if remainingInPacket <= 0 || remainingInPacket > maxPacketDataLength {
+		return 0, errInvalidResponse
+	}
 
-	// For small reads, we need to buffer a single chunk. If we did that
-	// previously, read the rest of the buffer, so we're aligned back on a
-	// chunk boundary.
-	if s.chunk.Len() > 0 {
-		n, _ := s.chunk.Read(b)
-		return n, nil
-	} else if len(b) < s.chunkSize {
+	// For small reads, buffer a single chunk so we can verify its full CRC
+	// before delivering bytes to the caller.
+	if len(b) < s.chunkSize {
 		chunkSize := s.chunkSize
 		if chunkSize > remainingInPacket {
 			chunkSize = remainingInPacket
 		}
+		if chunkSize <= 0 || chunkSize > maxPacketDataLength {
+			return 0, errInvalidResponse
+		}
 
-		_, err := io.CopyN(&s.chunk, s.reader, int64(chunkSize))
-		if err != nil {
+		if cap(s.chunkBuf) < chunkSize {
+			s.chunkBuf = make([]byte, chunkSize)
+		}
+		chunk := s.chunkBuf[:chunkSize]
+		if _, err := io.ReadFull(s.reader, chunk); err != nil {
 			return 0, err
 		}
 
-		err = s.validateChecksum(s.chunk.Bytes())
-		if err != nil {
+		if err := s.validateChecksum(chunk); err != nil {
 			return 0, err
 		}
 
 		s.chunkIndex++
-		n, _ := s.chunk.Read(b)
+		n := copy(b, chunk)
+		s.chunkOff = n
+		s.chunkLen = chunkSize
+		if s.chunkOff == s.chunkLen && s.chunkIndex == s.numChunks && s.lastPacket {
+			return n, io.EOF
+		}
 		return n, nil
 	}
 
@@ -86,7 +127,7 @@ func (s *blockReadStream) Read(b []byte) (int, error) {
 	// efficient.
 	var amountToRead int
 	var chunksToRead int
-	if len(b) > remainingInPacket {
+	if len(b) >= remainingInPacket {
 		chunksToRead = s.numChunks - s.chunkIndex
 		amountToRead = remainingInPacket
 	} else {
@@ -96,20 +137,22 @@ func (s *blockReadStream) Read(b []byte) (int, error) {
 
 	n, err := io.ReadFull(s.reader, b[:amountToRead])
 	if err != nil {
-		return n, err
+		// Never return unverified bytes to the caller on a mid-packet I/O
+		// failure; returning 0 lets BlockReader fail over cleanly from the
+		// exact same offset.
+		return 0, err
 	}
 
 	// Validate the bytes we just read into b against the packet checksums.
 	for i := 0; i < chunksToRead; i++ {
 		chunkOff := i * s.chunkSize
 		chunkEnd := chunkOff + s.chunkSize
-		if chunkEnd >= n {
+		if chunkEnd > n {
 			chunkEnd = n
 		}
 
-		err := s.validateChecksum(b[chunkOff:chunkEnd])
-		if err != nil {
-			return n, err
+		if err := s.validateChecksum(b[chunkOff:chunkEnd]); err != nil {
+			return chunkOff, err
 		}
 
 		s.chunkIndex++
@@ -130,8 +173,10 @@ func (s *blockReadStream) validateChecksum(b []byte) error {
 	}
 
 	checksumOffset := 4 * s.chunkIndex
-	checksumBytes := s.checksums.Bytes()[checksumOffset : checksumOffset+4]
-	checksum := binary.BigEndian.Uint32(checksumBytes)
+	if checksumOffset < 0 || checksumOffset+4 > len(s.checksums) {
+		return errInvalidChecksum
+	}
+	checksum := binary.BigEndian.Uint32(s.checksums[checksumOffset : checksumOffset+4])
 
 	crc := crc32.Checksum(b, s.checksumTab)
 	if crc != checksum {
@@ -148,14 +193,39 @@ func (s *blockReadStream) startPacket() error {
 	}
 
 	dataLength := int(header.GetDataLen())
-	numChunks := int(math.Ceil(float64(dataLength) / float64(s.chunkSize)))
+	if dataLength < 0 || dataLength > maxPacketDataLength {
+		return errInvalidResponse
+	}
 
-	checksumsLength := numChunks * s.checksumSize
-	s.checksums.Reset()
-	s.checksums.Grow(checksumsLength)
-	_, err = io.CopyN(&s.checksums, s.reader, int64(checksumsLength))
-	if err != nil {
-		return err
+	chunkSize := s.chunkSize
+	if chunkSize <= 0 || chunkSize > maxPacketDataLength {
+		return errInvalidResponse
+	}
+
+	numChunks := 0
+	if dataLength > 0 {
+		numChunks = (dataLength-1)/chunkSize + 1
+	}
+
+	checksumSize := s.checksumSize
+	if checksumSize < 0 || checksumSize > maxChecksumSize {
+		return errInvalidResponse
+	}
+
+	checksumsLength := numChunks * checksumSize
+	if checksumsLength > 0 {
+		if checksumsLength > maxPacketDataLength {
+			return errInvalidResponse
+		}
+		if cap(s.checksums) < checksumsLength {
+			s.checksums = make([]byte, checksumsLength)
+		}
+		s.checksums = s.checksums[:checksumsLength]
+		if _, err = io.ReadFull(s.reader, s.checksums); err != nil {
+			return err
+		}
+	} else {
+		s.checksums = s.checksums[:0]
 	}
 
 	s.packetLength = dataLength
@@ -167,22 +237,24 @@ func (s *blockReadStream) startPacket() error {
 }
 
 func (s *blockReadStream) readPacketHeader() (*hdfs.PacketHeaderProto, error) {
-	lengthBytes := make([]byte, 6)
-	_, err := io.ReadFull(s.reader, lengthBytes)
-	if err != nil {
+	if _, err := io.ReadFull(s.reader, s.lenBuf[:]); err != nil {
 		return nil, err
 	}
 
 	// We don't actually care about the total length.
-	packetHeaderLength := binary.BigEndian.Uint16(lengthBytes[4:])
-	packetHeaderBytes := make([]byte, packetHeaderLength)
-	_, err = io.ReadFull(s.reader, packetHeaderBytes)
-	if err != nil {
+	packetHeaderLength := int(binary.BigEndian.Uint16(s.lenBuf[4:]))
+	if cap(s.headerBuf) < packetHeaderLength {
+		s.headerBuf = make([]byte, packetHeaderLength)
+	}
+	headerBytes := s.headerBuf[:packetHeaderLength]
+	if _, err := io.ReadFull(s.reader, headerBytes); err != nil {
 		return nil, err
 	}
 
-	packetHeader := &hdfs.PacketHeaderProto{}
-	err = proto.Unmarshal(packetHeaderBytes, packetHeader)
+	s.packetHeader.Reset()
+	if err := proto.Unmarshal(headerBytes, &s.packetHeader); err != nil {
+		return nil, err
+	}
 
-	return packetHeader, nil
+	return &s.packetHeader, nil
 }

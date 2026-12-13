@@ -3,6 +3,8 @@ package transfer
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"fmt"
+	"io"
 	"net"
 	"time"
 )
@@ -10,12 +12,18 @@ import (
 type aesConn struct {
 	conn net.Conn
 
-	encStream cipher.StreamWriter
+	encStream cipher.Stream
 	decStream cipher.StreamReader
+	encBuf    []byte
 }
 
 func newAesConn(conn net.Conn, inKey, outKey, inIv, outIv []byte) (net.Conn, error) {
-	c := &aesConn{conn: conn}
+	if len(inIv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid AES input IV length: %d", len(inIv))
+	}
+	if len(outIv) != aes.BlockSize {
+		return nil, fmt.Errorf("invalid AES output IV length: %d", len(outIv))
+	}
 
 	encBlock, err := aes.NewCipher(inKey)
 	if err != nil {
@@ -27,9 +35,11 @@ func newAesConn(conn net.Conn, inKey, outKey, inIv, outIv []byte) (net.Conn, err
 		return nil, err
 	}
 
-	c.encStream = cipher.StreamWriter{S: cipher.NewCTR(encBlock, inIv), W: conn}
-	c.decStream = cipher.StreamReader{S: cipher.NewCTR(decBlock, outIv), R: conn}
-	return c, nil
+	return &aesConn{
+		conn:      conn,
+		encStream: cipher.NewCTR(encBlock, inIv),
+		decStream: cipher.StreamReader{S: cipher.NewCTR(decBlock, outIv), R: conn},
+	}, nil
 }
 
 func (d *aesConn) Close() error {
@@ -57,7 +67,20 @@ func (d *aesConn) SetWriteDeadline(t time.Time) error {
 }
 
 func (d *aesConn) Write(b []byte) (n int, err error) {
-	return d.encStream.Write(b)
+	if len(b) == 0 {
+		return 0, nil
+	}
+
+	if cap(d.encBuf) < len(b) {
+		d.encBuf = make([]byte, len(b))
+	}
+	dst := d.encBuf[:len(b)]
+	d.encStream.XORKeyStream(dst, b)
+	n, err = d.conn.Write(dst)
+	if n != len(b) && err == nil {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (d *aesConn) Read(b []byte) (n int, err error) {

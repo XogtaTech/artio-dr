@@ -1,7 +1,6 @@
 package rpc
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 
@@ -31,17 +30,17 @@ type saslTransport struct {
 // writeRequest wraps an RPC request in the SASL envelope the namenode expects
 // once a security layer has been negotiated.
 //
-// Upstream v2.4.0 implements only readResponse, inheriting the unwrapped
-// writeRequest from basicTransport. That makes a client on an auth-int or
-// auth-conf connection unwrap what it receives while sending in the clear,
-// which the namenode cannot parse. See VENDORING.md.
+// Upstream (v2.4.0 through v2.12.0) implements only readResponse, inheriting
+// the unwrapped writeRequest from basicTransport. That makes a client on an
+// auth-int or auth-conf connection unwrap what it receives while sending in
+// the clear, which the namenode cannot parse. See PATCHES.md.
 //
 // The envelope mirrors readResponse exactly: the ordinary request packet
 // becomes the wrap token's payload, and the token travels inside an
 // RpcSaslProto in WRAP state, addressed to the SASL call id.
 func (t *saslTransport) writeRequest(w io.Writer, method string, requestID int32, req proto.Message) error {
 	rrh := newRPCRequestHeader(requestID, t.clientID)
-	rh := newRequestHeader(method)
+	rh := t.requestHeader(method)
 
 	inner, err := makeRPCPacket(rrh, rh, req)
 	if err != nil {
@@ -52,8 +51,8 @@ func (t *saslTransport) writeRequest(w io.Writer, method string, requestID int32
 
 	var tokenBytes []byte
 	if t.privacy {
-		// auth-conf needs a genuine RFC 4121 §4.2.4 sealed token. gokrb5 builds
-		// only the unsealed layout, so it is constructed here.
+		// auth-conf needs a genuine RFC 4121 section 4.2.4 sealed token.
+		// gokrb5 builds only the unsealed layout, so it is constructed here.
 		tokenBytes, err = sealWrapToken(t.sessionKey, t.seqNum, inner)
 		if err != nil {
 			return err
@@ -104,13 +103,13 @@ func (t *saslTransport) readResponse(r io.Reader, method string, requestID int32
 
 	if t.privacy {
 		// A sealed token, not an unsealed one carrying ciphertext: upstream
-		// read it the latter way, which no Java peer produces.
+		// reads it the latter way, which no Java peer produces.
 		decrypted, err := openWrapToken(t.sessionKey, sasl.GetToken())
 		if err != nil {
 			return err
 		}
 
-		err = readRPCPacket(bytes.NewReader(decrypted), rrh, resp)
+		err = readRPCPacketFromSlice(decrypted, rrh, resp)
 		if err != nil {
 			return err
 		}
@@ -120,12 +119,15 @@ func (t *saslTransport) readResponse(r io.Reader, method string, requestID int32
 			return err
 		}
 		// Verify the checksum; the blob is just a normal RPC response.
-		_, err = wrapToken.Verify(t.sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL)
+		ok, err := wrapToken.Verify(t.sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL)
 		if err != nil {
-			return fmt.Errorf("unverifiable message from namenode: %s", err)
+			return fmt.Errorf("unverifiable message from namenode: %w", err)
+		}
+		if !ok {
+			return fmt.Errorf("unverifiable message from namenode: checksum mismatch")
 		}
 
-		err = readRPCPacket(bytes.NewReader(wrapToken.Payload), rrh, resp)
+		err = readRPCPacketFromSlice(wrapToken.Payload, rrh, resp)
 		if err != nil {
 			return err
 		}

@@ -43,3 +43,24 @@ func TestExpectedEncryptionKeyUnsetChecksNothing(t *testing.T) {
 		t.Fatalf("unset should not check: %v", err)
 	}
 }
+
+// RequireEncryption fails a file the namenode places in no zone.
+func TestRequireEncryptionRejectsAFileOutsideAnyZone(t *testing.T) {
+	client := &Client{options: ClientOptions{RequireEncryption: true}}
+	if err := client.checkEncryptionZone(nil); err == nil {
+		t.Fatal("a file outside any zone passed RequireEncryption")
+	}
+	if err := (&Client{}).checkEncryptionZone(nil); err != nil {
+		t.Fatalf("RequireEncryption unset should not check: %v", err)
+	}
+}
+
+func TestEncryptionZoneCheckAppliesTheExpectedKey(t *testing.T) {
+	client := &Client{options: ClientOptions{RequireEncryption: true, ExpectedEncryptionKey: "dr-key"}}
+	if err := client.checkEncryptionZone(&hdfs.FileEncryptionInfoProto{KeyName: proto.String("primary-key")}); err == nil {
+		t.Fatal("a zone under another key passed")
+	}
+	if err := client.checkEncryptionZone(&hdfs.FileEncryptionInfoProto{KeyName: proto.String("dr-key")}); err != nil {
+		t.Fatalf("the intended zone was rejected: %v", err)
+	}
+}

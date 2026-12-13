@@ -10,21 +10,22 @@ import (
 	"hash"
 	"io"
 	"net"
-	"syscall"
+	"os"
+	"sync/atomic"
 	"time"
 )
 
-// digestMD5IntegrityConn returns a net.Conn wrapper that peforms md5-digest
+// digestMD5IntegrityConn returns a net.Conn wrapper that performs md5-digest
 // integrity checks on data passing over it.
 type digestMD5IntegrityConn struct {
-	conn         net.Conn
-	readDeadline time.Time
+	conn             net.Conn
+	readDeadlineUnix atomic.Int64
 
 	readBuf  bytes.Buffer
 	writeBuf bytes.Buffer
 
-	sendSeqNum int
-	readSeqNum int
+	sendSeqNum uint32
+	readSeqNum uint32
 
 	encodeMAC hash.Hash
 	decodeMAC hash.Hash
@@ -50,13 +51,26 @@ func (d *digestMD5IntegrityConn) RemoteAddr() net.Addr {
 	return d.conn.RemoteAddr()
 }
 
+func (d *digestMD5IntegrityConn) setReadDeadlineValue(t time.Time) {
+	if t.IsZero() {
+		d.readDeadlineUnix.Store(0)
+	} else {
+		d.readDeadlineUnix.Store(t.UnixNano())
+	}
+}
+
+func (d *digestMD5IntegrityConn) readDeadlineExpired() bool {
+	ns := d.readDeadlineUnix.Load()
+	return ns != 0 && time.Now().UnixNano() > ns
+}
+
 func (d *digestMD5IntegrityConn) SetDeadline(t time.Time) error {
-	d.readDeadline = t
+	d.setReadDeadlineValue(t)
 	return d.conn.SetDeadline(t)
 }
 
 func (d *digestMD5IntegrityConn) SetReadDeadline(t time.Time) error {
-	d.readDeadline = t
+	d.setReadDeadlineValue(t)
 	return d.conn.SetReadDeadline(t)
 }
 
@@ -64,71 +78,83 @@ func (d *digestMD5IntegrityConn) SetWriteDeadline(t time.Time) error {
 	return d.conn.SetWriteDeadline(t)
 }
 
-func (d *digestMD5IntegrityConn) Write(b []byte) (n int, err error) {
+func (d *digestMD5IntegrityConn) Write(b []byte) (int, error) {
 	inputLen := len(b)
-	seqBuf := lenEncodeBytes(d.sendSeqNum)
-	outputLen := macDataLen + inputLen + macHMACLen + macMsgTypeLen + macSeqNumLen
+	seqBuf := seqNumEncodeBytes(d.sendSeqNum)
+	frameLen := inputLen + macHMACLen + macMsgTypeLen + macSeqNumLen
+	outputLen := macDataLen + frameLen
 
 	d.writeBuf.Reset()
 	d.writeBuf.Grow(outputLen)
 
-	binary.Write(&d.writeBuf, binary.BigEndian, int32(outputLen-macDataLen))
+	var lenBytes [4]byte
+	binary.BigEndian.PutUint32(lenBytes[:], uint32(frameLen))
+	d.writeBuf.Write(lenBytes[:])
 	d.writeBuf.Write(b)
 
-	hmac := msgHMAC(d.encodeMAC, seqBuf, b)
-	d.writeBuf.Write(hmac)
+	var sum [md5.Size]byte
+	d.writeBuf.Write(msgHMACBuf(d.encodeMAC, seqBuf, b, &sum))
 	d.writeBuf.Write(macMsgType[:])
-	binary.Write(&d.writeBuf, binary.BigEndian, int32(d.sendSeqNum))
+	d.writeBuf.Write(seqBuf[:])
 
 	d.sendSeqNum++
 	wr, err := d.writeBuf.WriteTo(d.conn)
-	return int(wr), err
+	if err != nil {
+		return 0, err
+	}
+	if wr != int64(outputLen) {
+		return 0, io.ErrShortWrite
+	}
+	return inputLen, nil
 }
 
 // Read will decode the underlying bytes and then copy them from our
 // buffer into the provided byte slice
 func (d *digestMD5IntegrityConn) Read(b []byte) (int, error) {
-	if !d.readDeadline.IsZero() && d.readDeadline.Before(time.Now()) {
-		return 0, syscall.ETIMEDOUT
+	if d.readDeadlineExpired() {
+		return 0, os.ErrDeadlineExceeded
 	}
 
+	if len(b) == 0 {
+		return 0, nil
+	}
+
+	// Serve anything left over from a previous message first. Returning it
+	// immediately keeps the byte count consistent with the buffer contents.
 	n, err := d.readBuf.Read(b)
-	if len(b) == n || (err != nil && err != io.EOF) {
-		return n, err
+	if n > 0 {
+		return n, nil
+	} else if err != nil && err != io.EOF {
+		return 0, err
 	}
 
-	var sz int32
-	err = binary.Read(d.conn, binary.BigEndian, &sz)
-	if err != nil {
-		return n, err
+	var lenBytes [4]byte
+	if _, err = io.ReadFull(d.conn, lenBytes[:]); err != nil {
+		return 0, err
+	}
+	sz := int32(binary.BigEndian.Uint32(lenBytes[:]))
+	if sz < minSaslFrameLen || sz > maxSaslFrameLen {
+		return 0, fmt.Errorf("invalid digest-md5 integrity frame length: %d", sz)
 	}
 
 	d.readBuf.Reset()
 	d.readBuf.Grow(int(sz))
-	_, err = io.CopyN(&d.readBuf, d.conn, int64(sz))
-	if err != nil {
-		return n, err
+	if _, err = io.CopyN(&d.readBuf, d.conn, int64(sz)); err != nil {
+		d.readBuf.Reset()
+		if err == io.EOF {
+			return 0, io.ErrUnexpectedEOF
+		}
+		return 0, err
 	}
 
 	decoded, err := d.decode(d.readBuf.Bytes())
 	if err != nil {
-		return n, err
+		d.readBuf.Reset()
+		return 0, err
 	}
 
 	d.readBuf.Truncate(len(decoded))
-	// Return BOTH halves. Upstream returned only the count from this second
-	// Read, discarding the bytes already copied from the previous frame's
-	// remainder: the caller then believed fewer bytes had arrived and re-read
-	// over them, silently corrupting the stream. It only triggers when a frame
-	// left a remainder, which is what streaming a block read does and what the
-	// small control messages on the write path never do — so writes worked and
-	// reads returned garbage. See VENDORING.md.
-	m, err := d.readBuf.Read(b[n:])
-	if err == io.EOF && n+m > 0 {
-		// Bytes were delivered; EOF belongs to the next call.
-		err = nil
-	}
-	return n + m, err
+	return d.readBuf.Read(b)
 }
 
 // decode will decode a message from the server and perform the integrity
@@ -137,20 +163,21 @@ func (d *digestMD5IntegrityConn) Read(b []byte) (int, error) {
 // copied to a new slice before calling decode again
 func (d *digestMD5IntegrityConn) decode(input []byte) ([]byte, error) {
 	inputLen := len(input)
-	if inputLen < saslIntegrityPrefixLength {
-		return nil, fmt.Errorf("Input length smaller than the integrity prefix")
+	if inputLen < minSaslFrameLen {
+		return nil, fmt.Errorf("input length %d smaller than minimum integrity frame size", inputLen)
 	}
 
-	seqBuf := lenEncodeBytes(d.readSeqNum)
+	seqBuf := seqNumEncodeBytes(d.readSeqNum)
 
 	dataLen := inputLen - macHMACLen - macMsgTypeLen - macSeqNumLen
-	hmac := msgHMAC(d.decodeMAC, seqBuf, input[:dataLen])
+	var sum [md5.Size]byte
+	expectedMAC := msgHMACBuf(d.decodeMAC, seqBuf, input[:dataLen], &sum)
 
 	seqNumStart := inputLen - macSeqNumLen
 	msgTypeStart := seqNumStart - macMsgTypeLen
 	origHashStart := msgTypeStart - macHMACLen
 
-	if !bytes.Equal(hmac, input[origHashStart:origHashStart+macHMACLen]) ||
+	if !hmac.Equal(expectedMAC, input[origHashStart:origHashStart+macHMACLen]) ||
 		!bytes.Equal(macMsgType[:], input[msgTypeStart:msgTypeStart+macMsgTypeLen]) ||
 		!bytes.Equal(seqBuf[:], input[seqNumStart:seqNumStart+macSeqNumLen]) {
 		return nil, errors.New("HMAC Integrity Check failed")
@@ -160,13 +187,24 @@ func (d *digestMD5IntegrityConn) decode(input []byte) ([]byte, error) {
 	return input[:dataLen], nil
 }
 
+func seqNumEncodeBytes(seqnum uint32) (out [4]byte) {
+	binary.BigEndian.PutUint32(out[:], seqnum)
+	return
+}
+
 // msgHMAC implements the HMAC wrapper per the RFC:
 //
-//     HMAC(ki, {seqnum, msg})[0..9].
+//	HMAC(ki, {seqnum, msg})[0..9].
 func msgHMAC(mac hash.Hash, seq [4]byte, msg []byte) []byte {
+	var sum [md5.Size]byte
+	out := make([]byte, macHMACLen)
+	copy(out, msgHMACBuf(mac, seq, msg, &sum))
+	return out
+}
+
+func msgHMACBuf(mac hash.Hash, seq [4]byte, msg []byte, sum *[md5.Size]byte) []byte {
 	mac.Reset()
 	mac.Write(seq[:])
 	mac.Write(msg)
-
-	return mac.Sum(nil)[:10]
+	return mac.Sum(sum[:0])[:macHMACLen]
 }
