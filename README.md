@@ -499,7 +499,7 @@ artio-drd verify \
 
 ## Requirements
 
-- Java 17, Go 1.26 (to build; `artio-drd/go.mod` names the exact version)
+- Java 17, Go 1.26 or newer (to build)
 - Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.1)
 - Hive Metastore 3.1.x, notification log retention ≥ 72 hours
 - ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)

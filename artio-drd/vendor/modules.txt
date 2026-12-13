@@ -96,8 +96,8 @@ github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_hdfs
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
-# github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6
-## explicit; go 1.26.11
+# github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5
+## explicit; go 1.26
 github.com/xogtatech/thriftsasl
 # golang.org/x/crypto v0.11.0
 ## explicit; go 1.17

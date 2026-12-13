@@ -1,6 +1,6 @@
 module github.com/xogtatech/artio-dr/artio-drd
 
-go 1.26.11
+go 1.26
 
 require (
 	github.com/go-zookeeper/zk v1.0.4
@@ -12,7 +12,7 @@ require (
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
 	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261207133827-3b8c1d001778
-	github.com/xogtatech/thriftsasl v0.0.0-20261207060430-6ab6092698c6
+	github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5
 	gopkg.in/yaml.v3 v3.0.1
 )
 
