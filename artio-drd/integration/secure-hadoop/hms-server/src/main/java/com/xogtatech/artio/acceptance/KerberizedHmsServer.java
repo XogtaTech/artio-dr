@@ -1,3 +1,20 @@
+/*
+ * Copyright 2026 Xogta Technologies Limited
+ *
+ * main() follows the secure-mode start-up sequence of
+ * org.apache.hadoop.hive.metastore.HiveMetaStore.startMetaStore in
+ * Apache Hive 3.1.3 (standalone-metastore), Copyright 2008-2019 The Apache
+ * Software Foundation, licensed under the Apache License, Version 2.0
+ * (http://www.apache.org/licenses/LICENSE-2.0; a copy is in
+ * licenses/Apache-2.0.txt at the repository root).
+ *
+ * Changes from that sequence: the SASL bridge is obtained through
+ * HadoopThriftAuthBridge.getBridge(); the transport factory and processor are
+ * wrapped to log each connection, SASL outcome and message; SSL, framed
+ * transport, the compact protocol, the non-SASL paths, worker-thread limits
+ * and connection metrics are omitted; and the metastore schema, a database
+ * and a delegation token are set up for the acceptance run. See NOTICE.
+ */
 package com.xogtatech.artio.acceptance;
 
 import java.sql.Connection;

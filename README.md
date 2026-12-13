@@ -550,3 +550,6 @@ affiliates, has fewer than 50 employees and less than US$50 million in annual
 revenue; any other production deployment needs a commercial licence from Xogta
 Technologies Limited. Development, testing and evaluation are free for
 everyone. See [LICENSE](LICENSE).
+
+Third-party code and dependencies, and their licences, are listed in
+[NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
