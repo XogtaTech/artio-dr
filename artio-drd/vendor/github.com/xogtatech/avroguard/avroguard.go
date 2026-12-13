@@ -29,9 +29,49 @@
 // the global default) and behind a recover, so a defect we did not foresee
 // becomes an error rather than a crashed worker.
 //
-// The same file is kept in artio-ingest (artio-extract/internal/avroguard),
-// artio-custody (fileio/internal/avroguard) and artio-dr
-// (artio-drd/internal/avroguard). Change all three together.
+// # Which check answers which advisory
+//
+//   - GO-2026-5046: every array and map block count is walked against the
+//     bytes of the block before hamba loops over it. A count bigger than
+//     Limits.MaxItems is refused outright; a smaller one must be followed by
+//     that many items actually present in the block, and items that occupy
+//     no bytes (null, fixed(0), an empty record) draw on
+//     Limits.MaxZeroWidth, so the walk's own work is proportional to the
+//     block's size.
+//   - GO-2026-5047: a MinInt64 count is refused rather than negated, the sum
+//     of an array's or map's block counts is bounded by Limits.MaxItems
+//     before it is added, block record counts and sizes must be
+//     non-negative, and an explicit collection block size must equal the
+//     bytes its items occupy.
+//   - GO-2026-5048: map entries are bounded by Limits.MaxItems, summed across
+//     all of the map's blocks, and hamba's own MaxSliceAllocSize and
+//     MaxByteSliceSize are set from MaxItems and MaxValueBytes on a
+//     dedicated avro.Config.
+//   - The container reader: each block is at most Limits.MaxBlockBytes
+//     stored and decompressed (deflate, snappy and zstandard alike), the
+//     header at most Limits.MaxHeaderBytes, and storage grows with data that
+//     has arrived rather than with sizes the file declares.
+//
+// # What the tests prove
+//
+// The tests feed crafted inputs for each advisory pattern and prove that
+// this package refuses them within a time and allocation budget, and that
+// FuzzDecoder finds no input that panics, hangs or allocates without bound.
+// They do not prove that hamba v2.31.0 would hang, overflow or exhaust
+// memory on every one of those inputs: some patterns are refused here
+// because they are malformed, not because each was shown to break the
+// library. The guard is deliberately stricter than the advisories.
+//
+// # When to stop using it
+//
+// The fixes for all three advisories were published in the
+// github.com/iskorotkov/avro/v2 fork at v2.33.0, which also adds an opt-in
+// Config.MaxMapAllocSize; github.com/hamba/avro/v2 has no fixed release
+// (v2.31.0 is the newest). Once the module you decode with carries the
+// fixes, set MaxMapAllocSize and MaxSliceAllocSize yourself and govulncheck
+// is clean, this package has done its job. Check the container reader's
+// block-size allocation and decompression bounds upstream before dropping
+// it: those are not covered by the advisories.
 package avroguard
 
 import (
@@ -99,6 +139,18 @@ type Limits struct {
 // DefaultLimits are generous for real files: an Iceberg manifest targets
 // 8 MiB, Avro writers cut blocks at 16 KiB to 1 MiB, and a customer extract
 // has string columns, not 16 MiB blobs.
+//
+//	MaxHeaderBytes   32 MiB
+//	MaxMetaEntries   1,024 (a metadata key is at most 4 KiB, always)
+//	MaxBlockBytes    64 MiB, stored and decompressed
+//	MaxBlockRecords  4,194,304
+//	MaxValueBytes    16 MiB
+//	MaxItems         4,194,304 per array or map, across its blocks
+//	MaxDepth         128
+//	MaxSchemaDepth   512
+//	MaxZeroWidth     1,048,576 per block
+//	MaxRecords       unlimited
+//	MaxTotalBytes    unlimited
 func DefaultLimits() Limits {
 	return Limits{
 		MaxHeaderBytes:  32 << 20,

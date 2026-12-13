@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xogtatech/artio-dr/artio-drd/internal/avroguard"
+	"github.com/xogtatech/avroguard"
 )
 
 // hostileManifest is a container whose single block holds payload, built by

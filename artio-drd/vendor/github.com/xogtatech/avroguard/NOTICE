@@ -1,0 +1,10 @@
+avroguard
+Copyright 2026 Xogta Technologies Limited
+
+This product includes software developed at Xogta Technologies Limited.
+
+avroguard is an independent implementation of the Avro object container
+framing and binary encoding checks, written from the Apache Avro
+specification. No source from hamba/avro or Apache Avro was used or copied.
+It links hamba/avro, golang/snappy and klauspost/compress as ordinary
+dependencies; see THIRD_PARTY_NOTICES.md.

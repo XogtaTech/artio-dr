@@ -56,7 +56,9 @@ They will stay listed until upstream ships a fix.
 
 The daemon decodes Avro in one place: `internal/iceberg.ReadAvro`, for the
 Iceberg manifests and manifest lists it reads from a source store. It does not
-hand the library raw bytes. `artio-drd/internal/avroguard` parses the container
+hand the library raw bytes. [`github.com/xogtatech/avroguard`](https://github.com/xogtatech/avroguard),
+our shared pre-validator (a stopgap until hamba ships fixes; its README says
+which check answers which advisory and when to drop it), parses the container
 header and every block itself, refusing a file over 128 MiB stored or
 decompressed, a block over 64 MiB, more than 4,194,304 records in a block, a
 value over 16 MiB, more than 4,194,304 items in one array or map (summed
@@ -66,9 +68,9 @@ datum against the schema, so each count the library will loop over has been
 checked (MinInt64 refused, sums bounded, items present in the block's bytes,
 zero-width items capped at 1,048,576 per block) before the library decodes it
 under a dedicated `avro.Config` behind a `recover`. The limits are
-`iceberg.ManifestLimits`. Crafted inputs for each advisory are in
-`internal/avroguard/avroguard_test.go` and
-`internal/iceberg/manifest_bounds_test.go`.
+`iceberg.ManifestLimits`. Crafted inputs for each advisory are in the
+library's own tests and fuzzer, and `internal/iceberg/manifest_bounds_test.go`
+checks them against the manifest limits.
 
 ## Hardening checklist for deployments
 

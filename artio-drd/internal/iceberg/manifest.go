@@ -11,7 +11,7 @@ import (
 	"github.com/hamba/avro/v2"
 	"github.com/hamba/avro/v2/ocf"
 
-	"github.com/xogtatech/artio-dr/artio-drd/internal/avroguard"
+	"github.com/xogtatech/avroguard"
 )
 
 // ManifestFile is one entry of a manifest list: a manifest and the snapshot
