@@ -17,18 +17,34 @@ func (c *Client) Remove(name string) error {
 // can but returns the first error it encounters. If the path does not exist,
 // RemoveAll returns nil (no error).
 func (c *Client) RemoveAll(name string) error {
-	err := delete(c, name, true)
-	if os.IsNotExist(err) {
-		return nil
+	req := &hdfs.DeleteRequestProto{
+		Src:       proto.String(name),
+		Recursive: proto.Bool(true),
+	}
+	resp := &hdfs.DeleteResponseProto{}
+
+	err := c.namenode.Execute("delete", req, resp)
+	if err != nil {
+		err = interpretException(err)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return &os.PathError{"remove", name, err}
+	} else if resp.Result == nil {
+		return &os.PathError{
+			"remove",
+			name,
+			errors.New("unexpected empty response"),
+		}
 	}
 
-	return err
+	return nil
 }
 
 func delete(c *Client, name string, recursive bool) error {
 	_, err := c.getFileInfo(name)
 	if err != nil {
-		return &os.PathError{"remove", name, err}
+		return &os.PathError{"remove", name, interpretException(err)}
 	}
 
 	req := &hdfs.DeleteRequestProto{
@@ -46,6 +62,8 @@ func delete(c *Client, name string, recursive bool) error {
 			name,
 			errors.New("unexpected empty response"),
 		}
+	} else if !resp.GetResult() {
+		return &os.PathError{"remove", name, os.ErrNotExist}
 	}
 
 	return nil

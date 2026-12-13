@@ -167,7 +167,7 @@ transactional listeners, including Kudu plugins where present, must be preserved
 when enabling or verifying `DbNotificationListener`.
 
 The HDFS changes are a maintained fork of `github.com/colinmarc/hdfs/v2`
-v2.4.0 in `../third_party/hdfs`, published as the module
+v2.12.0 in `../third_party/hdfs`, published as the module
 `github.com/xogtatech/artio-dr/third_party/hdfs`. Read `VENDORING.md`
 before changing that dependency.
 

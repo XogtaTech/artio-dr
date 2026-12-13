@@ -1,8 +1,10 @@
 package transfer
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -21,6 +23,9 @@ type ChecksumReader struct {
 	UseDatanodeHostname bool
 	// DialFunc is used to connect to the datanodes. If nil, then (&net.Dialer{}).DialContext is used
 	DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+	// ReadTimeout is the maximum time to wait for the datanode response. A
+	// zero value means no timeout.
+	ReadTimeout time.Duration
 
 	deadline  time.Time
 	datanodes *datanodeFailover
@@ -34,8 +39,35 @@ func (cr *ChecksumReader) SetDeadline(t time.Time) error {
 	return nil
 }
 
+// BlockChecksum is the checksum of a block along with the parameters HDFS
+// uses to describe the file-wide checksum algorithm.
+type BlockChecksum struct {
+	// BytesPerCRC is the checksum chunk size (normally 512).
+	BytesPerCRC int
+	// CRCPerBlock is the number of CRCs per block, as reported by the
+	// datanode. Hadoop uses 0 for the file-level MD5-of-MD5 checksum.
+	CRCPerBlock int64
+	// CRCType is the checksum algorithm used by the block.
+	CRCType hdfs.ChecksumTypeProto
+	// HasCRCType is false for older datanodes that do not report the type.
+	HasCRCType bool
+	// Checksum is the per-block checksum (an MD5 digest for HDFS).
+	Checksum []byte
+}
+
 // ReadChecksum returns the checksum of the block.
 func (cr *ChecksumReader) ReadChecksum() ([]byte, error) {
+	info, err := cr.ReadChecksumInfo()
+	if err != nil {
+		return nil, err
+	}
+
+	return info.Checksum, nil
+}
+
+// ReadChecksumInfo returns the checksum of the block together with the
+// checksum algorithm parameters reported by the datanode.
+func (cr *ChecksumReader) ReadChecksumInfo() (*BlockChecksum, error) {
 	if cr.datanodes == nil {
 		locs := cr.Block.GetLocs()
 		datanodes := make([]string, len(locs))
@@ -47,6 +79,10 @@ func (cr *ChecksumReader) ReadChecksum() ([]byte, error) {
 		cr.datanodes = newDatanodeFailover(datanodes)
 	}
 
+	if cr.datanodes.numRemaining() == 0 {
+		return nil, errors.New("no datanodes available for block")
+	}
+
 	for cr.datanodes.numRemaining() > 0 {
 		address := cr.datanodes.next()
 		checksum, err := cr.readChecksum(address)
@@ -55,26 +91,34 @@ func (cr *ChecksumReader) ReadChecksum() ([]byte, error) {
 			continue
 		}
 
+		cr.datanodes.clearFailure()
 		return checksum, nil
 	}
 
-	err := cr.datanodes.lastError()
-	if err != nil {
-		err = errors.New("No available datanodes for block.")
+	// Preserve the underlying failure so callers can tell a broken cluster
+	// apart from a block that simply has no checksum response.
+	if err := cr.datanodes.lastError(); err != nil {
+		return nil, fmt.Errorf("no available datanodes for block: %w", err)
 	}
 
-	return nil, err
+	return nil, errors.New("no available datanodes for block")
 }
 
-func (cr *ChecksumReader) readChecksum(address string) ([]byte, error) {
-	if cr.DialFunc == nil {
-		cr.DialFunc = (&net.Dialer{}).DialContext
+func (cr *ChecksumReader) readChecksum(address string) (*BlockChecksum, error) {
+	dialFunc := cr.DialFunc
+	if dialFunc == nil {
+		dialFunc = (&net.Dialer{}).DialContext
 	}
 
-	conn, err := cr.DialFunc(context.Background(), "tcp", address)
+	dialCtx, cancel := dialContextWithTimeout(cr.deadline, cr.ReadTimeout)
+	conn, err := dialFunc(dialCtx, "tcp", address)
+	if cancel != nil {
+		cancel()
+	}
 	if err != nil {
 		return nil, err
 	}
+	defer conn.Close()
 
 	err = conn.SetDeadline(cr.deadline)
 	if err != nil {
@@ -86,12 +130,26 @@ func (cr *ChecksumReader) readChecksum(address string) ([]byte, error) {
 		return nil, err
 	}
 
-	resp, err := cr.readBlockChecksumResponse(conn)
+	resp, err := cr.readBlockChecksumResponse(
+		bufio.NewReader(newDeadlineReader(conn, cr.ReadTimeout, &cr.deadline)))
 	if err != nil {
 		return nil, err
 	}
 
-	return resp.GetChecksumResponse().GetBlockChecksum(), nil
+	if resp.GetStatus() != hdfs.Status_SUCCESS {
+		return nil, fmt.Errorf("checksum failed: %s (%s)", resp.GetStatus().String(), resp.GetMessage())
+	} else if resp.GetChecksumResponse() == nil {
+		return nil, errors.New("invalid checksum response: missing checksum response")
+	}
+
+	checksum := resp.GetChecksumResponse()
+	return &BlockChecksum{
+		BytesPerCRC: int(checksum.GetBytesPerCrc()),
+		CRCPerBlock: int64(checksum.GetCrcPerBlock()),
+		CRCType:     checksum.GetCrcType(),
+		HasCRCType:  checksum.CrcType != nil,
+		Checksum:    checksum.GetBlockChecksum(),
+	}, nil
 }
 
 // A checksum request to a datanode:
@@ -103,21 +161,7 @@ func (cr *ChecksumReader) readChecksum(address string) ([]byte, error) {
 // |  varint length + OpReadBlockProto                         |
 // +-----------------------------------------------------------+
 func (cr *ChecksumReader) writeBlockChecksumRequest(w io.Writer) error {
-	header := []byte{0x00, dataTransferVersion, checksumBlockOp}
-
-	op := newChecksumBlockOp(cr.Block)
-	opBytes, err := makePrefixedMessage(op)
-	if err != nil {
-		return err
-	}
-
-	req := append(header, opBytes...)
-	_, err = w.Write(req)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return writeBlockOpRequest(w, checksumBlockOp, newChecksumBlockOp(cr.Block))
 }
 
 // The response from the datanode:

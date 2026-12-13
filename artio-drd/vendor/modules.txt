@@ -87,7 +87,10 @@ github.com/modern-go/concurrent
 # github.com/modern-go/reflect2 v1.0.2
 ## explicit; go 1.12
 github.com/modern-go/reflect2
-# github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213123347-b7771bba92c7
+# github.com/pkg/errors v0.9.1
+## explicit
+github.com/pkg/errors
+# github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213152127-f6bda1aff8b1
 ## explicit; go 1.26.0
 github.com/xogtatech/artio-dr/third_party/hdfs
 github.com/xogtatech/artio-dr/third_party/hdfs/hadoopconf
@@ -95,6 +98,7 @@ github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_common
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_hdfs
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
+github.com/xogtatech/artio-dr/third_party/hdfs/internal/security
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
 # github.com/xogtatech/avroguard v0.1.0
 ## explicit; go 1.25.0

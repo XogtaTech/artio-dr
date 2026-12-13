@@ -7,30 +7,24 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
-// fakeEncryptionInfo and fakeFileStatus have the method shapes of the HDFS
-// client's FileEncryptionInfoProto and HdfsFileStatusProto, which is all
+// zonedFileInfo has the method *hdfs.FileInfo adds for this, which is all
 // encryptionZoneKey looks at.
-type fakeEncryptionInfo struct{ key string }
-
-func (info *fakeEncryptionInfo) GetKeyName() string { return info.key }
-
-type fakeFileStatus struct{ encryption *fakeEncryptionInfo }
-
-func (status *fakeFileStatus) GetFileEncryptionInfo() *fakeEncryptionInfo {
-	if status == nil {
-		return nil
-	}
-	return status.encryption
-}
-
 type zonedFileInfo struct {
 	memoryFileInfo
-	status *fakeFileStatus
+	key       string
+	encrypted bool
 }
 
-func (info zonedFileInfo) Sys() interface{} { return info.status }
+func (info zonedFileInfo) EncryptionInfo() (hdfs.FileEncryptionInfo, bool) {
+	if !info.encrypted {
+		return hdfs.FileEncryptionInfo{}, false
+	}
+	return hdfs.FileEncryptionInfo{KeyName: info.key}, true
+}
 
 // zonedHDFS is memoryHDFS with encryption zones: a file under a zone's prefix
 // reports that zone's key the way the NameNode does, from create onwards.
@@ -60,11 +54,8 @@ func (fs *zonedHDFS) Stat(name string) (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	status := &fakeFileStatus{}
-	if key, ok := fs.zoneKey(name); ok {
-		status.encryption = &fakeEncryptionInfo{key: key}
-	}
-	return zonedFileInfo{memoryFileInfo: info.(memoryFileInfo), status: status}, nil
+	key, zoned := fs.zoneKey(name)
+	return zonedFileInfo{memoryFileInfo: info.(memoryFileInfo), key: key, encrypted: zoned}, nil
 }
 
 type refusalCounter struct {
@@ -74,19 +65,27 @@ type refusalCounter struct {
 
 func (counter *refusalCounter) PlaintextCopyRefused(sink string) { counter.refused[sink]++ }
 
-func TestEncryptionZoneKeyReadsTheStatusByMethod(t *testing.T) {
-	encrypted := zonedFileInfo{status: &fakeFileStatus{encryption: &fakeEncryptionInfo{key: "pk"}}}
-	if key, ok := encryptionZoneKey(encrypted); !ok || key != "pk" {
+func TestEncryptionZoneKeyAsksTheFileInfo(t *testing.T) {
+	if key, ok := encryptionZoneKey(zonedFileInfo{key: "pk", encrypted: true}); !ok || key != "pk" {
 		t.Fatalf("encrypted = %q %v", key, ok)
 	}
-	if _, ok := encryptionZoneKey(zonedFileInfo{status: &fakeFileStatus{}}); ok {
+	if _, ok := encryptionZoneKey(zonedFileInfo{}); ok {
 		t.Fatal("a file outside any zone read as encrypted")
 	}
-	if _, ok := encryptionZoneKey(zonedFileInfo{}); ok {
-		t.Fatal("a nil status read as encrypted")
-	}
 	if _, ok := encryptionZoneKey(memoryFileInfo{}); ok {
-		t.Fatal("a FileInfo without a status read as encrypted")
+		t.Fatal("a FileInfo without EncryptionInfo read as encrypted")
+	}
+	if _, ok := encryptionZoneKey(nil); ok {
+		t.Fatal("a nil FileInfo read as encrypted")
+	}
+	// The HDFS client's own type, with no status and as a nil pointer: both
+	// unencrypted, neither a panic. The encrypted case is the fork's
+	// TestFileInfoEncryptionInfo.
+	if _, ok := encryptionZoneKey(&hdfs.FileInfo{}); ok {
+		t.Fatal("an empty hdfs.FileInfo read as encrypted")
+	}
+	if _, ok := encryptionZoneKey((*hdfs.FileInfo)(nil)); ok {
+		t.Fatal("a nil *hdfs.FileInfo read as encrypted")
 	}
 }
 

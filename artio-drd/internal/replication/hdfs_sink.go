@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path"
-	"reflect"
 	"time"
 
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
@@ -133,31 +132,27 @@ type plaintextObserver interface {
 // encryptionZoneKey reports whether a file sits in an HDFS encryption zone,
 // and the zone's key name.
 //
-// The HDFS client's FileInfo carries the NameNode's HdfsFileStatusProto in
-// Sys(), whose FileEncryptionInfo is set exactly when the file is in a zone.
-// That proto type lives in the client's internal package, so it is reached by
-// method name rather than by type; anything without the method — a fake, a
-// non-HDFS filesystem — reads as unencrypted.
+// The HDFS client's *hdfs.FileInfo answers through EncryptionInfo, which the
+// fork exports for this (third_party/hdfs/PATCHES.md); anything without the
+// method — a fake, a non-HDFS filesystem — reads as unencrypted.
 func encryptionZoneKey(info os.FileInfo) (string, bool) {
-	if info == nil || info.Sys() == nil {
+	zoned, ok := info.(encryptionInfoer)
+	if !ok {
 		return "", false
 	}
-	method := reflect.ValueOf(info.Sys()).MethodByName("GetFileEncryptionInfo")
-	if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 {
+	encryption, encrypted := zoned.EncryptionInfo()
+	if !encrypted {
 		return "", false
 	}
-	encryption := method.Call(nil)[0]
-	if encryption.Kind() == reflect.Pointer && encryption.IsNil() {
-		return "", false
-	}
-	key := ""
-	if getKey := encryption.MethodByName("GetKeyName"); getKey.IsValid() &&
-		getKey.Type().NumIn() == 0 && getKey.Type().NumOut() == 1 &&
-		getKey.Type().Out(0).Kind() == reflect.String {
-		key = getKey.Call(nil)[0].String()
-	}
-	return key, true
+	return encryption.KeyName, true
 }
+
+// encryptionInfoer is the method *hdfs.FileInfo has and os.FileInfo does not.
+type encryptionInfoer interface {
+	EncryptionInfo() (hdfs.FileEncryptionInfo, bool)
+}
+
+var _ encryptionInfoer = (*hdfs.FileInfo)(nil)
 
 // sourceEncryption asks the open reader first, which costs nothing, and the
 // primary only when the reader cannot say.

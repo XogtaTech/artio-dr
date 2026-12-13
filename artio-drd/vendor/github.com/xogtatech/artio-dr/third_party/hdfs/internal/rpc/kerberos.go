@@ -6,6 +6,7 @@ import (
 	"net"
 	"regexp"
 	"sort"
+	"strings"
 
 	hadoop "github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_common"
 	"github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl"
@@ -22,7 +23,7 @@ var (
 	krbSPNHost              = regexp.MustCompile(`\A[^/]+/(_HOST)([@/]|\z)`)
 )
 
-// SASL security layers, RFC 4752 §3.1. These are the values that
+// SASL security layers, RFC 4752 section 3.1. These are the values that
 // hadoop.rpc.protection selects between: authentication, integrity, privacy.
 const (
 	saslLayerNone      byte = 0x01
@@ -46,7 +47,7 @@ func (c *NamenodeConnection) doKerberosHandshake() error {
 
 	var krbAuth, tokenAuth *hadoop.RpcSaslProto_SaslAuth
 	for _, m := range resp.GetAuths() {
-		switch *m.Method {
+		switch m.GetMethod() {
 		case "KERBEROS":
 			krbAuth = m
 		case "TOKEN":
@@ -114,21 +115,25 @@ func (c *NamenodeConnection) doKerberosHandshake() error {
 		return err
 	}
 
-	_, err = nnToken.Verify(sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL)
+	ok, err := nnToken.Verify(sessionKey, keyusage.GSSAPI_ACCEPTOR_SEAL)
 	if err != nil {
-		return fmt.Errorf("invalid server token: %s", err)
+		return fmt.Errorf("invalid server token: %w", err)
+	}
+	if !ok {
+		return errors.New("invalid server token: verification failed")
 	}
 
 	// Choose a security layer and sign the choice back to the namenode.
 	//
-	// Upstream v2.4.0 echoed the server's token payload verbatim here, with a
-	// TODO acknowledging it. Echoing is not a selection: RFC 4752 §3.1 makes
-	// byte 0 of the acceptor's token a BITMASK of layers the server accepts,
-	// and the initiator must answer with exactly one of them. Echoing happens
-	// to be correct only when the server offers auth alone, which is why
-	// hadoop.rpc.protection=authentication worked and nothing else did — under
-	// integrity the client claimed integrity and then sent unwrapped RPC.
-	// See VENDORING.md.
+	// Upstream (v2.4.0 through v2.12.0) echoes the server's token payload
+	// verbatim here, with a TODO acknowledging it. Echoing is not a selection:
+	// RFC 4752 section 3.1 makes byte 0 of the acceptor's token a BITMASK of
+	// layers the server accepts, and the initiator must answer with exactly
+	// one of them. Echoing happens to be correct only when the server offers
+	// auth alone, which is why hadoop.rpc.protection=authentication works and
+	// nothing else does. The QOP chosen above from a TOKEN challenge, when the
+	// namenode offers one, is overridden by what the Kerberos layer actually
+	// offers. See PATCHES.md.
 	if len(nnToken.Payload) < 4 {
 		return fmt.Errorf("namenode security layer token is %d bytes, want 4",
 			len(nnToken.Payload))
@@ -154,7 +159,7 @@ func (c *NamenodeConnection) doKerberosHandshake() error {
 		}
 	case offered&saslLayerNone != 0:
 		choice[0] = saslLayerNone
-		// No wrapping; basicTransport stays in place.
+		c.transport = &basicTransport{clientID: c.ClientID}
 	default:
 		return fmt.Errorf("namenode offers no security layer this client "+
 			"supports (mask 0x%02x)", offered)
@@ -194,10 +199,10 @@ func (c *NamenodeConnection) writeSaslRequest(req *hadoop.RpcSaslProto) error {
 	return err
 }
 
-func (c *NamenodeConnection) readSaslResponse(expectedState hadoop.RpcSaslProto_SaslState) (*hadoop.RpcSaslProto, error) {
+func (c *NamenodeConnection) readSaslMessage() (*hadoop.RpcSaslProto, error) {
 	rrh := &hadoop.RpcResponseHeaderProto{}
 	resp := &hadoop.RpcSaslProto{}
-	err := readRPCPacket(c.conn, rrh, resp)
+	err := readRPCPacket(c.connReader(), rrh, resp)
 	if err != nil {
 		return nil, err
 	} else if int32(rrh.GetCallId()) != saslRpcCallId {
@@ -209,6 +214,15 @@ func (c *NamenodeConnection) readSaslResponse(expectedState hadoop.RpcSaslProto_
 			code:      int(rrh.GetErrorDetail()),
 			exception: rrh.GetExceptionClassName(),
 		}
+	}
+
+	return resp, nil
+}
+
+func (c *NamenodeConnection) readSaslResponse(expectedState hadoop.RpcSaslProto_SaslState) (*hadoop.RpcSaslProto, error) {
+	resp, err := c.readSaslMessage()
+	if err != nil {
+		return nil, err
 	} else if resp.GetState() != expectedState {
 		return nil, fmt.Errorf("unexpected SASL state: %s", resp.GetState().String())
 	}
@@ -216,11 +230,82 @@ func (c *NamenodeConnection) readSaslResponse(expectedState hadoop.RpcSaslProto_
 	return resp, nil
 }
 
+// hostResolver abstracts the DNS lookups used to resolve an SPN host, so the
+// resolution logic can be tested without depending on real DNS.
+type hostResolver interface {
+	LookupAddr(addr string) ([]string, error)
+	LookupHost(host string) ([]string, error)
+}
+
+type netHostResolver struct{}
+
+func (netHostResolver) LookupAddr(addr string) ([]string, error) { return net.LookupAddr(addr) }
+func (netHostResolver) LookupHost(host string) ([]string, error) { return net.LookupHost(host) }
+
+var defaultHostResolver hostResolver = netHostResolver{}
+
+// resolveSPNHost mirrors Hadoop's SecurityUtil.getServerPrincipal(String,
+// InetAddress): when the namenode is configured by IP, the SPN host is the
+// reverse-resolved name. An explicitly configured hostname is trusted as-is,
+// since replacing it with a PTR name that differs from the principal in the
+// KDC would break an otherwise working connection.
+func resolveSPNHost(host string, resolver hostResolver) string {
+	if net.ParseIP(host) == nil {
+		return host
+	}
+
+	names, err := resolver.LookupAddr(host)
+	if err != nil {
+		return host
+	}
+	for _, name := range names {
+		name = strings.TrimSuffix(name, ".")
+		if forwardConfirms(name, host, resolver) {
+			return name
+		}
+	}
+	return host
+}
+
+// forwardConfirms implements forward-confirmed reverse DNS: a PTR name is
+// only accepted if it resolves back to the original IP. A hostname may have
+// several addresses (for example both A and AAAA records), so a single match
+// is sufficient.
+func forwardConfirms(name, addr string, resolver hostResolver) bool {
+	ip := net.ParseIP(addr)
+	if ip == nil {
+		return false
+	}
+
+	addrs, err := resolver.LookupHost(name)
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if resolved := net.ParseIP(a); resolved != nil && resolved.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// spnHost returns the host to substitute into the SPN. DNS resolution is
+// skipped entirely when the configured SPN does not use the '_HOST' wildcard.
+func (c *NamenodeConnection) spnHost() string {
+	host, _, err := net.SplitHostPort(c.host.address)
+	if err != nil {
+		host = c.host.address
+	}
+	if strings.Contains(c.kerberosServicePrincipleName, "_HOST") {
+		return resolveSPNHost(host, defaultHostResolver)
+	}
+	return host
+}
+
 // getKerberosTicket returns an initial kerberos negotiation token and the
 // paired session key, along with an error if any occured.
 func (c *NamenodeConnection) getKerberosTicket() (spnego.NegTokenInit, krbtypes.EncryptionKey, error) {
-	host, _, _ := net.SplitHostPort(c.host.address)
-	spn := replaceSPNHostWildcard(c.kerberosServicePrincipleName, host)
+	spn := replaceSPNHostWildcard(c.kerberosServicePrincipleName, c.spnHost())
 
 	ticket, key, err := c.kerberosClient.GetServiceTicket(spn)
 	if err != nil {

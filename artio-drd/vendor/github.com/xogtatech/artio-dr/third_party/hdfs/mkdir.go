@@ -38,7 +38,7 @@ func (c *Client) mkdir(dirname string, perm os.FileMode, createParent bool) erro
 
 	req := &hdfs.MkdirsRequestProto{
 		Src:          proto.String(dirname),
-		Masked:       &hdfs.FsPermissionProto{Perm: proto.Uint32(uint32(perm))},
+		Masked:       &hdfs.FsPermissionProto{Perm: proto.Uint32(fileModeToHDFS(perm))},
 		CreateParent: proto.Bool(createParent),
 	}
 	resp := &hdfs.MkdirsResponseProto{}
