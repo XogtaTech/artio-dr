@@ -3,8 +3,9 @@
 `artio-drd` uses a fork of `github.com/colinmarc/hdfs/v2` v2.12.0. Its source
 is `../third_party/hdfs`, the module
 `github.com/xogtatech/artio-dr/third_party/hdfs`, which `go.mod` requires at
-the commit that holds it (no `replace`, so `go install` of the daemon by
-version works). `vendor/` holds a copy of that commit.
+a tag of this repository, `third_party/hdfs/v0.12.0-artio.N` (no `replace`,
+so `go install` of the daemon by version works). `vendor/` holds a copy of
+that tagged commit.
 
 The fork was rebased from v2.4.0 onto upstream's v2.12.0 on 2026-12-13.
 Upstream now does transparent encryption (KMS decrypt-EEK, AES-CTR read,
@@ -82,18 +83,20 @@ The adjacent `inotify_test.go`, `encryption_test.go` and
 go test ./internal/hdfsclient ./internal/replication
 ```
 
-To change the fork: edit `../third_party/hdfs`, commit and push, then pin
-`artio-drd` to that commit and re-vendor:
+To change the fork: edit `../third_party/hdfs`, commit and push, tag that
+commit `third_party/hdfs/v0.12.0-artio.<n+1>` (an annotated tag; see
+`../third_party/hdfs/PATCHES.md` for why the major is 0), then pin
+`artio-drd` to it and re-vendor:
 
 ```bash
-go get github.com/xogtatech/artio-dr/third_party/hdfs@<commit>
+go get github.com/xogtatech/artio-dr/third_party/hdfs@v0.12.0-artio.<n+1>
 go mod tidy
 go mod vendor
 ```
 
 `go mod vendor` is safe to run at any time: it copies the fork from the
-pinned commit, never from upstream. CI fails when `third_party/hdfs` differs
-from the commit `go.mod` requires, so a fork change cannot ship un-pinned. A
+pinned version, never from upstream. CI fails when `third_party/hdfs` differs
+from the tagged commit `go.mod` requires, so a fork change cannot ship un-pinned. A
 future upstream release may replace the fork, or a part of it, only after the
 same tests and the live Kerberos/KMS scenarios pass; `PATCHES.md` gives the
 exit condition for each kept patch.

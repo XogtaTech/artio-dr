@@ -34,8 +34,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        # The newest Go 1.26 patch release, not go.mod's `go 1.26.0` floor,
+        # so builds, tests and govulncheck see every standard-library fix.
         with:
-          go-version-file: artio-drd/go.mod
+          go-version: "1.26.x"
+          check-latest: true
           cache-dependency-path: artio-drd/go.sum
       # The object-store tests dial these addresses and skip when nothing
       # answers: Azurite for the Azure sinks (127.0.0.1:10000),
@@ -84,8 +87,11 @@ jobs:
           fetch-depth: 0
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        # The newest Go 1.26 patch release, not go.mod's `go 1.26.0` floor,
+        # so builds, tests and govulncheck see every standard-library fix.
         with:
-          go-version-file: artio-drd/go.mod
+          go-version: "1.26.x"
+          check-latest: true
           cache-dependency-path: artio-drd/go.sum
 
       - name: go mod vendor, compared
@@ -101,10 +107,15 @@ jobs:
       - name: third_party/hdfs is the commit go.mod requires
         run: |
           version=$(cd artio-drd && go list -m -f '{{.Version}}' github.com/xogtatech/artio-dr/third_party/hdfs)
-          pinned=${version##*-}
+          # A tagged version (third_party/hdfs/vX.Y.Z-artio.N) names its commit
+          # through the tag; a pseudo-version names it in its last field.
+          case $version in
+          v0.0.0-*) pinned=${version##*-} ;;
+          *) pinned=$(git rev-parse --verify "third_party/hdfs/$version^{commit}") ;;
+          esac
           if ! git diff --quiet "$pinned" HEAD -- third_party/hdfs ':!third_party/hdfs/*.md'; then
             git diff --stat "$pinned" HEAD -- third_party/hdfs ':!third_party/hdfs/*.md'
-            echo "::error::third_party/hdfs differs from $pinned, the commit artio-drd/go.mod requires ($version). Push the fork change, then: cd artio-drd && go get github.com/xogtatech/artio-dr/third_party/hdfs@<that commit> && go mod vendor"
+            echo "::error::third_party/hdfs differs from $pinned, the commit artio-drd/go.mod requires ($version). Push the fork change, tag it third_party/hdfs/v0.12.0-artio.<n+1>, then: cd artio-drd && go get github.com/xogtatech/artio-dr/third_party/hdfs@<that version> && go mod vendor"
             exit 1
           fi
 

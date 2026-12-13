@@ -12,7 +12,7 @@ require (
 	// kept in ../third_party/hdfs under its own module path and required at
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
-	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213154733-5b320c265f6b
+	github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1
 	github.com/xogtatech/thriftsasl v1.0.1
 	gopkg.in/yaml.v3 v3.0.1
 )

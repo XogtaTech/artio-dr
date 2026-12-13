@@ -55,8 +55,8 @@ github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
 github.com/stretchr/testify v1.9.0 h1:HtqpIVDClZ4nwg75+f6Lvsy/wHu+3BoSGCbBAcpTsTg=
 github.com/stretchr/testify v1.9.0/go.mod h1:r2ic/lqez/lEtzL7wO/rwa5dbSLXVDPFyf8C91i36aY=
-github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213154733-5b320c265f6b h1:7dF+NjmaQViRqG65w4noY5e2zkKdEsXMGbtEbxM0Yk4=
-github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213154733-5b320c265f6b/go.mod h1:20d2KPTTLFwGNULCFscxOexswSKyl7wXqCnSzANNzbs=
+github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1 h1:hIQltfyG9zT0Z/wF51Ge6tvLDf7IcIIW48l701I9T5g=
+github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1/go.mod h1:20d2KPTTLFwGNULCFscxOexswSKyl7wXqCnSzANNzbs=
 github.com/xogtatech/avroguard v0.1.0 h1:6xxY6ezlejlJD80O5CGHEYaRr/gKs4nlQin7KviagCU=
 github.com/xogtatech/avroguard v0.1.0/go.mod h1:sl8T2N+QajkJPI5wOVpASjA8EIJQpUTu+V24rpC52rs=
 github.com/xogtatech/thriftsasl v1.0.1 h1:v7geXog3gMo7FNM/5MYnZ4zuSYzEFAQ2yNx1Ns8LWC4=

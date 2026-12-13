@@ -3,9 +3,20 @@
 `github.com/colinmarc/hdfs/v2` at v2.12.0 with the local changes that
 upstream does not have, under its own module path,
 `github.com/xogtatech/artio-dr/third_party/hdfs`. The daemon imports that
-path and `artio-drd/go.mod` requires it at the commit that holds it — not a
+path and `artio-drd/go.mod` requires it at a tagged version — not a
 `replace`, which `go install` of a version does not honour. To change the
-fork, push the change and re-pin: see `artio-drd/VENDORING.md`.
+fork, push the change, tag it and re-pin: see `artio-drd/VENDORING.md`.
+
+## Versions
+
+The fork is tagged `third_party/hdfs/v0.12.0-artio.N` in this repository
+(`v0.12.0-artio.1` is commit `5b320c2`, the v2.12.0 rebase with the MIT
+`LICENSE`). The tag tracks upstream v2.12.0, but its major is 0, not 2:
+Go requires a module at major version 2 or above to end its path in `/v2`,
+and this module's path, `github.com/xogtatech/artio-dr/third_party/hdfs`,
+does not. Rather than rename the path, the fork keeps upstream's minor and
+patch (`0.12.0` for `2.12.0`) and counts its own builds in the prerelease
+suffix (`-artio.N`), the scheme artio-ingest's iceberg-go fork uses.
 
 The fork was rebased from v2.4.0 onto v2.12.0 on 2026-12-13: the tree is
 upstream's v2.12.0, and only the patches upstream does not cover were

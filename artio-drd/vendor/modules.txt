@@ -90,7 +90,7 @@ github.com/modern-go/reflect2
 # github.com/pkg/errors v0.9.1
 ## explicit
 github.com/pkg/errors
-# github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213154733-5b320c265f6b
+# github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1
 ## explicit; go 1.26.0
 github.com/xogtatech/artio-dr/third_party/hdfs
 github.com/xogtatech/artio-dr/third_party/hdfs/hadoopconf
