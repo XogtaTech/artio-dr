@@ -104,6 +104,25 @@ Read this before comparing Artio DR with a supported commercial product.
   design does not apply.
 - **No commercial support.** No SLA, no vendor to escalate to.
 
+## Forked dependencies
+
+The Go daemon's HDFS client is a fork. Nothing else in this repository is
+patched: the Java tier's Hadoop, Hive and Spark dependencies are stock
+releases from Maven Central. One class of ours,
+`org.apache.hadoop.hdfs.server.namenode.ArtioEditLogOpShim`, sits in a Hadoop
+package so it can read edit-log op fields Hadoop keeps package-private; it is
+our code, not a patched Hadoop class, and it fails to compile rather than
+misbehave if a Hadoop release renames those fields.
+
+| Dependency | Upstream base | Why it is forked | Exit condition |
+|---|---|---|---|
+| [`third_party/hdfs`](third_party/hdfs/PATCHES.md) | colinmarc/hdfs v2.4.0 (MIT) | Upstream has no NameNode inotify API, which is how the daemon learns what changed; had no encryption-at-rest, so a copy could not land in a DR encryption zone under its own key or prove which key that is; left `hadoop.rpc.protection=integrity\|privacy` broken over Kerberos (no layer selection, outgoing requests never wrapped, no sealed wrap tokens); and corrupted protected block reads on a DIGEST-MD5 short read | An upstream release with inotify, wrapped NameNode requests, sealed wrap tokens and a required-key check that passes the fork's tests and the live Kerberos/KMS fixture. Upstream has since released v2.5.0 to v2.12.0 (transparent encryption, QOP selection, a reworked DIGEST-MD5 read), not yet evaluated. Not proposed upstream |
+
+[PATCHES.md](third_party/hdfs/PATCHES.md) lists every changed file, how to
+re-sync with upstream, and how CI holds the daemon to the fork's pinned
+commit; [artio-drd/VENDORING.md](artio-drd/VENDORING.md) has the full account
+of each defect.
+
 ## The problem
 
 Keeping a DR cluster current means answering one question continuously: *what
