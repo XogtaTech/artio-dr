@@ -59,8 +59,8 @@ github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213152127-f6bda1aff8b
 github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213152127-f6bda1aff8b1/go.mod h1:20d2KPTTLFwGNULCFscxOexswSKyl7wXqCnSzANNzbs=
 github.com/xogtatech/avroguard v0.1.0 h1:6xxY6ezlejlJD80O5CGHEYaRr/gKs4nlQin7KviagCU=
 github.com/xogtatech/avroguard v0.1.0/go.mod h1:sl8T2N+QajkJPI5wOVpASjA8EIJQpUTu+V24rpC52rs=
-github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5 h1:vJZ51yjDlId9sC0tLRj4knoRKGOKrGC14FWobVBKZ0I=
-github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5/go.mod h1:ar+ZkuS1a/yf/uBAxtuMRVSpxPwJCabOr1KPIiX8KPg=
+github.com/xogtatech/thriftsasl v1.0.1-0.20261213153323-87979a4f054b h1:iY9DA7zNtOQ/UqmHTiRGiFF8/zAQRBUoVh5W+ygXAdw=
+github.com/xogtatech/thriftsasl v1.0.1-0.20261213153323-87979a4f054b/go.mod h1:3sCIFN/ZWP1EJTVurTV9nZUDDB7NmZp8dUhAF2gS+Hk=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=
 golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
 golang.org/x/crypto v0.0.0-20210921155107-089bfa567519/go.mod h1:GvvjBRRGRdwPK5ydBHafDWAxML/pGHZbMvKqRZ5+Abc=

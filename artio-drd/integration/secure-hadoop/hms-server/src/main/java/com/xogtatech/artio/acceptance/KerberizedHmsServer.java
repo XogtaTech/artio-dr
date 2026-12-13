@@ -323,7 +323,10 @@ static final class LoggingTransport extends org.apache.thrift.transport.TTranspo
         try {
             String owner = UserGroupInformation.getCurrentUser().getShortUserName();
             String token = TOKEN_MANAGER.getDelegationToken(owner, owner, "127.0.0.1");
-            System.out.println("HMS_DELEGATION_TOKEN=" + token);
+            // Terminated: log4j writes to the same stream and its next line can
+            // land glued to the token with no whitespace between, which turned
+            // the token into undecodable base64 in one acceptance run.
+            System.out.println("HMS_DELEGATION_TOKEN=" + token + ";");
         } catch (Exception e) {
             System.out.println("HMS_DELEGATION_TOKEN_ERROR=" + e);
         }

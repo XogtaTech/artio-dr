@@ -101,10 +101,13 @@ Draft upstream proposals for each kept patch are in
   - `ARTIO_QOP=authentication`: `SECURE_HADOOP_ACCEPTANCE=PASS`.
   - `ARTIO_QOP=integrity` and `privacy`: every HDFS step passes (Kerberos
     NameNode RPC under the negotiated layer, encrypted read and write through
-    the KMS, key-disjoint copy, expected-key refusal). The run then fails in
+    the KMS, key-disjoint copy, expected-key refusal). The run first failed in
     the Kerberized Hive Metastore step (`hmsthrift: frame carries sequence
-    N, expected 1`), which is not HDFS code; the same failure occurs on the
-    pre-rebase commit (`404ebdd`) built the same way.
+    N, expected 1`), which is not HDFS code and failed the same way on the
+    pre-rebase commit (`404ebdd`): hmsthrift and thriftsasl counted the
+    metastore's GSSAPI wrap tokens from 1, where a Java acceptor starts at a
+    random value. With that fixed, `SECURE_HADOOP_ACCEPTANCE=PASS` at all
+    three levels.
 
 ## Re-syncing with upstream
 

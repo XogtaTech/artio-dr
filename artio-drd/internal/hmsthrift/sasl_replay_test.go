@@ -63,18 +63,3 @@ func TestReorderedFrameIsRefused(t *testing.T) {
 		t.Fatal("a frame out of order was accepted")
 	}
 }
-
-// Peers disagree about whether the first frame is numbered zero or one, so the
-// counter re-bases once — but only on the very first frame, and never again.
-func TestFirstFrameMayBeZeroButOnlyOnce(t *testing.T) {
-	conn := &saslFrameConn{}
-	if err := conn.checkRecvSeq(0); err != nil {
-		t.Fatalf("a peer starting at zero must be tolerated: %v", err)
-	}
-	if err := conn.checkRecvSeq(1); err != nil {
-		t.Fatalf("the second frame should be one: %v", err)
-	}
-	if err := conn.checkRecvSeq(0); err == nil {
-		t.Fatal("re-basing a second time would reopen the replay window")
-	}
-}

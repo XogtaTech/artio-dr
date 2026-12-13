@@ -13,7 +13,7 @@ require (
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
 	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213152127-f6bda1aff8b1
-	github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5
+	github.com/xogtatech/thriftsasl v1.0.1-0.20261213153323-87979a4f054b
 	gopkg.in/yaml.v3 v3.0.1
 )
 

@@ -303,7 +303,11 @@ public final class SecureHadoopFixture {
         throw new IllegalStateException("HMS server did not become ready within 180s");
     }
 
-    /** Value following a marker, up to the first whitespace; null if absent. */
+    /**
+     * Value following a marker, up to the first whitespace or ';'; null if
+     * absent. The metastore terminates the token with ';' because a log line
+     * can follow it on the same line with no whitespace between.
+     */
     private static String markerValue(String line, String marker) {
         int at = line.indexOf(marker);
         if (at < 0) {
@@ -311,7 +315,8 @@ public final class SecureHadoopFixture {
         }
         String rest = line.substring(at + marker.length());
         int end = 0;
-        while (end < rest.length() && !Character.isWhitespace(rest.charAt(end))) {
+        while (end < rest.length() && rest.charAt(end) != ';'
+                && !Character.isWhitespace(rest.charAt(end))) {
             end++;
         }
         return end == 0 ? null : rest.substring(0, end);
