@@ -25,7 +25,7 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 )
 
-require github.com/xogtatech/avroguard v0.0.0-20261213140806-25fa400ff47c
+require github.com/xogtatech/avroguard v0.1.0
 
 require (
 	github.com/hashicorp/go-uuid v1.0.4 // indirect

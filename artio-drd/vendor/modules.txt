@@ -96,7 +96,7 @@ github.com/xogtatech/artio-dr/third_party/hdfs/internal/protocol/hadoop_hdfs
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
-# github.com/xogtatech/avroguard v0.0.0-20261213140806-25fa400ff47c
+# github.com/xogtatech/avroguard v0.1.0
 ## explicit; go 1.25.0
 github.com/xogtatech/avroguard
 # github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5
