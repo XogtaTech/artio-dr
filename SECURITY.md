@@ -23,6 +23,8 @@ publish a fix or mitigation within **90 days**, sooner for actively
 exploitable issues. Coordinated disclosure is expected in return; we will
 credit reporters unless asked otherwise.
 
+There is no bug bounty.
+
 ## Scope notes
 
 Artio DR moves data between clusters and cloud stores and holds the
