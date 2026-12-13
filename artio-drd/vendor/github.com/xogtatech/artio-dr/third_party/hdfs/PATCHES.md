@@ -1,8 +1,11 @@
 # colinmarc/hdfs v2.4.0, forked
 
 `github.com/colinmarc/hdfs/v2` at v2.4.0 with local changes that upstream
-does not have. The daemon points at this copy with a `replace` directive
-in `artio-drd/go.mod`; nothing else about the dependency changes.
+does not have, under its own module path,
+`github.com/xogtatech/artio-dr/third_party/hdfs`. The daemon imports that
+path and `artio-drd/go.mod` requires it at the commit that holds it — not a
+`replace`, which `go install` of a version does not honour. To change the
+fork, push the change and re-pin: see `artio-drd/VENDORING.md`.
 
 ## Why it is here and not in vendor/
 
@@ -15,7 +18,8 @@ cache the toolchain owns and regenerates, so a fork kept only there is one
 `go mod vendor` away from being lost.
 
 The source of truth is now this directory, which is tracked. `go mod vendor`
-regenerates `vendor/` *from* here, so an upgrade can no longer erase the
+regenerates `vendor/` *from* here (from the commit of it that
+`artio-drd/go.mod` requires), so an upgrade can no longer erase the
 fork — it can only fail to compile against it, which is a conversation
 rather than a silent deletion.
 
