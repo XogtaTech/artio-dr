@@ -2,7 +2,8 @@
 -- ║  Artio DR — Audit Schema (PostgreSQL)                                     ║
 -- ║  Version 1                                                                ║
 -- ║                                                                           ║
--- ║  Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.         ║
+-- ║  Copyright 2026 Xogta Technologies Limited.                               ║
+-- ║  SPDX-License-Identifier: BUSL-1.1 (see LICENSE at the repository root).  ║
 -- ╚═══════════════════════════════════════════════════════════════════════════╝
 --
 -- Deployment notes:

@@ -6,7 +6,7 @@
 #   systemctl daemon-reload
 #   systemctl enable --now artio-dr-daemon
 #
-# Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.
+# Copyright 2026 Xogta Technologies Limited. SPDX-License-Identifier: BUSL-1.1 (see LICENSE).
 # ═══════════════════════════════════════════════════════════════════════════
 
 [Unit]

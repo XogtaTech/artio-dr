@@ -16,8 +16,8 @@
 
     <licenses>
         <license>
-            <name>Apache License, Version 2.0</name>
-            <url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>
+            <name>Business Source License 1.1</name>
+            <url>https://github.com/xogtatech/artio-dr/blob/main/LICENSE</url>
             <distribution>repo</distribution>
         </license>
     </licenses>

@@ -1,3 +1,7 @@
+// Copyright 2026 Xogta Technologies Limited
+// SPDX-License-Identifier: BUSL-1.1
+// Licensed under the Business Source License 1.1; see LICENSE at the repository root.
+
 package com.xogtatech.artio.acceptance;
 
 import java.io.BufferedReader;

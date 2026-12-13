@@ -2,7 +2,8 @@
 -- ║  Artio DR — Audit Schema (Microsoft SQL Server 2019+)                     ║
 -- ║  Version 1                                                                ║
 -- ║                                                                           ║
--- ║  Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.         ║
+-- ║  Copyright 2026 Xogta Technologies Limited.                               ║
+-- ║  SPDX-License-Identifier: BUSL-1.1 (see LICENSE at the repository root).  ║
 -- ╚═══════════════════════════════════════════════════════════════════════════╝
 
 -- Pre-run (in the target database, typically the HMS database):

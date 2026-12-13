@@ -1,7 +1,7 @@
 # ═══════════════════════════════════════════════════════════════════════════
 # Artio DR — Prometheus Alerting Rules
 #
-# Copyright 2026 xogtatech.com. Licensed under Apache License 2.0.
+# Copyright 2026 Xogta Technologies Limited. SPDX-License-Identifier: BUSL-1.1 (see LICENSE).
 #
 # Load via prometheus.yml:
 #   rule_files:
