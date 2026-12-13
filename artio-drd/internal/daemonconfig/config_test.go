@@ -505,6 +505,47 @@ func TestLoadRejectsExpectedEZKeyWithoutRequireEncryption(t *testing.T) {
 	}
 }
 
+// The encryption-zone guard is on unless a sink opts out, and a config that
+// spells out requireEncryption: false, as every pre-guard example did, still
+// loads unchanged.
+func TestPlaintextCopyIsRefusedUnlessASinkOptsOut(t *testing.T) {
+	sinkCopy := func(extra string) string {
+		return strings.Join([]string{
+			"artio:",
+			"  dr:",
+			"    primary: {namenode: 'hdfs://primary:8020'}",
+			"    zk: {connect: 'zk:2181', namespace: '/artio/dr'}",
+			"    kerberos: {principal: 'artio/dr@EXAMPLE.COM', keytab: '/etc/artio.keytab'}",
+			"    sinks:",
+			"      - name: dr",
+			"        copy: {kind: HDFS, namenode: 'hdfs://dr:8020', " +
+				"kmsUrl: 'https://dr-kms:16000/kms', kmsSpn: 'HTTP/dr-kms'" + extra + "}",
+		}, "\n")
+	}
+	config, err := Load(writeConfig(t, sinkCopy("")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Artio.DR.Sinks[0].Copy.AllowPlaintextCopy {
+		t.Fatal("allowPlaintextCopy defaulted on")
+	}
+	config, err = Load(writeConfig(t, sinkCopy(", requireEncryption: false")))
+	if err != nil {
+		t.Fatalf("an explicit requireEncryption: false must keep loading: %v", err)
+	}
+	if config.Artio.DR.Sinks[0].Copy.AllowPlaintextCopy {
+		t.Fatal("requireEncryption: false must not opt out of the guard")
+	}
+	config, err = Load(writeConfig(t, sinkCopy(", allowPlaintextCopy: true")))
+	if err != nil || !config.Artio.DR.Sinks[0].Copy.AllowPlaintextCopy {
+		t.Fatalf("the opt-out did not load: %v", err)
+	}
+	if _, err := Load(writeConfig(t, sinkCopy(", allowPlaintextCopy: true, requireEncryption: true"))); err == nil ||
+		!strings.Contains(err.Error(), "allowPlaintextCopy") {
+		t.Fatalf("error = %v, want the contradiction named", err)
+	}
+}
+
 // The delay window is what stops a ._COPYING_ staging file crossing the link,
 // so it has to survive the YAML round trip.
 func TestLoadReadsTheDelayWindow(t *testing.T) {

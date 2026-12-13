@@ -164,6 +164,73 @@ class HdfsCopySinkTest {
     assertThat(result.getErrorMessage).isNotNull.isNotEmpty
   }
 
+  // ── encryption-zone guard ────────────────────────────────────────────────
+
+  /** Stands in for HDFS: the source is encrypted, the target zone is `targetKey`. */
+  private final class FakeZones(targetKey: Option[String]) extends EncryptionZoneProbe {
+    override def sourceEncrypted(src: java.net.URI, conf: org.apache.hadoop.conf.Configuration,
+                                 scope: String): Boolean = true
+    override def targetZoneKey(target: java.net.URI, conf: org.apache.hadoop.conf.Configuration,
+                               scope: String): Option[String] = targetKey
+  }
+
+  private def encryptedCopy(sinkUnderTest: HdfsCopySink): (CopyCompletion, Path) = {
+    val srcFile = srcRoot.resolve("secure/pii.csv")
+    Files.createDirectories(srcFile.getParent)
+    Files.write(srcFile, "ssn,1".getBytes)
+    val task = new CopyTask(
+      600L, CopyTask.Op.COPY, "file:" + srcFile.toString, null, 5L,
+      java.util.Collections.emptyList[String](), "secure.pii", "secure", "pii", null)
+    (sinkUnderTest.execute(task), dstRoot.resolve("secure/pii.csv"))
+  }
+
+  private def sinkWith(zones: EncryptionZoneProbe, allowPlaintext: Boolean = false,
+                       hadoop: Map[String, String] = Map.empty): HdfsCopySink =
+    new HdfsCopySink("guarded", TargetPathResolver("file:" + srcRoot, "file:" + dstRoot),
+      hadoop, allowPlaintext, zones)
+
+  @Test
+  def encryptedSourceIsRefusedWhenTheDrZoneIsMissing(): Unit = {
+    val (result, target) = encryptedCopy(sinkWith(new FakeZones(None)))
+    assertThat(result.getStatus).isEqualTo(CopyCompletion.Status.FAILED)
+    assertThat(com.xogtatech.artio.dr.common.PlaintextCopyRefusedException
+      .isRefusal(result.getErrorMessage)).isTrue
+    assertThat(result.getErrorMessage).contains("allowPlaintextCopy")
+    assertThat(Files.exists(target)).as("nothing may land in plaintext").isFalse
+  }
+
+  @Test
+  def encryptedSourceIsRefusedWhenTheDrZoneHasTheWrongKey(): Unit = {
+    val (result, target) = encryptedCopy(sinkWith(new FakeZones(Some("primary-key")),
+      hadoop = Map("artio.dr.sink.expectedEzKey" -> "dr-key")))
+    assertThat(result.getStatus).isEqualTo(CopyCompletion.Status.FAILED)
+    assertThat(result.getErrorMessage).contains("dr-key")
+    assertThat(Files.exists(target)).isFalse
+  }
+
+  @Test
+  def encryptedSourceCopiesIntoADrZone(): Unit = {
+    val (result, target) = encryptedCopy(sinkWith(new FakeZones(Some("dr-key")),
+      hadoop = Map("artio.dr.sink.expectedEzKey" -> "dr-key")))
+    assertThat(result.getStatus).isEqualTo(CopyCompletion.Status.OK)
+    assertThat(Files.exists(target)).isTrue
+  }
+
+  @Test
+  def allowPlaintextCopyOptsOut(): Unit = {
+    val (result, target) = encryptedCopy(sinkWith(new FakeZones(None), allowPlaintext = true))
+    assertThat(result.getStatus).isEqualTo(CopyCompletion.Status.OK)
+    assertThat(Files.exists(target)).isTrue
+  }
+
+  @Test
+  def fromOptionsDefaultsTheGuardOn(): Unit = {
+    val base = Map("namenode" -> "hdfs://dr:8020", "sourcePrefix" -> "hdfs://primary:8020")
+    assertThat(HdfsCopySink.fromOptions("a", base).allowPlaintextCopy).isFalse
+    assertThat(HdfsCopySink.fromOptions("b", base + ("requireEncryption" -> "false")).allowPlaintextCopy).isFalse
+    assertThat(HdfsCopySink.fromOptions("c", base + ("allowPlaintextCopy" -> "true")).allowPlaintextCopy).isTrue
+  }
+
   // ── helpers ──────────────────────────────────────────────────────────────
 
   private def deleteRecursively(p: Path): Unit = {

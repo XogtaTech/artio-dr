@@ -17,6 +17,7 @@ type Replication struct {
 	bytes         func(sink string) *Counter
 	batchDuration *Histogram
 	replayFailure *Counter
+	refused       func(sink string) *Counter
 
 	mu             sync.Mutex
 	caughtUpAt     time.Time
@@ -61,6 +62,14 @@ func NewReplication(r *Registry, now func() time.Time) *Replication {
 	replication.bytes = func(sink string) *Counter {
 		return r.Counter("artio_dr_bytes_transferred_total",
 			"Payload bytes committed to a sink.", map[string]string{"sink": sink})
+	}
+	replication.refused = func(sink string) *Counter {
+		return r.Counter("artio_dr_copy_refused_plaintext_total",
+			"Files refused because they are in an HDFS encryption zone on the primary "+
+				"and their DR path is in none, so the copy would be plaintext. Each "+
+				"refusal fails that file's operation; the batch retries until the DR "+
+				"zone exists or the sink sets allowPlaintextCopy.",
+			map[string]string{"sink": sink})
 	}
 	// Pre-created at zero for every status the daemon can report. A counter
 	// that springs into existence on first use leaves rate() with nothing to
@@ -131,6 +140,23 @@ func (m *Replication) DeclareSink(name string) {
 		name = "default"
 	}
 	m.bytes(name)
+}
+
+// DeclareHDFSSink also publishes the sink's plaintext-refusal counter at zero,
+// so an alert on it has a series to evaluate before the first refusal.
+func (m *Replication) DeclareHDFSSink(name string) {
+	m.DeclareSink(name)
+	m.refused(sinkLabel(name))
+}
+
+// PlaintextCopyRefused counts one file the encryption-zone guard refused.
+func (m *Replication) PlaintextCopyRefused(sink string) { m.refused(sinkLabel(sink)).Inc() }
+
+func sinkLabel(name string) string {
+	if name == "" {
+		return "default"
+	}
+	return name
 }
 
 // MetadataReplayFailed counts one metastore event that could not be replayed.

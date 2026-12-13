@@ -18,11 +18,14 @@ import (
 // is re-modelled in Go, so fields this code has never heard of survive the
 // round trip.
 //
-// Only the object-replicating events are supported. Transactional and
-// statistics events are filtered upstream by Event.Replayable, and anything
-// else returns an error rather than being dropped — silently skipping a
-// metadata change is how a DR catalog drifts out of step without anyone
-// noticing.
+// Only database, table and partition create, alter and drop are supported.
+// Event.Replayable filters out the transactional events (OPEN_TXN, COMMIT_TXN,
+// ALLOC_WRITE_ID, ACID_WRITE and the like) and INSERT, and nothing else:
+// functions, constraints, column statistics, catalogs, schema registry and
+// vendor events all reach the sink, which asks Supports first and skips and
+// counts what this replayer cannot apply (MetadataSink.skipUnsupported)
+// rather than stopping the stream on it. Apply returns ErrUnsupportedEvent for
+// anything outside the list, which the sink treats the same way.
 type Replayer struct {
 	client *Client
 }
@@ -45,6 +48,7 @@ func (r *Replayer) Close() error { return r.client.Close() }
 
 var supported = map[hmsstream.EventType]bool{
 	hmsstream.EventCreateDatabase: true,
+	hmsstream.EventAlterDatabase:  true,
 	hmsstream.EventDropDatabase:   true,
 	hmsstream.EventCreateTable:    true,
 	hmsstream.EventAlterTable:     true,
@@ -68,6 +72,8 @@ func (r *Replayer) Apply(ctx context.Context, request hmsstream.ReplayRequest) e
 	switch request.Event.Type {
 	case hmsstream.EventCreateDatabase:
 		return r.createDatabase(ctx, body)
+	case hmsstream.EventAlterDatabase:
+		return r.alterDatabase(ctx, request.Event, body)
 	case hmsstream.EventDropDatabase:
 		return r.dropDatabase(ctx, request.Event)
 	case hmsstream.EventCreateTable:
@@ -144,6 +150,29 @@ func (r *Replayer) createDatabase(ctx context.Context, body map[string]json.RawM
 	}
 	return r.invoke(ctx, "create_database", func(w *writer) {
 		w.writeFieldBegin(typeStruct, 1)
+		_ = transcodeStructJSON(w, database)
+		w.writeFieldStop()
+	})
+}
+
+// alterDatabase sends the post-image: alter_database(1: string dbname,
+// 2: Database db). Hive's ALTER_DATABASE body carries both images, as
+// dbObjBeforeJson and dbObjAfterJson; only the after one is wanted.
+func (r *Replayer) alterDatabase(ctx context.Context, event hmsstream.Event, body map[string]json.RawMessage) error {
+	database, err := embeddedObject(body, "dbObjAfterJson")
+	if err != nil {
+		return err
+	}
+	name := event.Database
+	if name == "" {
+		if name, err = bodyString(body, "db"); err != nil {
+			return err
+		}
+	}
+	return r.invoke(ctx, "alter_database", func(w *writer) {
+		w.writeFieldBegin(typeString, 1)
+		w.writeString(name)
+		w.writeFieldBegin(typeStruct, 2)
 		_ = transcodeStructJSON(w, database)
 		w.writeFieldStop()
 	})

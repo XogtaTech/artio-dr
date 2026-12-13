@@ -3,7 +3,11 @@ package hmsstream
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/acid"
 )
 
 type recordingReplayer struct {
@@ -144,9 +148,24 @@ func TestNormalizePreservesUnknownVendorEventType(t *testing.T) {
 		t.Fatalf("vendor event = %#v", event)
 	}
 	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
-	sink := &MetadataSink{Rewrite: rewrite, Replayer: &recordingReplayer{}}
-	if err := sink.Handle(context.Background(), event); !errors.Is(err, ErrUnsupportedEvent) {
-		t.Fatalf("error = %v, want unsupported vendor event", err)
+	var labels []string
+	var logged []string
+	replayer := &recordingReplayer{}
+	sink := &MetadataSink{Rewrite: rewrite, Replayer: replayer,
+		OnUnsupported: func(eventType string) { labels = append(labels, eventType) },
+		Logf:          func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }}
+	if err := sink.Handle(context.Background(), event); err != nil {
+		t.Fatalf("vendor event must be skipped, not fatal: %v", err)
+	}
+	if len(replayer.requests) != 0 || sink.Unsupported() != 1 {
+		t.Fatalf("requests=%d unsupported=%d", len(replayer.requests), sink.Unsupported())
+	}
+	// The label is the bounded type, the log names the vendor's own.
+	if len(labels) != 1 || labels[0] != "OTHER" {
+		t.Fatalf("labels = %v, want [OTHER]", labels)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "CDP_VENDOR_EVENT") {
+		t.Fatalf("logged = %v", logged)
 	}
 }
 
@@ -164,17 +183,104 @@ func TestMetadataSinkSwallowsOnlyIdempotentMarkers(t *testing.T) {
 	}
 }
 
-func TestMetadataSinkFailsClosedForAdapterCapabilityGap(t *testing.T) {
+// An event the replayer cannot apply is skipped and counted per type, and the
+// warning is rate-limited: a metastore writing statistics for every query must
+// not write a log line for each one.
+func TestMetadataSinkSkipsAndCountsAdapterCapabilityGap(t *testing.T) {
 	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	counts := map[string]int{}
+	warnings := 0
 	sink := &MetadataSink{
-		Rewrite:  rewrite,
-		Replayer: &recordingReplayer{deny: EventAddCheck},
+		Rewrite:       rewrite,
+		Replayer:      &recordingReplayer{deny: EventAddCheck},
+		OnUnsupported: func(eventType string) { counts[eventType]++ },
+		Logf:          func(string, ...any) { warnings++ },
 	}
-	err := sink.Handle(context.Background(), Event{EventID: 9, Type: EventAddCheck})
-	if !errors.Is(err, ErrUnsupportedEvent) {
-		t.Fatalf("error = %v, want unsupported event", err)
+	for id := int64(1); id <= 3; id++ {
+		if err := sink.Handle(context.Background(), Event{EventID: id, Type: EventAddCheck}); err != nil {
+			t.Fatalf("event %d: %v", id, err)
+		}
+	}
+	if sink.Unsupported() != 3 || counts["ADD_CHECKCONSTRAINT"] != 3 {
+		t.Fatalf("unsupported=%d counts=%v", sink.Unsupported(), counts)
+	}
+	if warnings != 1 {
+		t.Fatalf("warnings = %d, want 1 inside the rate-limit interval", warnings)
 	}
 	if sink.Replayed() != 0 || sink.Ignored() != 0 {
-		t.Fatalf("unsupported event changed counters")
+		t.Fatalf("unsupported event changed replayed/ignored counters")
+	}
+}
+
+// A replayer that says it supports a type but then reports it unsupported is
+// handled the same way: skipped, not fatal.
+func TestMetadataSinkSkipsUnsupportedErrorFromApply(t *testing.T) {
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	sink := &MetadataSink{Rewrite: rewrite, Logf: func(string, ...any) {},
+		Replayer: &recordingReplayer{err: fmt.Errorf("%w: X", ErrUnsupportedEvent)}}
+	if err := sink.Handle(context.Background(), Event{EventID: 1, Type: EventCreateFunction}); err != nil {
+		t.Fatal(err)
+	}
+	if sink.Unsupported() != 1 {
+		t.Fatalf("unsupported = %d", sink.Unsupported())
+	}
+}
+
+// hiveTableBody is a notification body as Hive writes it: the table object in
+// Thrift TJSON, embedded as a string under key.
+func hiveTableBody(key, database, table string, transactional bool) string {
+	params := `{}`
+	count := 0
+	if transactional {
+		params = `{"transactional":"true","transactional_properties":"insert_only"}`
+		count = 2
+	}
+	object := fmt.Sprintf(`{"1":{"str":%q},"2":{"str":%q},"7":{"rec":{"2":{"str":"hdfs://primary:8020/warehouse/%s.db/%s"}}},"9":{"map":["str","str",%d,%s]}}`,
+		table, database, database, table, count, params)
+	return fmt.Sprintf(`{%q:%q}`, key, object)
+}
+
+func TestMetadataSinkWithholdsACIDTables(t *testing.T) {
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	replayer := &recordingReplayer{}
+	guard := &acid.Guard{Logf: func(string, ...any) {}}
+	sink := &MetadataSink{Rewrite: rewrite, Replayer: replayer, ACID: guard}
+	handle := func(event Event) {
+		t.Helper()
+		if err := sink.Handle(context.Background(), event); err != nil {
+			t.Fatalf("event %d: %v", event.EventID, err)
+		}
+	}
+
+	// A transactional table is never created on DR, and neither are its
+	// partitions, even from events whose body does not repeat the parameters.
+	handle(Event{EventID: 1, Type: EventCreateTable, Database: "sales", Table: "orders",
+		MessageBody: hiveTableBody("tableObjJson", "sales", "orders", true)})
+	handle(Event{EventID: 2, Type: EventAddPartition, Database: "sales", Table: "orders",
+		MessageBody: `{"partitionListJson":[]}`})
+	handle(Event{EventID: 3, Type: EventAddPrimaryKey, Database: "sales", Table: "orders"})
+
+	// An ordinary table replays.
+	handle(Event{EventID: 4, Type: EventCreateTable, Database: "sales", Table: "customers",
+		MessageBody: hiveTableBody("tableObjJson", "sales", "customers", false)})
+
+	// Converted by ALTER: that ALTER and everything after it is withheld.
+	handle(Event{EventID: 5, Type: EventAlterTable, Database: "sales", Table: "customers",
+		MessageBody: hiveTableBody("tableObjAfterJson", "sales", "customers", true)})
+	handle(Event{EventID: 6, Type: EventAddPartition, Database: "sales", Table: "customers",
+		MessageBody: `{"partitionListJson":[]}`})
+
+	if len(replayer.requests) != 1 || replayer.requests[0].Event.EventID != 4 {
+		t.Fatalf("replayed %d events, want only event 4", len(replayer.requests))
+	}
+	if guard.MetadataEventsSkipped() != 5 {
+		t.Fatalf("ACID events skipped = %d, want 5", guard.MetadataEventsSkipped())
+	}
+	if got := guard.Tables(); len(got) != 2 || got[0] != "sales.customers" || got[1] != "sales.orders" {
+		t.Fatalf("excluded tables = %v", got)
+	}
+	// The data plane shares the guard: the converted table's files stop too.
+	if !guard.SkipPath("/warehouse/sales.db/customers/000000_0") {
+		t.Fatal("file stream would still copy the converted table")
 	}
 }

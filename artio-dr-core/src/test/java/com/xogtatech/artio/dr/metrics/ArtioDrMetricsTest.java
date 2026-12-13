@@ -121,6 +121,25 @@ class ArtioDrMetricsTest {
                 "artio_dr_batches_total", "status", "PARTIAL")).isEqualTo(1.0);
     }
 
+    @Test
+    void countsPlaintextRefusalsFromCompletions() {
+        BatchOutcomeObserver obs = new BatchOutcomeObserver(metrics);
+        java.util.function.BiFunction<com.xogtatech.artio.dr.common.CopyCompletion.Status, String,
+                com.xogtatech.artio.dr.common.CopyCompletion> cc = (status, error) ->
+                new com.xogtatech.artio.dr.common.CopyCompletion(
+                        1L, status, "HDFS", null, 0L, null, error, Instant.now());
+        obs.observeCompletions(List.of(
+                cc.apply(com.xogtatech.artio.dr.common.CopyCompletion.Status.FAILED,
+                        "PlaintextCopyRefusedException: Sink 'dr': refusing to copy ..."),
+                cc.apply(com.xogtatech.artio.dr.common.CopyCompletion.Status.FAILED,
+                        "IOException: socket timeout"),
+                cc.apply(com.xogtatech.artio.dr.common.CopyCompletion.Status.OK, null)));
+        assertThat(registry.getSampleValue("artio_dr_copy_refused_plaintext_total")).isEqualTo(1.0);
+        // The ACID series exist at zero before anything is skipped.
+        assertThat(getCounterValue(registry, "artio_dr_acid_skipped_total", "stream", "files")).isEqualTo(0.0);
+        assertThat(registry.getSampleValue("artio_dr_acid_tables_excluded")).isEqualTo(0.0);
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────────
 
     private static BatchOutcome okOutcome(String id, int taskCount, long bytes) {

@@ -15,6 +15,9 @@ type Health struct {
 	HARole      string `json:"haRole"`
 	Phase       string `json:"phase"`
 	ZKConnected bool   `json:"zkConnected"`
+	// ACIDExcludedTables names the Hive transactional tables this daemon has
+	// withheld from replication since it started, as db.table.
+	ACIDExcludedTables []string `json:"acidExcludedTables,omitempty"`
 }
 
 type Watermarks struct {

@@ -65,7 +65,14 @@ The normalized contract covers:
 The exact Apache Hive 3.1.3 `EventMessage.EventType` matrix is locked by tests.
 Later standard events are recognized separately so adapters can advertise them
 without weakening compatibility with older servers. Unknown vendor events are
-retained in the normalized envelope but fail closed before checkpointing.
+retained in the normalized envelope as `OTHER`.
+
+The Go replayer applies database, table and partition create, alter and drop,
+`ALTER_DATABASE` included. Every other in-scope event, standard or vendor, is
+skipped rather than stopping the stream: the watermark advances past it, a
+warning names the type (at most once per type every ten minutes), and
+`artio_dr_metadata_events_unsupported_total{event_type}` counts it, with
+vendor types labelled `OTHER`.
 
 ## Intentional exclusions
 
@@ -73,7 +80,9 @@ retained in the normalized envelope but fail closed before checkpointing.
 `OPEN_TXN`, `COMMIT_TXN`, `ABORT_TXN`, write-ID allocation, and ACID-write events
 are classified but not replayed. Transactional/ACID table replication requires
 a transaction-aware data plane and is not made safe by copying files plus HMS
-DDL. Authorization policies, Ranger/Sentry state, and temporary functions are
+DDL, so tables with `transactional=true` (including `insert_only`) are
+detected from the table object in each event and withheld from both the
+metadata and the file stream; see the README's "What it does not do". Authorization policies, Ranger/Sentry state, and temporary functions are
 also separate control planes.
 
 ## Location portability

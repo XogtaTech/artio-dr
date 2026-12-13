@@ -258,7 +258,10 @@ public final class SparkCopyDispatcher implements PathGroupEmitter, ActiveCompon
                     batchId, canonicalPath, tasks, completions, dispatchedAt);
 
             auditWriter.write(outcome);
-            if (metricsObserver != null) metricsObserver.observe(outcome);
+            if (metricsObserver != null) {
+                metricsObserver.observe(outcome);
+                metricsObserver.observeCompletions(completions);
+            }
             stateStore.clearInflight(batchId);
 
             // Metadata replay AFTER data copy confirmation. For OK and PARTIAL outcomes,

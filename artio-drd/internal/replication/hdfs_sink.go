@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path"
+	"reflect"
 	"time"
 
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
@@ -100,6 +101,79 @@ type HDFSSink struct {
 	// pipeline already checks each chunk's CRC as it arrives at the
 	// DataNodes; this is the end-to-end check, and it costs one full read.
 	Verify VerifyMode
+
+	// AllowPlaintextCopy turns off the encryption-zone guard. By default a
+	// file read from inside an HDFS encryption zone on the primary is refused
+	// unless the file the DR NameNode creates for it is inside one too: a
+	// missing DR zone would otherwise land the data as plaintext, silently.
+	// The refusal fails that file's operation, not the daemon; the batch
+	// retries until the zone exists. Set only for a DR site that is meant to
+	// hold plaintext.
+	AllowPlaintextCopy bool
+}
+
+// PlaintextCopyRefusedError is the per-file failure the encryption-zone guard
+// reports: the source is encrypted and its DR copy would not be.
+type PlaintextCopyRefusedError struct {
+	Source, Target, SourceKey string
+}
+
+func (refused *PlaintextCopyRefusedError) Error() string {
+	return fmt.Sprintf("refusing to copy %s: it is in an HDFS encryption zone on the primary (key %q) "+
+		"but %s on the DR cluster is not in any encryption zone, so the copy would be plaintext. "+
+		"Create the DR encryption zone, or set allowPlaintextCopy: true on this sink to accept a "+
+		"plaintext copy", refused.Source, refused.SourceKey, refused.Target)
+}
+
+// plaintextObserver is the optional Observer extension that counts refusals.
+type plaintextObserver interface {
+	PlaintextCopyRefused(sink string)
+}
+
+// encryptionZoneKey reports whether a file sits in an HDFS encryption zone,
+// and the zone's key name.
+//
+// The HDFS client's FileInfo carries the NameNode's HdfsFileStatusProto in
+// Sys(), whose FileEncryptionInfo is set exactly when the file is in a zone.
+// That proto type lives in the client's internal package, so it is reached by
+// method name rather than by type; anything without the method — a fake, a
+// non-HDFS filesystem — reads as unencrypted.
+func encryptionZoneKey(info os.FileInfo) (string, bool) {
+	if info == nil || info.Sys() == nil {
+		return "", false
+	}
+	method := reflect.ValueOf(info.Sys()).MethodByName("GetFileEncryptionInfo")
+	if !method.IsValid() || method.Type().NumIn() != 0 || method.Type().NumOut() != 1 {
+		return "", false
+	}
+	encryption := method.Call(nil)[0]
+	if encryption.Kind() == reflect.Pointer && encryption.IsNil() {
+		return "", false
+	}
+	key := ""
+	if getKey := encryption.MethodByName("GetKeyName"); getKey.IsValid() &&
+		getKey.Type().NumIn() == 0 && getKey.Type().NumOut() == 1 &&
+		getKey.Type().Out(0).Kind() == reflect.String {
+		key = getKey.Call(nil)[0].String()
+	}
+	return key, true
+}
+
+// sourceEncryption asks the open reader first, which costs nothing, and the
+// primary only when the reader cannot say.
+func (sink HDFSSink) sourceEncryption(source io.ReadCloser, sourcePath string) (string, bool, error) {
+	if stater, ok := source.(interface{ Stat() os.FileInfo }); ok {
+		if info := stater.Stat(); info != nil {
+			key, encrypted := encryptionZoneKey(info)
+			return key, encrypted, nil
+		}
+	}
+	info, err := sink.Source.Stat(sourcePath)
+	if err != nil {
+		return "", false, fmt.Errorf("stat source %s for its encryption zone: %w", sourcePath, err)
+	}
+	key, encrypted := encryptionZoneKey(info)
+	return key, encrypted, nil
 }
 
 func (sink HDFSSink) Apply(ctx context.Context, operation Operation) error {
@@ -227,9 +301,25 @@ func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
 	if err := ignoreNotExist(sink.Target.RemoveAll(temporaryPath)); err != nil {
 		return fmt.Errorf("clear temporary target: %w", err)
 	}
+	sourceKey, sourceEncrypted := "", false
+	if !sink.AllowPlaintextCopy {
+		if sourceKey, sourceEncrypted, err = sink.sourceEncryption(source, operation.SourcePath); err != nil {
+			return err
+		}
+	}
 	target, err := sink.Target.Create(temporaryPath)
 	if err != nil {
 		return fmt.Errorf("create temporary target %s: %w", temporaryPath, err)
+	}
+	if sourceEncrypted {
+		// Checked on the created file, before a byte is written: the DR
+		// NameNode attaches encryption info at create time exactly when the
+		// path is inside a zone, so this is the zone the data would land in.
+		if err := sink.requireTargetEncrypted(operation.SourcePath, temporaryPath, sourceKey); err != nil {
+			_ = target.Close()
+			_ = sink.Target.RemoveAll(temporaryPath)
+			return err
+		}
 	}
 	var streamed io.Reader = &contextReader{ctx: ctx, reader: source}
 	digest := sha256.New()
@@ -263,6 +353,22 @@ func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
 	// readable at the target rather than bytes pushed at it.
 	observe(sink.Observer).BytesTransferred(sink.Name, written)
 	return nil
+}
+
+func (sink HDFSSink) requireTargetEncrypted(sourcePath, temporaryPath, sourceKey string) error {
+	info, err := sink.Target.Stat(temporaryPath)
+	if err != nil {
+		return fmt.Errorf("stat %s for its encryption zone: %w", temporaryPath, err)
+	}
+	if _, encrypted := encryptionZoneKey(info); encrypted {
+		return nil
+	}
+	if counter, ok := sink.Observer.(plaintextObserver); ok {
+		counter.PlaintextCopyRefused(sink.Name)
+	}
+	refused := &PlaintextCopyRefusedError{Source: sourcePath, Target: sink.targetPath(sourcePath), SourceKey: sourceKey}
+	log.Printf("artio-dr: ERROR sink %s: %v", sink.Name, refused)
+	return refused
 }
 
 // verifyLanded confirms the target holds every byte that was read.

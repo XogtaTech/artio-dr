@@ -83,10 +83,18 @@ artio:
           #   - hdfs://nameservice1
           # Optional path prepended to every source path on this target.
           # targetRoot: /mirror/primary
+          # Both tiers refuse, per file, to copy a file that is in an
+          # encryption zone on the primary when its DR path is in none, so a
+          # missing DR zone fails that file (counted in
+          # artio_dr_copy_refused_plaintext_total) instead of landing it as
+          # plaintext. Only a DR site meant to hold plaintext opts out:
+          # allowPlaintextCopy: true
+          #
           # Go key-disjoint encryption settings (fail closed when required):
           # kmsUrl:            https://dr-kms.example.com:16000/kms
           # kmsSpn:            HTTP/dr-kms.example.com
-          # requireEncryption: true
+          # requireEncryption: true   # stricter: EVERY file must land in a
+          #                           # zone, encrypted on the primary or not
           # expectedEzKey:     dr-key   # fails the write if the DR zone uses
           #                             # a different key — proves the target
           #                             # zone is the intended one, not merely
@@ -343,6 +351,10 @@ artio:
 
     # ── HMS behaviour ────────────────────────────────────────────────────
     hms:
+      # Hive ACID (transactional=true, incl. insert_only) tables are skipped
+      # by the bootstrap and by both continuous streams, logged once at WARN
+      # and counted in artio_dr_acid_tables_excluded /
+      # artio_dr_acid_skipped_total. SKIP_AND_ALERT is the only policy.
       acidAction: SKIP_AND_ALERT
 
     # ── Admin + metrics ──────────────────────────────────────────────────

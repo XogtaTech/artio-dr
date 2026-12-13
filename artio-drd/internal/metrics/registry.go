@@ -64,6 +64,11 @@ func (r *Registry) CounterFunc(name, help string, read func() float64) {
 	r.register(&series{name: name, help: help, kind: kindCounter, value: read})
 }
 
+// LabelledCounterFunc is CounterFunc with a fixed label set.
+func (r *Registry) LabelledCounterFunc(name, help string, labels map[string]string, read func() float64) {
+	r.register(&series{name: name, help: help, kind: kindCounter, labels: labels, value: read})
+}
+
 // LabelledGauge registers a gauge carrying a fixed label set.
 func (r *Registry) LabelledGauge(name, help string, labels map[string]string, read func() float64) {
 	r.register(&series{name: name, help: help, kind: kindGauge, labels: labels, value: read})

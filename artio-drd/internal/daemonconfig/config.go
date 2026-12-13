@@ -102,12 +102,22 @@ type HDFSCopyConfig struct {
 	// client; GCS can use it too, over the HMAC interoperability endpoint, or
 	// its own native JSON-API client; ADLS Gen2 has its own. All of them drive
 	// the same sink, so the object layout is identical whichever is chosen.
-	Kind              string `yaml:"kind"`
-	NameNode          string `yaml:"namenode"`
-	TargetRoot        string `yaml:"targetRoot"`
-	KMSURL            string `yaml:"kmsUrl"`
-	KMSSPN            string `yaml:"kmsSpn"`
-	RequireEncryption bool   `yaml:"requireEncryption"`
+	Kind       string `yaml:"kind"`
+	NameNode   string `yaml:"namenode"`
+	TargetRoot string `yaml:"targetRoot"`
+	KMSURL     string `yaml:"kmsUrl"`
+	KMSSPN     string `yaml:"kmsSpn"`
+	// RequireEncryption fails every file the DR NameNode does not place in an
+	// encryption zone, encrypted on the primary or not. Off by default; the
+	// per-file guard below covers the encrypted-source case without it.
+	RequireEncryption bool `yaml:"requireEncryption"`
+	// AllowPlaintextCopy turns off the per-file encryption-zone guard. By
+	// default a file that is in an encryption zone on the primary is refused
+	// (that file's operation fails, with artio_dr_copy_refused_plaintext_total
+	// counting it) when the file created for it on the DR cluster is not in
+	// one, so a missing DR zone can no longer land data as plaintext. Set true
+	// only for a DR site that is meant to hold plaintext.
+	AllowPlaintextCopy bool `yaml:"allowPlaintextCopy"`
 	// ExpectedEZKey is the DR zone's KMS key name. Set it to prove the target
 	// zone is the intended one: requireEncryption only proves a zone exists,
 	// so a DR zone rebuilt against the primary's key would otherwise pass as
@@ -613,6 +623,9 @@ func (config Config) Validate() error {
 		// would succeed.
 		if strings.TrimSpace(sink.Copy.ExpectedEZKey) != "" && !sink.Copy.RequireEncryption {
 			return fmt.Errorf("%s expectedEzKey requires requireEncryption: true", prefix)
+		}
+		if sink.Copy.AllowPlaintextCopy && sink.Copy.RequireEncryption {
+			return fmt.Errorf("%s allowPlaintextCopy contradicts requireEncryption: true; set one", prefix)
 		}
 		if sink.Copy.KMSURL != "" && dr.Kerberos.Principal == "" {
 			return fmt.Errorf("%s KMS requires artio.dr.kerberos credentials", prefix)

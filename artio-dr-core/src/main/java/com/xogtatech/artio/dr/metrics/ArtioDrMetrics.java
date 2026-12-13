@@ -110,6 +110,11 @@ public final class ArtioDrMetrics {
     public final Counter   daemonFailoverEventsTotal;
     public final Counter   eventsFilteredTotal;       // preparation-stage PathFilter drops
 
+    // ── Exclusions and refusals ───────────────────────────────────────────
+    public final Gauge     acidTablesExcluded;
+    public final Counter   acidSkippedTotal;           // labels: stream
+    public final Counter   copyRefusedPlaintextTotal;
+
     // ── Spark dispatch metrics ────────────────────────────────────────────
     public final Gauge     sparkContextWindowAgeSeconds;
     public final Counter   sparkContextRotationsTotal;
@@ -284,6 +289,29 @@ public final class ArtioDrMetrics {
                 .help("Events dropped at the preparation stage by the configured PathFilter.")
                 .register(registry);
 
+        // Exclusions and refusals
+        this.acidTablesExcluded = Gauge.build()
+                .name("artio_dr_acid_tables_excluded")
+                .help("Hive ACID (transactional) tables excluded from replication, as recorded " +
+                      "in the state store. Neither their metadata nor their files replicate.")
+                .register(registry);
+        this.acidSkippedTotal = Counter.build()
+                .name("artio_dr_acid_skipped_total")
+                .help("HMS events (stream=metadata) and file events (stream=files) withheld " +
+                      "because they belong to a Hive ACID table.")
+                .labelNames("stream")
+                .register(registry);
+        this.copyRefusedPlaintextTotal = Counter.build()
+                .name("artio_dr_copy_refused_plaintext_total")
+                .help("Files refused because they are in an HDFS encryption zone on the primary " +
+                      "and their DR path is in none, so the copy would be plaintext. Each refusal " +
+                      "fails that file's copy task; set allowPlaintextCopy on the sink to accept " +
+                      "plaintext.")
+                .register(registry);
+        // Present at zero from the start, so an alert has a series to read.
+        this.acidSkippedTotal.labels("metadata");
+        this.acidSkippedTotal.labels("files");
+
         // Spark
         this.sparkContextWindowAgeSeconds = Gauge.build()
                 .name("artio_dr_spark_context_window_age_seconds")
@@ -347,6 +375,7 @@ public final class ArtioDrMetrics {
                 if (phase != null) daemonPhase.set(phase.ordinal());
                 int inflight = sources.stateStore.readInflightBatchIds().size();
                 inflightBatches.set(inflight);
+                acidTablesExcluded.set(sources.stateStore.countAcidExcluded());
             } catch (Exception e) {
                 log.debug("State-store poll failed (daemon may not be leader)", e);
             }

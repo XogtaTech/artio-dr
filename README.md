@@ -9,8 +9,8 @@ hand-scheduled `distcp`.
 
 - **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 four years after each version's release (see [License](#license))
 - **Status:** early access — see [Status](#status) before deploying.
-- **Not covered:** Hive ACID (managed transactional) tables, Ranger policies
-  and encryption-zone creation — see [What it does not do](#what-it-does-not-do).
+- **Not covered:** Hive ACID (managed transactional) tables (detected and
+  skipped), Ranger policies and encryption-zone creation — see [What it does not do](#what-it-does-not-do).
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
 ---
@@ -47,17 +47,23 @@ the JournalNode (QJM) edit-log reader is a stub.
 
 Read this before comparing Artio DR with a supported commercial product.
 
-- **Hive ACID (managed transactional) tables are not supported, and the
-  continuous streams do not detect them.** A file-level copy cannot carry
-  Hive's transaction state (open transactions, write IDs, compaction), so the
-  DR copy of such a table can be inconsistent. Only the Java engine's one-time
-  metastore bootstrap (`HmsBootstrapper`) skips them; the continuous streams
-  of both tiers replay a transactional table's metadata and copy its
-  `base_`/`delta_` files like any other. Keep these tables out of the
-  replication filter, or convert them to external tables
-  (`external.table.purge`) or to Iceberg, which is supported through the HMS
-  catalog. On a stock Hive 3 estate managed tables are transactional by
-  default.
+- **Hive ACID (managed transactional) tables are not supported; both tiers
+  detect and skip them.** A file-level copy cannot carry Hive's transaction
+  state (open transactions, write IDs, compaction), so the DR copy of such a
+  table could be inconsistent. The metastore bootstrap, the continuous
+  metadata stream and the continuous file stream of both tiers skip any table
+  whose parameters say `transactional=true` (full ACID or `insert_only`): its
+  DDL is not replayed, and files under its location or inside a
+  `base_`/`delta_`/`delete_delta_` directory are not copied. A table that
+  becomes transactional through `ALTER TABLE` is excluded from that event on;
+  its DR copy keeps the last non-transactional definition and data. Each
+  table is logged once at WARN, counted in `artio_dr_acid_tables_excluded`
+  and `artio_dr_acid_skipped_total{stream}`, and recorded: in the state
+  store's ACID list on the Java tier, in `/health` (`acidExcludedTables`) on
+  the Go tier, which keeps it in memory. To replicate such a table, convert
+  it to an external table (`external.table.purge`) or to Iceberg, which is
+  supported through the HMS catalog. On a stock Hive 3 estate managed tables
+  are transactional by default.
 - **Others do replicate ACID tables, to a cluster.** Cloudera Replication
   Manager (CDP Base 7.1.8+, dedicated policy type) and Cirata Data Migrator
   (Hive 3 to Hive 3) mirror managed transactional tables to an on-premises
@@ -65,20 +71,27 @@ Read this before comparing Artio DR with a supported commercial product.
   its ACID policies "cannot replicate data between cloud-based clusters", and
   nobody, ourselves included, mirrors them onto S3, ADLS or GCS.
 - **The Go daemon replays only database, table and partition create, alter
-  and drop** (not `ALTER_DATABASE`). Any other metastore event inside the
-  replication scope (`ALTER_DATABASE`, functions, constraints, column
-  statistics) stops the metadata stream with an error rather than being
-  dropped; narrow the filter or use the Java tier where that matters.
+  and drop** (including `ALTER_DATABASE`). Any other metastore event inside
+  the replication scope (functions, constraints, column statistics, catalogs,
+  schema registry, vendor events) is skipped, not replayed: the stream keeps
+  going and the watermark moves past it, a warning names the event type (at
+  most once per type every ten minutes), and
+  `artio_dr_metadata_events_unsupported_total{event_type}` counts it. The DR
+  metastore does not have those changes; use the Java tier where they matter.
 - **Authorization state is not replicated:** no Ranger or Sentry policies,
   HMS roles or grants. Policies live in Ranger's own database, not in HDFS or
   the metastore, and often differ per site on purpose; carry them with
   Ranger's own export and import.
 - **Encryption zones are not created on the target.** A zone is bound to a
   KMS key, and the DR site's keys are its own, so operators create the DR
-  zones first. `requireEncryption` is off by default: without it, a file whose
-  DR zone is missing lands as **plaintext**, silently. Set
-  `requireEncryption: true`, and `expectedEzKey` to prove it is the intended
-  zone ([Encryption with a different key on each site](#encryption-with-a-different-key-on-each-site)).
+  zones first. A missing DR zone no longer produces a plaintext copy: by
+  default both tiers refuse to copy a file that is in an encryption zone on
+  the primary when its DR path is in none (or, with `expectedEzKey`, in a
+  zone with another key). The refusal fails that file, with an error naming
+  it and `artio_dr_copy_refused_plaintext_total` counting it, and the daemon
+  keeps running; the batch retries until the zone exists. A DR site meant to
+  hold plaintext sets `allowPlaintextCopy: true` on the sink
+  ([Encryption with a different key on each site](#encryption-with-a-different-key-on-each-site)).
 - **Bulk copy belongs on the Java (Spark) tier.** The Go daemon streams bytes
   through one process, so its throughput is bounded by one node's link; it is
   sized for steady-state trickle (`copyWorkers`, default 8), not for a
@@ -356,16 +369,26 @@ sinks:
 Reads decrypt the primary NameNode's EDEK through the primary KMS. Writes let
 the DR NameNode issue an EDEK under the DR zone's own key, decrypted through
 the DR KMS. Neither key leaves its own site, and no configuration asks you to
-copy one across. `requireEncryption: true` fails file creation when the DR
-NameNode returns no encryption info, so a missing DR zone is an error rather
-than a silent plaintext landing.
+copy one across.
 
-`requireEncryption: true` fails file creation when the DR NameNode returns no
-encryption info, so a missing DR zone is an error rather than a silent
-plaintext landing. `expectedEzKey` goes further and fails the write when the
-zone's key name is not the one named — proving the target is the *intended*
-zone, so a DR zone rebuilt against the primary's key cannot pass as
-key-disjoint. The Spark tier's equivalent is `ezCheckPath` + `expectedEzKey`.
+A file that is encrypted on the primary is never written to DR as plaintext
+unless the sink says so. Before the first byte is written, the copy checks
+that the file created for it on DR is inside an encryption zone; when it is
+not, that file is refused with an error naming it and
+`artio_dr_copy_refused_plaintext_total` counts it. The daemon keeps running
+and the batch retries, so creating the missing zone is enough to recover.
+`allowPlaintextCopy: true` on a sink turns the check off, for a DR site meant
+to hold plaintext. Configs written before this guard existed, including those
+that say `requireEncryption: false`, load unchanged and get the guard.
+
+`requireEncryption: true` (Go tier) is stricter: it fails file creation for
+*every* file the DR NameNode places outside a zone, encrypted on the primary
+or not. `expectedEzKey` goes further and fails the write when the zone's key
+name is not the one named — proving the target is the *intended* zone, so a
+DR zone rebuilt against the primary's key cannot pass as key-disjoint. The
+Spark tier reads `expectedEzKey` from `hadoop.artio.dr.sink.expectedEzKey`,
+applies it to every encrypted source file, and also checks it once up front
+against `ezCheckPath`.
 
 HDFS-to-HDFS copies are verified by length by default: after the write closes,
 the bytes that landed are compared with the bytes read, and a mismatch fails

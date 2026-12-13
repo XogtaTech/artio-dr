@@ -39,6 +39,20 @@ public final class BatchOutcomeObserver {
         this.metrics = Objects.requireNonNull(metrics);
     }
 
+    /**
+     * Counts what only the per-file completions say: copies the encryption-zone
+     * guard refused. The outcome carries a single failure sample, not each one.
+     */
+    public void observeCompletions(List<com.xogtatech.artio.dr.common.CopyCompletion> completions) {
+        if (completions == null) return;
+        for (com.xogtatech.artio.dr.common.CopyCompletion cc : completions) {
+            if (cc.getStatus() == com.xogtatech.artio.dr.common.CopyCompletion.Status.FAILED
+                    && com.xogtatech.artio.dr.common.PlaintextCopyRefusedException.isRefusal(cc.getErrorMessage())) {
+                metrics.copyRefusedPlaintextTotal.inc();
+            }
+        }
+    }
+
     public void observe(BatchOutcome outcome) {
         if (outcome == null) return;
 

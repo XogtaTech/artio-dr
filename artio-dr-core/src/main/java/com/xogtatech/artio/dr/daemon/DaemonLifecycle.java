@@ -266,8 +266,21 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
         //     the dispatcher. During catch-up, live replication is not yet
         //     on (sources haven't started), so there's no ordering conflict
         //     with live events.
+        //     Hive ACID tables are withheld from every continuous path — the
+        //     live HDFS and HMS streams below and catch-up's file events here —
+        //     as HmsBootstrapper has always withheld them from the bootstrap.
+        //     A file copy cannot carry Hive transaction state.
+        com.xogtatech.artio.dr.stream.AcidTableGuard acidGuard =
+                new com.xogtatech.artio.dr.stream.AcidTableGuard(
+                        stateStore, config.getAcidAction(),
+                        stream -> metrics.acidSkippedTotal.labels(stream).inc());
+
         com.xogtatech.artio.dr.catchup.CatchupEventEmitter catchupEmitter =
-                dispatcher::emit;
+                (canonicalPath, events) -> {
+                    java.util.List<com.xogtatech.artio.dr.common.CorrelatedEvent> kept =
+                            acidGuard.filterCatchup(events);
+                    if (!kept.isEmpty()) dispatcher.emit(canonicalPath, kept);
+                };
 
         com.xogtatech.artio.dr.catchup.CatchupConfig catchupConfig =
                 config.getCatchupConfig();
@@ -351,7 +364,7 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
                 java.net.URI.create(config.getPrimaryNameNodeUri()),
                 stateStore,
                 com.xogtatech.artio.dr.common.FilteringEventSinks.hdfsFiltering(
-                        correlator::acceptHdfs, pathFilter, droppedEventsCounter),
+                        acidGuard.hdfs(correlator::acceptHdfs), pathFilter, droppedEventsCounter),
                 config.getCheckpointIntervalEvents(),
                 config.getCheckpointIntervalMs(),
                 catchUpTrigger);
@@ -361,7 +374,7 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
                 config.getPrimaryHmsUri(),
                 stateStore,
                 com.xogtatech.artio.dr.common.FilteringEventSinks.hmsFiltering(
-                        correlator::acceptHms, pathFilter, droppedEventsCounter));
+                        acidGuard.hms(correlator::acceptHms), pathFilter, droppedEventsCounter));
 
         // Registration order = startup order.
         activeComponents.register(auditWriter);

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/xogtatech/artio-dr/artio-drd/internal/acid"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
@@ -53,6 +54,11 @@ type OperationHandler struct {
 
 	// Observer receives per-operation outcomes. Optional.
 	Observer Observer
+
+	// ACID withholds every in-scope path that belongs to a Hive transactional
+	// table: under a location the metadata stream has recorded, or inside a
+	// base_/delta_/delete_delta_ directory. Optional; nil copies everything.
+	ACID *acid.Guard
 }
 
 func (handler OperationHandler) Handle(ctx context.Context, batch hdfsclient.EventBatch) error {
@@ -245,6 +251,12 @@ func (handler OperationHandler) Translate(txID int64, event hdfs.DecodedInotifyE
 	if event.Kind == hdfs.InotifyEventRename {
 		sourceIncluded := filter.ShouldReplicate(event.Path)
 		destinationIncluded := filter.ShouldReplicate(event.DestPath)
+		// Hive commits an ACID write by renaming a staged delta_ directory
+		// into the table, so either end being ACID withholds the rename.
+		if (sourceIncluded && handler.ACID.SkipPath(event.Path)) ||
+			(destinationIncluded && handler.ACID.SkipPath(event.DestPath)) {
+			return nil
+		}
 		switch {
 		case sourceIncluded && destinationIncluded:
 			return &Operation{TxID: txID, Kind: OperationRename, SourcePath: event.Path, DestPath: event.DestPath, FileSize: -1}
@@ -256,7 +268,7 @@ func (handler OperationHandler) Translate(txID int64, event hdfs.DecodedInotifyE
 			return nil
 		}
 	}
-	if !filter.ShouldReplicate(event.Path) {
+	if !filter.ShouldReplicate(event.Path) || handler.ACID.SkipPath(event.Path) {
 		return nil
 	}
 	switch event.Kind {

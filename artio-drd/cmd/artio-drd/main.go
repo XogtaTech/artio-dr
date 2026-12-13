@@ -14,6 +14,7 @@ import (
 	"time"
 
 	krbclient "github.com/jcmturner/gokrb5/v8/client"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/acid"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/admin"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonruntime"
@@ -60,6 +61,7 @@ func printUsage() {
 type daemonSnapshots struct {
 	state *zkstate.Client
 	phase *atomic.Value
+	acid  *acid.Guard
 }
 
 func (snapshots daemonSnapshots) Health() admin.Health {
@@ -70,9 +72,10 @@ func (snapshots daemonSnapshots) Health() admin.Health {
 		}
 	}
 	return admin.Health{
-		HARole:      snapshots.state.Role(),
-		Phase:       phase,
-		ZKConnected: snapshots.state.Connected(),
+		HARole:             snapshots.state.Role(),
+		Phase:              phase,
+		ZKConnected:        snapshots.state.Connected(),
+		ACIDExcludedTables: snapshots.acid.Tables(),
 	}
 }
 
@@ -134,7 +137,11 @@ func runDaemon(ctx context.Context, args []string) int {
 	}
 	defer resources.Close()
 	for _, sinkConfig := range dr.Sinks {
-		replicationMetrics.DeclareSink(sinkConfig.Name)
+		if sinkConfig.Copy.IsObjectStore() {
+			replicationMetrics.DeclareSink(sinkConfig.Name)
+		} else {
+			replicationMetrics.DeclareHDFSSink(sinkConfig.Name)
+		}
 	}
 	filter, err := replication.NewPathFilter(dr.Filter.IncludeGlobs, dr.Filter.ExcludeGlobs)
 	if err != nil {
@@ -161,12 +168,29 @@ func runDaemon(ctx context.Context, args []string) int {
 		}
 		routes = append(routes, route)
 	}
+	// One guard for both streams: a table the metadata stream finds to be
+	// transactional stops being copied on the data plane too.
+	acidGuard := &acid.Guard{}
+	registry.Gauge("artio_dr_acid_tables_excluded",
+		"Hive ACID (transactional) tables excluded from replication, as recorded "+
+			"from metastore events. Neither their metadata nor their files replicate.",
+		func() float64 { return float64(len(acidGuard.Tables())) })
+	registry.LabelledCounterFunc("artio_dr_acid_skipped_total",
+		"Metastore events and file operations withheld because they belong to a "+
+			"Hive ACID table.", map[string]string{"stream": "metadata"},
+		func() float64 { return float64(acidGuard.MetadataEventsSkipped()) })
+	registry.LabelledCounterFunc("artio_dr_acid_skipped_total",
+		"Metastore events and file operations withheld because they belong to a "+
+			"Hive ACID table.", map[string]string{"stream": "files"},
+		func() float64 { return float64(acidGuard.FilesSkipped()) })
+
 	handler := replication.OperationHandler{
 		Filter:      filter,
 		Sink:        replication.FanoutSink{Sinks: resources.Sinks, Routes: routes},
 		Concurrency: dr.EventSource.CopyWorkers,
 		Stat:        resources.Source.Stat,
 		Observer:    replicationMetrics,
+		ACID:        acidGuard,
 	}
 	var lastHDFSPoll int64
 	// The window is the whole reason a `._COPYING_` staging file does not
@@ -210,7 +234,7 @@ func runDaemon(ctx context.Context, args []string) int {
 
 	hmsErrors := make(chan error, 1)
 	if hmsConfigured {
-		hmsPoller, replayer, err := buildHMSPoller(dr, state, resources.Kerberos, filter)
+		hmsPoller, replayer, err := buildHMSPoller(dr, state, resources.Kerberos, filter, acidGuard)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 2
@@ -231,6 +255,16 @@ func runDaemon(ctx context.Context, args []string) int {
 			registry.CounterFunc("artio_dr_metadata_events_ignored_total",
 				"Metastore events already applied or not replayable.",
 				func() float64 { return float64(sink.Ignored()) })
+			// Labelled by event type, from the bounded set the stream
+			// normalises to (unknown vendor types are OTHER), so the series
+			// count cannot grow with what a metastore invents.
+			sink.OnUnsupported = func(eventType string) {
+				registry.Counter("artio_dr_metadata_events_unsupported_total",
+					"In-scope metastore events this tier cannot replay (functions, "+
+						"constraints, column statistics, vendor events), skipped rather "+
+						"than stopping the stream. The DR metastore does not have them.",
+					map[string]string{"event_type": eventType}).Inc()
+			}
 		}
 		// Metadata-after-data ordering: hold HMS replay until the data plane
 		// has completed a pass within the configured window, so a partition's
@@ -338,7 +372,7 @@ func runDaemon(ctx context.Context, args []string) int {
 	// a daemon started with defaults is not reachable from the network.
 	server, err := admin.StartWithMetrics(
 		fmt.Sprintf("%s:%d", dr.Admin.BindAddress, dr.Admin.HTTPPort),
-		daemonSnapshots{state: state, phase: &phase}, registry)
+		daemonSnapshots{state: state, phase: &phase, acid: acidGuard}, registry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start admin server:", err)
 		return 1
@@ -465,7 +499,8 @@ func metadataSinkConfigured(dr daemonconfig.DRConfig) bool {
 // SASL/GSSAPI using the metastore service principal (primary.hmsSpn, derived
 // by default from the endpoint and the daemon's realm). A kerberized cluster
 // that is offered plain Thrift refuses the API, so this is not optional there.
-func buildHMSPoller(dr daemonconfig.DRConfig, state *zkstate.Client, kerberos *krbclient.Client, filter *replication.PathFilter) (hmsstream.Poller, *hmsthrift.Replayer, error) {
+func buildHMSPoller(dr daemonconfig.DRConfig, state *zkstate.Client, kerberos *krbclient.Client,
+	filter *replication.PathFilter, acidGuard *acid.Guard) (hmsstream.Poller, *hmsthrift.Replayer, error) {
 	var chosen daemonconfig.MetadataSinkConfig
 	for _, sink := range dr.Sinks {
 		if strings.EqualFold(strings.TrimSpace(sink.Metadata.Kind), "HMS") &&
@@ -521,6 +556,7 @@ func buildHMSPoller(dr daemonconfig.DRConfig, state *zkstate.Client, kerberos *k
 			// the daemon replicates data alone while reporting healthy. That
 			// is what artio_dr_metadata_events_filtered_total is for.
 			Scope: filter,
+			ACID:  acidGuard,
 		},
 		PollInterval: dr.EventSource.PollInterval,
 		BatchSize:    dr.EventSource.HMSBatchSize,

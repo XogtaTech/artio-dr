@@ -17,6 +17,8 @@ package com.xogtatech.artio.dr.spark.sink
  *   - `sourcePrefix` — source NameNode URI to strip, e.g. `hdfs://primary-nn:8020`
  *
  * Optional:
+ *   - `allowPlaintextCopy` — `true` turns off the per-file encryption-zone
+ *     guard (see [[beforeCopy]]); off by default
  *   - `pathMap.from` / `pathMap.to` — explicit override of source/target prefix
  *     (defaults to stripping `sourcePrefix` and prepending `namenode`)
  *   - `hadoop.<anything>` — arbitrary Hadoop conf properties to set on the
@@ -33,11 +35,45 @@ package com.xogtatech.artio.dr.spark.sink
  * }}}
  */
 final class HdfsCopySink(
-    name:     String,
-    resolver: TargetPathResolver,
-    hadoop:   Map[String, String]
+    name:               String,
+    resolver:           TargetPathResolver,
+    hadoop:             Map[String, String],
+    val allowPlaintextCopy: Boolean = false,
+    zones:              EncryptionZoneProbe = HdfsEncryptionZoneProbe
 ) extends AbstractFileSystemSink(name, resolver, hadoop) {
   override val kind: String = "HDFS"
+
+  private val expectedEzKey: String = hadoop.getOrElse("artio.dr.sink.expectedEzKey", "")
+
+  /**
+   * Per-file encryption-zone guard, on unless the sink sets
+   * `allowPlaintextCopy: true`.
+   *
+   * The preflight below checks one configured path once; this checks every
+   * file. A file that is in an encryption zone on the primary is refused when
+   * its DR target is in none — the FS API would otherwise write it there as
+   * plaintext without a word — or, when `expectedEzKey` is set, in a zone
+   * keyed differently. The refusal fails that file's task only, before a byte
+   * is written, and the driver counts it in
+   * `artio_dr_copy_refused_plaintext_total`.
+   */
+  override protected def beforeCopy(src: java.net.URI, target: java.net.URI): Unit = {
+    if (allowPlaintextCopy) return
+    if (!zones.sourceEncrypted(src, hadoopConf, name)) return
+    zones.targetZoneKey(target, hadoopConf, name) match {
+      case None =>
+        throw new com.xogtatech.artio.dr.common.PlaintextCopyRefusedException(
+          s"Sink '$name': refusing to copy $src: it is in an HDFS encryption zone on the primary " +
+          s"but $target is not in any encryption zone on DR, so the copy would be plaintext. " +
+          "Create the DR encryption zone, or set allowPlaintextCopy: true on this sink to accept " +
+          "a plaintext copy.")
+      case Some(key) if expectedEzKey.nonEmpty && key != expectedEzKey =>
+        throw new com.xogtatech.artio.dr.common.PlaintextCopyRefusedException(
+          s"Sink '$name': refusing to copy $src: $target is in an encryption zone keyed with " +
+          s"'$key', not the expected '$expectedEzKey'.")
+      case _ =>
+    }
+  }
 
   /**
    * Encryption-zone preflight for key-disjoint DR deployments.
@@ -99,6 +135,38 @@ object HdfsCopySink {
     val hadoop   = options.collect {
       case (k, v) if k.startsWith("hadoop.") => k.drop("hadoop.".length) -> v
     }
-    new HdfsCopySink(name, resolver, hadoop)
+    val allowPlaintext = options.get("allowPlaintextCopy").exists(_.trim.equalsIgnoreCase("true"))
+    new HdfsCopySink(name, resolver, hadoop, allowPlaintext)
   }
+}
+
+/**
+ * Answers the two questions the encryption-zone guard asks. A trait so tests
+ * can stand in for HDFS; serializable because the sink travels to executors.
+ */
+trait EncryptionZoneProbe extends Serializable {
+  def sourceEncrypted(src: java.net.URI, conf: org.apache.hadoop.conf.Configuration, scope: String): Boolean
+  /** The key of the zone the target would be written into, or None when it is in none. */
+  def targetZoneKey(target: java.net.URI, conf: org.apache.hadoop.conf.Configuration, scope: String): Option[String]
+}
+
+object HdfsEncryptionZoneProbe extends EncryptionZoneProbe {
+
+  override def sourceEncrypted(src: java.net.URI, conf: org.apache.hadoop.conf.Configuration,
+                               scope: String): Boolean =
+    FileSystems.get(src, conf, scope).getFileStatus(new org.apache.hadoop.fs.Path(src)).isEncrypted
+
+  override def targetZoneKey(target: java.net.URI, conf: org.apache.hadoop.conf.Configuration,
+                             scope: String): Option[String] =
+    FileSystems.get(target, conf, scope) match {
+      case dfs: org.apache.hadoop.hdfs.DistributedFileSystem =>
+        // The target usually does not exist yet; its zone is its nearest
+        // existing ancestor's.
+        var path = new org.apache.hadoop.fs.Path(target)
+        while (path != null && !dfs.exists(path)) path = path.getParent
+        if (path == null) None else Option(dfs.getEZForPath(path)).map(_.getKeyName)
+      case _ =>
+        // A filesystem without encryption zones: the copy would be plaintext.
+        None
+    }
 }

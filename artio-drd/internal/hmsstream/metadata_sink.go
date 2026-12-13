@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/acid"
 )
 
 var ErrAlreadyExists = errors.New("HMS object already exists")
@@ -34,11 +39,37 @@ type MetadataSink struct {
 	Rewrite  LocationRewrite
 	Replayer Replayer
 	// Scope is nil for an exact mirror: every event replays.
-	Scope    Scope
-	replayed atomic.Uint64
-	ignored  atomic.Uint64
-	filtered atomic.Uint64
+	Scope Scope
+	// ACID, when set, withholds every event about a Hive transactional table.
+	// The same guard is handed to the file stream, so a table found here is
+	// not copied there either.
+	ACID *acid.Guard
+	// OnUnsupported fires once per in-scope event this tier cannot replay
+	// (functions, constraints, column statistics, vendor events), labelled by
+	// event type. Optional; it feeds artio_dr_metadata_events_unsupported_total.
+	OnUnsupported func(eventType string)
+	// Logf receives the rate-limited unsupported-event warning. Defaults to
+	// log.Printf.
+	Logf func(format string, args ...any)
+
+	replayed    atomic.Uint64
+	ignored     atomic.Uint64
+	filtered    atomic.Uint64
+	unsupported atomic.Uint64
+
+	warnMu sync.Mutex
+	warned map[string]unsupportedWarning
 }
+
+// unsupportedWarning tracks one event type's log line so a metastore emitting
+// thousands of statistics events writes a line every few minutes, not one per
+// event.
+type unsupportedWarning struct {
+	at         time.Time
+	suppressed uint64
+}
+
+const unsupportedWarnInterval = 10 * time.Minute
 
 func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 	if sink.Replayer == nil {
@@ -48,20 +79,26 @@ func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 		sink.filtered.Add(1)
 		return nil
 	}
-	if event.Type == EventOther {
-		return fmt.Errorf("%w %q", ErrUnsupportedEvent, event.RawType)
-	}
 	if !event.Replayable() {
 		sink.ignored.Add(1)
 		return nil
 	}
-	if !sink.Replayer.Supports(event.Type) {
-		return fmt.Errorf("%w %s", ErrUnsupportedEvent, event.Type)
+	if sink.acidExcluded(event) {
+		sink.ACID.SkipMetadataEvent()
+		return nil
+	}
+	if event.Type == EventOther || !sink.Replayer.Supports(event.Type) {
+		sink.skipUnsupported(event)
+		return nil
 	}
 	request := ReplayRequest{Event: event, RewrittenBody: sink.Rewrite.RewriteBody(event.MessageBody)}
 	if err := sink.Replayer.Apply(ctx, request); err != nil {
 		if errors.Is(err, ErrAlreadyExists) || errors.Is(err, ErrNoSuchObject) {
 			sink.ignored.Add(1)
+			return nil
+		}
+		if errors.Is(err, ErrUnsupportedEvent) {
+			sink.skipUnsupported(event)
 			return nil
 		}
 		return fmt.Errorf("replay %s HMS event %d: %w", event.Type, event.EventID, err)
@@ -70,12 +107,78 @@ func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 	return nil
 }
 
+// acidExcluded reports whether the event concerns a Hive transactional table,
+// recording the table with the guard when this event is the one that says so.
+// The table object is read from the body, so an ALTER TABLE that sets
+// transactional=true excludes the table from that event on — the ALTER itself
+// is not replayed, and the DR copy keeps its last non-transactional definition.
+func (sink *MetadataSink) acidExcluded(event Event) bool {
+	if sink.ACID == nil {
+		return false
+	}
+	if table, ok := acid.TableFromEvent(event.MessageBody); ok && table.Transactional {
+		database, name := table.Database, table.Name
+		if database == "" {
+			database = event.Database
+		}
+		if name == "" {
+			name = event.Table
+		}
+		sink.ACID.MarkTable(database, name, table.Location, table.Properties)
+		if event.Table != "" && (database != event.Database || name != event.Table) {
+			// A rename carries the old name on the envelope and the new one in
+			// the object; both must stay excluded.
+			sink.ACID.MarkTable(event.Database, event.Table, table.Location, table.Properties)
+		}
+		return true
+	}
+	return event.Table != "" && sink.ACID.Excluded(event.Database, event.Table)
+}
+
+// skipUnsupported passes over an event this tier cannot replay rather than
+// stopping the stream on it. The watermark still advances past it, so the
+// event is gone for good: the count and the warning are the record that the
+// DR metastore is missing it.
+func (sink *MetadataSink) skipUnsupported(event Event) {
+	sink.unsupported.Add(1)
+	label := string(event.Type)
+	if sink.OnUnsupported != nil {
+		sink.OnUnsupported(label)
+	}
+	name := label
+	if event.Type == EventOther && event.RawType != "" {
+		name = event.RawType
+	}
+	now := time.Now()
+	sink.warnMu.Lock()
+	if sink.warned == nil {
+		sink.warned = map[string]unsupportedWarning{}
+	}
+	last, seen := sink.warned[name]
+	if seen && now.Sub(last.at) < unsupportedWarnInterval {
+		last.suppressed++
+		sink.warned[name] = last
+		sink.warnMu.Unlock()
+		return
+	}
+	sink.warned[name] = unsupportedWarning{at: now}
+	sink.warnMu.Unlock()
+	logf := sink.Logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("artio-dr: WARNING HMS event %d (%s on %s) is not replayed: this tier does not "+
+		"support %s events, so the DR metastore will not have this change. Skipped, not "+
+		"stopped; %d more %s events were skipped since the last warning. Counted in "+
+		"artio_dr_metadata_events_unsupported_total.",
+		event.EventID, name, event.ScopePath(), name, last.suppressed, name)
+}
+
 // InScope reports whether the event's object lies inside the configured DR
 // scope, testing /db[/table[/partition]] against the shared filter.
 //
-// Scope runs BEFORE capability checks deliberately: an unknown vendor event
-// about a table nobody asked to replicate must not stop checkpointing — it is
-// out of scope, not a failure. Inside scope, unknown types still fail closed.
+// Scope runs BEFORE capability checks deliberately, so an out-of-scope event
+// is counted as filtered rather than as unsupported.
 func (sink *MetadataSink) InScope(event Event) bool {
 	return sink.Scope == nil || sink.Scope.ShouldReplicate(event.ScopePath())
 }
@@ -83,3 +186,7 @@ func (sink *MetadataSink) InScope(event Event) bool {
 func (sink *MetadataSink) Replayed() uint64 { return sink.replayed.Load() }
 func (sink *MetadataSink) Ignored() uint64  { return sink.ignored.Load() }
 func (sink *MetadataSink) Filtered() uint64 { return sink.filtered.Load() }
+
+// Unsupported counts in-scope events skipped because this tier cannot replay
+// them.
+func (sink *MetadataSink) Unsupported() uint64 { return sink.unsupported.Load() }

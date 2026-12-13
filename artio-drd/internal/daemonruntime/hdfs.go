@@ -259,6 +259,9 @@ func BuildHDFS(config daemonconfig.DRConfig, observer replication.Observer) (*HD
 			Name:       sinkConfig.Name,
 			Observer:   observer,
 			Verify:     replication.VerifyMode(sinkConfig.Copy.VerifyMode()),
+			// Off unless the operator says so: an encrypted source is refused
+			// rather than landed as plaintext when its DR zone is missing.
+			AllowPlaintextCopy: sinkConfig.Copy.AllowPlaintextCopy,
 		})
 	}
 	return resources, nil

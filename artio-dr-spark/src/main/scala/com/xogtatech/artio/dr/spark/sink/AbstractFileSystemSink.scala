@@ -47,6 +47,16 @@ abstract class AbstractFileSystemSink(
     c
   }
 
+  /** The executor-local Configuration, for subclass checks. */
+  protected def hadoopConf: Configuration = conf
+
+  /**
+   * Called before every file copy (COPY, the RENAME fallback copy, WORM COPY)
+   * with the source and resolved target. Throwing fails that one task; the
+   * exception's simple name leads the completion's error message.
+   */
+  protected def beforeCopy(src: URI, target: URI): Unit = ()
+
   /**
    * Write mode. OVERWRITE (default) mutates the target in place — correct
    * for HDFS DR and non-immutable object stores. WORM never overwrites,
@@ -166,6 +176,7 @@ abstract class AbstractFileSystemSink(
       task.getOp match {
         case CopyTask.Op.COPY =>
           val target = resolver.resolve(srcPath)
+          beforeCopy(URI.create(srcPath), URI.create(target))
           val r = FileCopyEngine.copyWithChecksum(
             URI.create(srcPath), URI.create(target), conf, fsScope)
           ok(task, target, r.bytesTransferred, r.sha256Hex)
@@ -214,6 +225,7 @@ abstract class AbstractFileSystemSink(
               // the same window) is a skip for the same convergent reason.
               val target = resolver.resolve(dstPath)
               log.info(s"[$name] RENAME had nothing to move on DR — copying primary destination $dstPath")
+              beforeCopy(URI.create(dstPath), URI.create(target))
               val r = FileCopyEngine.copyWithChecksum(
                 URI.create(dstPath), URI.create(target), conf, fsScope)
               ok(task, target, r.bytesTransferred, r.sha256Hex)
@@ -287,6 +299,7 @@ abstract class AbstractFileSystemSink(
             return ok(task, latest.get._1.toString, 0L, null)   // no copy, no journal entry
           }
         }
+        beforeCopy(URI.create(task.getSrcPath), URI.create(logicalTarget))
         val (physical, r) = FileCopyEngine.copyWorm(
           URI.create(task.getSrcPath), URI.create(logicalTarget),
           task.getTxId, conf, fsScope)

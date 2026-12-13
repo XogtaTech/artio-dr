@@ -2,7 +2,6 @@ package hmsstream
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
@@ -103,16 +102,17 @@ func TestScopeNilMeansExactMirror(t *testing.T) {
 	}
 }
 
-// Scope runs before capability checks on purpose: an unknown vendor event
-// about an out-of-scope object must not stop checkpointing. Inside scope it
-// still fails closed.
+// Scope runs before capability checks on purpose, so an unknown vendor event
+// about an out-of-scope object counts as filtered. Inside scope it is skipped
+// and counted as unsupported; neither stops checkpointing.
 func TestUnknownVendorEventsRespectScope(t *testing.T) {
 	filter, err := replication.NewPathFilter([]string{"/sales/**"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	replayer := &countingReplayer{}
-	sink := &MetadataSink{Rewrite: LocationRewrite{}, Replayer: replayer, Scope: filter}
+	sink := &MetadataSink{Rewrite: LocationRewrite{}, Replayer: replayer, Scope: filter,
+		Logf: func(string, ...any) {}}
 
 	outOfScope := Event{EventID: 1, Type: EventOther, RawType: "KUDU_TABLE_CREATED", Database: "staging"}
 	if err := sink.Handle(context.Background(), outOfScope); err != nil {
@@ -120,8 +120,11 @@ func TestUnknownVendorEventsRespectScope(t *testing.T) {
 	}
 
 	inScope := Event{EventID: 2, Type: EventOther, RawType: "KUDU_TABLE_CREATED", Database: "sales"}
-	if err := sink.Handle(context.Background(), inScope); !errors.Is(err, ErrUnsupportedEvent) {
-		t.Fatalf("unknown vendor event in scope must fail closed, got %v", err)
+	if err := sink.Handle(context.Background(), inScope); err != nil {
+		t.Fatalf("unknown vendor event in scope must be skipped, not fatal: %v", err)
+	}
+	if sink.Filtered() != 1 || sink.Unsupported() != 1 {
+		t.Fatalf("filtered=%d unsupported=%d, want 1 and 1", sink.Filtered(), sink.Unsupported())
 	}
 }
 

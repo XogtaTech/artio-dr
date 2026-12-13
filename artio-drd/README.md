@@ -84,8 +84,11 @@ capabilities are now implemented:
   txid and fails on retained-log gaps.
 - HDFS creates advertise encryption-zone support. Encrypted files use the
   NameNode EDEK, an authenticated Hadoop KMS REST decryptor, and AES-CTR for
-  create and append streams. Set `hdfs.ClientOptions.RequireEncryption` on
-  key-disjoint DR sinks to prevent plaintext fallback.
+  create and append streams. The HDFS sink refuses, per file, to copy an
+  encrypted source to a DR path outside any zone unless the sink sets
+  `allowPlaintextCopy: true`; `requireEncryption: true`
+  (`hdfs.ClientOptions.RequireEncryption`) additionally requires a zone for
+  every file.
 
 Protocol, resume, gap, KMS request, cipher, and append-offset tests pass. The
 Docker acceptance fixture also runs the production Go client against Hadoop
