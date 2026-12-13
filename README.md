@@ -8,10 +8,40 @@ source-available alternative to Cloudera BDR, Cirata LiveData Migrator, and
 hand-scheduled `distcp`.
 
 - **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 four years after each version's release (see [License](#license))
-- **Status:** early access — see [Maturity](#maturity) before deploying.
+- **Status:** early access — see [Status](#status) before deploying.
+- **Not covered:** Hive ACID (managed transactional) tables are detected and
+  skipped — see [What it does not do](#what-it-does-not-do).
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
 ---
+
+## Status
+
+**Early access.** Not yet a population of production deployments. Run it
+alongside your existing DR path before you rely on it as the only one.
+
+What has run live, outside this repository's test suite:
+
+- **The Iceberg replicator**, against a demonstration lake in September 2026:
+  AWS Glue over S3 to GCP BigLake over GCS (eight tables, 34 GB, every
+  snapshot), and Glue over S3 into and out of Databricks Unity Catalog.
+  Details and measurements in
+  [docs/ICEBERG-REPLICATION.md](docs/ICEBERG-REPLICATION.md).
+
+What has run only against containerized fixtures and emulators:
+
+- **The HDFS and Hive Metastore paths**, Go and Java: a two-cluster HDFS
+  harness, and a kerberized MiniKDC/MiniDFS/MiniKMS/HMS environment holding two
+  encryption zones under different keys, so the key-disjoint copy is
+  exercised end to end. Not yet against a production Hadoop cluster.
+- **The HDFS path's object-store sinks** (S3, GCS, ADLS Gen2): against
+  versitygw, fake-gcs-server and Azurite in CI, not against real cloud
+  accounts. ADLS atomic rename has been exercised only against a local double.
+
+What has not run at all against a real system: the Java engine's Hive
+Metastore replayer (`ThriftHmsReplayer`) and AWS Glue replayer, which make
+real calls but have never been pointed at a live metastore or Glue catalog;
+the JournalNode (QJM) edit-log reader is a stub.
 
 ## The problem
 
@@ -257,14 +287,15 @@ zone's key name is not the one named — proving the target is the *intended*
 zone, so a DR zone rebuilt against the primary's key cannot pass as
 key-disjoint. The Spark tier's equivalent is `ezCheckPath` + `expectedEzKey`.
 
-Copies are verified by length: after the write closes, the bytes that landed
-are compared with the bytes read, and a mismatch fails the operation and
-removes the partial file. Block checksums cannot serve on a key-disjoint copy
-— the ciphertext differs by design, which is why `distcp` needs
-`-skipcrccheck` there — but HDFS transparent encryption preserves length, so
-the comparison still means something. The reference is the read count rather
-than the source's current size, because the primary moves while replication
-runs behind it.
+HDFS-to-HDFS copies are verified by length by default: after the write closes,
+the bytes that landed are compared with the bytes read, and a mismatch fails
+the operation and removes the partial file. Block checksums cannot serve on a
+key-disjoint copy — the ciphertext differs by design, which is why `distcp`
+needs `-skipcrccheck` there — so `verify: sha256` on the sink adds a content
+check that can: the source is hashed as it streams, the landed file is read
+back through the DR KMS, and the two plaintext SHA-256s must match. That costs
+one extra read of every file, which is why it is not the default. See
+[Copy verification](#copy-verification).
 
 ## What it does not do
 
@@ -303,8 +334,10 @@ Read this section before comparing it to a supported commercial product.
 - **Encryption zone *creation* is not replicated.** Operators create DR-side
   zones themselves; `requireEncryption` and `expectedEzKey` then verify the
   target is the zone you meant.
-- **Copies are verified by length, not by content.** A write that lands short
-  fails the operation, but a same-length corruption would not be detected.
+- **HDFS-to-HDFS copies are checked by length unless you ask for more.**
+  `verify: sha256` adds a content check at the cost of a second read; without
+  it a same-length corruption on the DR cluster is caught only by HDFS's own
+  block CRCs. See [Copy verification](#copy-verification).
 - **The Go tier is in the data path.** It streams bytes through the daemon
   process, so continuous throughput is bounded by one node's link — unlike
   `distcp`, BDR, or the Spark tier, which parallelize across the cluster.
@@ -321,9 +354,10 @@ Read this section before comparing it to a supported commercial product.
   counter, since catch-up runs in the Spark engine. They are absent rather
   than zero, because a zero reads as healthy and idle instead of
   not-this-tier.
-- **The audit trail is not wired up.** `DaemonConfig.getAuditConfig()` returns
-  disabled unconditionally; the `audit:` YAML block is parsed by nobody. The
-  schema and writer exist, the config path does not.
+- **The audit trail is the Java tier's only.** The Java daemon writes one
+  row per dispatched batch to an RDBMS when the `audit:` block says
+  `enabled: true` (schemas in `artio-dr-deploy/schema/`). The Go daemon has no
+  audit writer and ignores the block.
 - **Ownership preservation needs a DR-side superuser.** Permissions and times
   replicate with any writable principal; `setOwner` is superuser-only and
   degrades to a debug log when denied.
@@ -332,15 +366,31 @@ Read this section before comparing it to a supported commercial product.
   shorter than your worst outage, this design does not apply to you.
 - **No commercial support.** No SLA, no vendor to escalate to.
 
-### Maturity
+## Copy verification
 
-Early access. The evidence behind the status claim is the test suite and the
-containerized fixtures in this repository — a two-cluster HDFS harness and a
-kerberized MiniKDC/MiniDFS/MiniKMS/HMS environment, the latter holding two
-encryption zones under different keys so the key-disjoint copy is exercised
-end to end rather than only unit-tested — not a population of production
-deployments. Treat it accordingly: run it alongside your existing
-DR path before you rely on it as the only one.
+Every copy is checked before it is committed, and what the check is depends on
+the target. Set it per sink with `verify:` under `copy:`.
+
+| Target | Default | What the default checks | `verify: sha256` adds |
+|---|---|---|---|
+| S3 / S3-compatible | `checksum` | Each request carries Content-MD5, which the store verifies on receipt; the ETag the store returns is then compared with the MD5 of what was sent (single PUT), each part's ETag with the part's MD5, and the completed upload's ETag with the MD5-of-part-MD5s. Skipped where the ETag is not an MD5 (SSE-KMS, SSE-C) | A read-back of every object, compared by SHA-256 with the source stream |
+| GCS (JSON API) | `checksum` | Each request carries a CRC32C the store verifies; the crc32c and md5Hash GCS reports for the stored object are compared with the ones computed while sending | As above |
+| ADLS Gen2 | `checksum` | Each block carries Content-MD5; the Content-MD5 Azure returns for each blob and block is compared with the one sent | As above |
+| HDFS | `length` | Bytes landed against bytes read; HDFS's write pipeline checks chunk CRCs as data arrives | A read-back of the landed file through the DR KMS, compared by SHA-256 of the plaintext |
+
+`checksum` costs nothing: the value compared is in the response the write
+already returns. `verify: none` on an object store skips that comparison
+(the request-side digest is still sent and checked by the store), for an
+S3-compatible store whose ETags are hex but not MD5. HDFS sinks do not offer
+`checksum`: HDFS block checksums are computed over ciphertext and depend on
+block size, so between zones with different keys they differ for identical
+data. The SHA-256 of each WORM object is also written to the WORM journal,
+so a restore can check what it reads.
+
+The Iceberg replicator uses the same object-store clients, so its copies get
+the `checksum` comparison too. The Java/Spark tier hashes the source while
+copying and, with `-Dartio.dr.verifyAfterCopy=true` on the executors, reads
+the target back and compares SHA-256.
 
 ## Core principles
 
@@ -449,7 +499,7 @@ artio-drd verify \
 
 ## Requirements
 
-- Java 17, Go 1.24 (to build)
+- Java 17, Go 1.26 (to build; `artio-drd/go.mod` names the exact version)
 - Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.1)
 - Hive Metastore 3.1.x, notification log retention ≥ 72 hours
 - ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)
