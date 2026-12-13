@@ -2,7 +2,7 @@ module github.com/xogtatech/artio-dr/third_party/hdfs
 
 require (
 	github.com/jcmturner/gokrb5/v8 v8.4.4
-	google.golang.org/protobuf v1.31.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
