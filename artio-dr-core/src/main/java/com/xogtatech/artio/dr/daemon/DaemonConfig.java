@@ -176,6 +176,7 @@ public final class DaemonConfig {
         this.kerberosPrincipal          = b.kerberosPrincipal;
         this.kerberosKeytab             = b.kerberosKeytab;
         this.catchupConfig              = b.catchupConfig;
+        this.auditConfig                = b.auditConfig;
         this.hasWormCopySinks           = b.hasWormCopySinks;
         this.hasOverwriteCopySinks      = b.hasOverwriteCopySinks;
         this.vaultClient                = b.vaultClient;
@@ -299,6 +300,7 @@ public final class DaemonConfig {
 
         // Parse optional catchup: section (fsimage/editLog/distcp tuning).
         b.catchupConfig = parseCatchup(dr.get("catchup"));
+        b.auditConfig = parseAudit(dr.get("audit"));
 
         // Parse optional path filter. Absent/empty = allow-all (backward compat).
         if (filterRaw instanceof Map<?, ?> filterMap) {
@@ -429,15 +431,18 @@ public final class DaemonConfig {
     public int    getMetricsPort()             { return metricsPort; }
 
     /**
-     * Audit subsystem config. Full YAML parsing of the {@code audit:} section
-     * will be wired in Drop 5b-polish; for now returns a disabled default so
-     * the daemon is functional end-to-end without audit persistence.
-     * Operators enabling audit today can construct an {@link com.xogtatech.artio.dr.audit.AuditConfig}
-     * programmatically and pass it through the daemon assembly point.
+     * Audit subsystem config, parsed from the YAML {@code audit:} section.
+     * Absent, or {@code enabled: false}, means disabled: the daemon runs with
+     * a no-op writer and touches no database. Enabled, the subsystem connects
+     * at startup and validates the schema, failing loud if it is missing.
      */
     public com.xogtatech.artio.dr.audit.AuditConfig getAuditConfig() {
-        return com.xogtatech.artio.dr.audit.AuditConfig.disabled();
+        return auditConfig != null
+                ? auditConfig
+                : com.xogtatech.artio.dr.audit.AuditConfig.disabled();
     }
+
+    private final com.xogtatech.artio.dr.audit.AuditConfig auditConfig;
 
     /**
      * Catch-up subsystem config, parsed from the YAML {@code catchup:} section
@@ -500,6 +505,67 @@ public final class DaemonConfig {
                 intOr(distcp, "bandwidthMb",        d.distcpBandwidthMb),
                 intOr(distcp, "mappers",            d.distcpMappers),
                 strListOr(distcp, "extraArgs",      d.distcpExtraArgs));
+    }
+
+    /**
+     * The {@code audit:} block. Keys and defaults follow
+     * {@link com.xogtatech.artio.dr.audit.AuditConfig#disabled()} and the
+     * documented example in {@code artio-dr-deploy/config/artio-dr.yaml.example}.
+     * An enabled block without a {@code jdbcUrl}, or {@code mode: SEPARATE}
+     * without a {@code driverClasspath}, is refused here rather than at the
+     * first batch.
+     */
+    static com.xogtatech.artio.dr.audit.AuditConfig parseAudit(Object raw) {
+        com.xogtatech.artio.dr.audit.AuditConfig d =
+                com.xogtatech.artio.dr.audit.AuditConfig.disabled();
+        if (!(raw instanceof Map<?, ?> a)) return null;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> audit = (Map<String, Object>) a;
+        boolean enabled = boolOr(audit, "enabled", false);
+        if (!enabled) return null;
+
+        String modeStr = strOr(audit, "mode", d.mode.name()).trim().toUpperCase();
+        com.xogtatech.artio.dr.audit.AuditConfig.Mode mode;
+        try {
+            mode = com.xogtatech.artio.dr.audit.AuditConfig.Mode.valueOf(modeStr);
+        } catch (IllegalArgumentException e) {
+            throw new ConfigValidationException(
+                    "audit.mode must be SHARED_WITH_HMS or SEPARATE, not " + modeStr);
+        }
+        String jdbcUrl = strOr(audit, "jdbcUrl", null);
+        if (jdbcUrl == null || jdbcUrl.isBlank()) {
+            throw new ConfigValidationException("audit.enabled is true but audit.jdbcUrl is not set");
+        }
+        java.util.List<String> driverClasspath =
+                strListOr(audit, "driverClasspath", Collections.emptyList());
+        if (mode == com.xogtatech.artio.dr.audit.AuditConfig.Mode.SEPARATE && driverClasspath.isEmpty()) {
+            throw new ConfigValidationException(
+                    "audit.mode SEPARATE needs audit.driverClasspath: the JDBC driver JAR(s) to load");
+        }
+        java.util.Properties extra = new java.util.Properties();
+        extra.putAll(flattenToStringMap(audit.get("properties")));
+        Map<String, Object> spill = subMap(audit, "spill");
+        Object borrow = audit.get("borrowTimeoutMs");
+        Object flush  = audit.get("flushIntervalMs");
+
+        return new com.xogtatech.artio.dr.audit.AuditConfig(
+                true,
+                mode,
+                jdbcUrl.trim(),
+                strOr(audit, "username", null),
+                strOr(audit, "password", null),
+                strOr(audit, "driverClassName", null),
+                driverClasspath,
+                extra,
+                strOr(audit, "schema", d.schema),
+                intOr(audit, "poolSize", d.poolSize),
+                borrow == null ? d.borrowTimeoutMs : ((Number) borrow).longValue(),
+                intOr(audit, "queueCapacity", d.queueCapacity),
+                intOr(audit, "flushMaxRows", d.flushMaxRows),
+                flush == null ? d.flushIntervalMs : ((Number) flush).longValue(),
+                intOr(audit, "inlineFailureThreshold", d.inlineFailureThreshold),
+                boolOr(spill, "enabled", d.spillEnabled),
+                strOr(spill, "dir", d.spillDir));
     }
 
     /** Flatten a YAML map to {@code String -> String}, dropping null values. */
@@ -746,6 +812,7 @@ public final class DaemonConfig {
         public String kerberosPrincipal;
         public String kerberosKeytab;
         public com.xogtatech.artio.dr.catchup.CatchupConfig catchupConfig;
+        public com.xogtatech.artio.dr.audit.AuditConfig auditConfig;
         public boolean hasWormCopySinks;
         public boolean hasOverwriteCopySinks = true;
         public com.xogtatech.artio.dr.security.VaultClient vaultClient;

@@ -109,4 +109,78 @@ class DaemonConfigTest {
                 new ByteArrayInputStream(new byte[0])))
                 .isInstanceOf(ConfigValidationException.class);
     }
+
+    private static DaemonConfig withAudit(String block) {
+        String yaml = MINIMAL_YAML.replace(
+            "    metrics:\n      port: 9090",
+            "    metrics:\n      port: 9090\n" + block);
+        return DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void auditIsDisabledWhenAbsent() {
+        DaemonConfig cfg = DaemonConfig.loadFromYaml(
+                new ByteArrayInputStream(MINIMAL_YAML.getBytes(StandardCharsets.UTF_8)));
+        assertThat(cfg.getAuditConfig().enabled).isFalse();
+    }
+
+    @Test
+    void auditBlockIsParsed() {
+        DaemonConfig cfg = withAudit(
+            "    audit:\n" +
+            "      enabled: true\n" +
+            "      mode: SEPARATE\n" +
+            "      jdbcUrl: jdbc:postgresql://db:5432/meta?currentSchema=artio_dr\n" +
+            "      username: artio_dr_user\n" +
+            "      password: secret\n" +
+            "      driverClasspath:\n" +
+            "        - /opt/drivers/postgresql.jar\n" +
+            "      schema: audit_schema\n" +
+            "      poolSize: 3\n" +
+            "      borrowTimeoutMs: 7000\n" +
+            "      queueCapacity: 500\n" +
+            "      flushMaxRows: 50\n" +
+            "      flushIntervalMs: 250\n" +
+            "      inlineFailureThreshold: 9\n" +
+            "      spill:\n" +
+            "        enabled: true\n" +
+            "        dir: /artio-dr/audit-spill\n");
+        com.xogtatech.artio.dr.audit.AuditConfig audit = cfg.getAuditConfig();
+        assertThat(audit.enabled).isTrue();
+        assertThat(audit.mode).isEqualTo(com.xogtatech.artio.dr.audit.AuditConfig.Mode.SEPARATE);
+        assertThat(audit.jdbcUrl).isEqualTo("jdbc:postgresql://db:5432/meta?currentSchema=artio_dr");
+        assertThat(audit.username).isEqualTo("artio_dr_user");
+        assertThat(audit.driverClasspath).containsExactly("/opt/drivers/postgresql.jar");
+        assertThat(audit.schema).isEqualTo("audit_schema");
+        assertThat(audit.poolSize).isEqualTo(3);
+        assertThat(audit.borrowTimeoutMs).isEqualTo(7000L);
+        assertThat(audit.queueCapacity).isEqualTo(500);
+        assertThat(audit.flushMaxRows).isEqualTo(50);
+        assertThat(audit.flushIntervalMs).isEqualTo(250L);
+        assertThat(audit.inlineFailureThreshold).isEqualTo(9);
+        assertThat(audit.spillEnabled).isTrue();
+        assertThat(audit.spillDir).isEqualTo("/artio-dr/audit-spill");
+    }
+
+    @Test
+    void auditEnabledFalseStaysDisabled() {
+        assertThat(withAudit("    audit:\n      enabled: false\n      jdbcUrl: jdbc:x\n")
+                .getAuditConfig().enabled).isFalse();
+    }
+
+    @Test
+    void enabledAuditWithoutJdbcUrlFailsFast() {
+        assertThatThrownBy(() -> withAudit("    audit:\n      enabled: true\n"))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("jdbcUrl");
+    }
+
+    @Test
+    void separateModeWithoutDriverClasspathFailsFast() {
+        assertThatThrownBy(() -> withAudit(
+                "    audit:\n      enabled: true\n      mode: SEPARATE\n      jdbcUrl: jdbc:x\n"))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("driverClasspath");
+    }
 }

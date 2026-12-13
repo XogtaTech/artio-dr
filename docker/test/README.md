@@ -219,9 +219,12 @@ default a 3000-file write dispatched as 154 batches of ~19. At 5 minutes the sam
 write travels as two batches. Worst-case lag is `windowMs + batchWindowMs`, so
 10 minutes here.
 
-**Audit is disabled.** `DaemonConfig.getAuditConfig()` returns
-`AuditConfig.disabled()` unconditionally, so the `audit:` YAML block is not
-read. Postgres runs in the compose file for when that is wired up.
+**Audit belongs to the Java daemon.** The compose file runs `artio-drd`, which
+has no audit writer and ignores the `audit:` block. The Java daemon reads it
+(`DaemonConfig.getAuditConfig()`): with `enabled: true` it connects at startup
+and validates the schema, so apply `artio-dr-deploy/schema/postgres/001-initial.sql`
+to the compose Postgres (which creates the `artio_dr` database, not the schema)
+before pointing the Java daemon at this file, or set `enabled: false`.
 
 ## Ordering guarantees the harness relies on
 
