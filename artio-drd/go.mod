@@ -11,7 +11,7 @@ require (
 	// kept in ../third_party/hdfs under its own module path and required at
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
-	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213122904-84107f06fc4a
+	github.com/xogtatech/artio-dr/third_party/hdfs v0.0.0-20261213123347-b7771bba92c7
 	github.com/xogtatech/thriftsasl v0.0.0-20261213044559-6e8e1239bed5
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -34,5 +34,5 @@ require (
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
-	google.golang.org/protobuf v1.31.0 // indirect
+	google.golang.org/protobuf v1.36.12 // indirect
 )
