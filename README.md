@@ -9,8 +9,8 @@ hand-scheduled `distcp`.
 
 - **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 four years after each version's release (see [License](#license))
 - **Status:** early access — see [Status](#status) before deploying.
-- **Not covered:** Hive ACID (managed transactional) tables are detected and
-  skipped — see [What it does not do](#what-it-does-not-do).
+- **Not covered:** Hive ACID (managed transactional) tables, Ranger policies
+  and encryption-zone creation — see [What it does not do](#what-it-does-not-do).
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
 ---
@@ -42,6 +42,67 @@ What has not run at all against a real system: the Java engine's Hive
 Metastore replayer (`ThriftHmsReplayer`) and AWS Glue replayer, which make
 real calls but have never been pointed at a live metastore or Glue catalog;
 the JournalNode (QJM) edit-log reader is a stub.
+
+## What it does not do
+
+Read this before comparing Artio DR with a supported commercial product.
+
+- **Hive ACID (managed transactional) tables are not supported, and the
+  continuous streams do not detect them.** A file-level copy cannot carry
+  Hive's transaction state (open transactions, write IDs, compaction), so the
+  DR copy of such a table can be inconsistent. Only the Java engine's one-time
+  metastore bootstrap (`HmsBootstrapper`) skips them; the continuous streams
+  of both tiers replay a transactional table's metadata and copy its
+  `base_`/`delta_` files like any other. Keep these tables out of the
+  replication filter, or convert them to external tables
+  (`external.table.purge`) or to Iceberg, which is supported through the HMS
+  catalog. On a stock Hive 3 estate managed tables are transactional by
+  default.
+- **Others do replicate ACID tables, to a cluster.** Cloudera Replication
+  Manager (CDP Base 7.1.8+, dedicated policy type) and Cirata Data Migrator
+  (Hive 3 to Hive 3) mirror managed transactional tables to an on-premises
+  cluster; if that is your shape, they are the answer today. Cloudera states
+  its ACID policies "cannot replicate data between cloud-based clusters", and
+  nobody, ourselves included, mirrors them onto S3, ADLS or GCS.
+- **The Go daemon replays only database, table and partition create, alter
+  and drop** (not `ALTER_DATABASE`). Any other metastore event inside the
+  replication scope (`ALTER_DATABASE`, functions, constraints, column
+  statistics) stops the metadata stream with an error rather than being
+  dropped; narrow the filter or use the Java tier where that matters.
+- **Authorization state is not replicated:** no Ranger or Sentry policies,
+  HMS roles or grants. Policies live in Ranger's own database, not in HDFS or
+  the metastore, and often differ per site on purpose; carry them with
+  Ranger's own export and import.
+- **Encryption zones are not created on the target.** A zone is bound to a
+  KMS key, and the DR site's keys are its own, so operators create the DR
+  zones first. `requireEncryption` is off by default: without it, a file whose
+  DR zone is missing lands as **plaintext**, silently. Set
+  `requireEncryption: true`, and `expectedEzKey` to prove it is the intended
+  zone ([Encryption with a different key on each site](#encryption-with-a-different-key-on-each-site)).
+- **Bulk copy belongs on the Java (Spark) tier.** The Go daemon streams bytes
+  through one process, so its throughput is bounded by one node's link; it is
+  sized for steady-state trickle (`copyWorkers`, default 8), not for a
+  backfill.
+- **Java engine: parts not finished or not yet proven.** The JournalNode
+  (QJM) edit-log reader is a stub that no configuration selects; the Java
+  metastore replayer (`ThriftHmsReplayer`) and AWS Glue replayer have never
+  run against a live metastore or Glue catalog. The Go daemon's metastore
+  replay is wired, but has run only against containerized metastores
+  ([Status](#status)).
+- **HDFS-to-HDFS copies are checked by length unless you ask for more.**
+  `verify: sha256` adds a content check at the cost of a second read
+  ([Copy verification](#copy-verification)).
+- **The Go tier has no audit trail and fills 19 of the dashboard's 24
+  series.** The audit writer (one RDBMS row per batch, `audit:` block) and the
+  catch-up strategy counter are the Java tier's; the Go daemon ignores the
+  `audit:` block, and the missing series are absent rather than zero.
+- **Ownership preservation needs a DR-side superuser.** `setOwner` is
+  superuser-only and degrades to a debug log when denied; permissions and
+  times replicate with any writable principal.
+- **It requires NameNode inotify and the HMS notification log.** If either is
+  unavailable, or the log's retention is shorter than your worst outage, this
+  design does not apply.
+- **No commercial support.** No SLA, no vendor to escalate to.
 
 ## The problem
 
@@ -215,7 +276,7 @@ for the `distcp` behaviour described under encryption below.
   a database to *complete* before the external-table policy for that same
   database is created, so its managed and external halves represent different
   points in time, and an operator owns the ordering per database. Weigh that
-  against the ACID exclusion below — Artio DR carries fewer table types, but
+  against the ACID exclusion above — Artio DR carries fewer table types, but
   what it carries moves as one stream.
 - **No vendor platform underneath.** Vanilla Hadoop 3.x. No Cloudera Manager,
   no proprietary agents, no per-node licence.
@@ -296,75 +357,6 @@ check that can: the source is hashed as it streams, the landed file is read
 back through the DR KMS, and the two plaintext SHA-256s must match. That costs
 one extra read of every file, which is why it is not the default. See
 [Copy verification](#copy-verification).
-
-## What it does not do
-
-Read this section before comparing it to a supported commercial product.
-
-- **Java engine: parts not finished or not yet proven.** The JournalNode
-  (QJM) edit-log reader is a stub that throws if constructed, and no
-  configuration selects it: the Java engine reads HDFS changes through inotify.
-  The Hive metastore replayer (`ThriftHmsReplayer`) and the AWS Glue replayer
-  make real metastore and SDK calls, but neither has been run against a live
-  metastore or Glue catalog. The Go daemon is the continuous path; these are on
-  the Java fallback.
-
-- **Hive ACID tables are excluded** — detected, logged, skipped. On a stock
-  Hive 3 estate managed tables are transactional by default, so HMS sync
-  covers external tables and views but **not managed transactional tables**.
-  Estates that converted managed tables to external (`external.table.purge`)
-  are fully covered. Migrate to Iceberg, which is supported natively through
-  the HMS catalog.
-
-  This is a real gap against the commercial products, not an industry-wide
-  one. For an on-premises DR cluster, Cloudera Replication Manager replicates
-  ACID tables through a dedicated policy type on CDP Base 7.1.8+, and Cirata
-  Data Migrator supports transactional tables for Hive 3 to Hive 3. If that is
-  your shape and you need managed transactional tables mirrored, they are the
-  answer today and Artio DR is not.
-
-  The gap narrows for a cloud target: Cloudera states that ACID replication
-  policies "cannot replicate data between cloud-based clusters", so their ACID
-  coverage does not follow you to object storage. Cirata's transactional
-  support there is Hive 3 to Azure SQL. Nobody, ourselves included, gives you
-  managed transactional tables mirrored onto S3, ADLS, or GCS.
-- **Authorization state is not replicated.** No Ranger or Sentry policies, no
-  HMS roles or grants, no functions or UDFs. That is a separate concern and
-  you need a separate answer for it.
-- **Encryption zone *creation* is not replicated.** Operators create DR-side
-  zones themselves; `requireEncryption` and `expectedEzKey` then verify the
-  target is the zone you meant.
-- **HDFS-to-HDFS copies are checked by length unless you ask for more.**
-  `verify: sha256` adds a content check at the cost of a second read; without
-  it a same-length corruption on the DR cluster is caught only by HDFS's own
-  block CRCs. See [Copy verification](#copy-verification).
-- **The Go tier is in the data path.** It streams bytes through the daemon
-  process, so continuous throughput is bounded by one node's link — unlike
-  `distcp`, BDR, or the Spark tier, which parallelize across the cluster.
-  Sustained bulk movement belongs on the Spark tier. Steady-state trickle is
-  what the Go tier is sized for (`copyWorkers`, default 8).
-- **The Go tier does not fill the audit or catch-up panels.** It exports
-  replication lag, phase, HA role, batch throughput and duration, bytes per
-  sink, copy-task outcomes, metadata replay failures and events, the HMS and
-  HDFS watermarks, the delay window, poll age and how far behind the edit log
-  it is — 19 of the 24 series the dashboard
-  (`artio-dr-deploy/grafana/artio-dr-overview.json`) queries. The remaining
-  five are the Java tier's: four audit gauges backed
-  by a JDBC writer the Go daemon does not have, and the catch-up strategy
-  counter, since catch-up runs in the Spark engine. They are absent rather
-  than zero, because a zero reads as healthy and idle instead of
-  not-this-tier.
-- **The audit trail is the Java tier's only.** The Java daemon writes one
-  row per dispatched batch to an RDBMS when the `audit:` block says
-  `enabled: true` (schemas in `artio-dr-deploy/schema/`). The Go daemon has no
-  audit writer and ignores the block.
-- **Ownership preservation needs a DR-side superuser.** Permissions and times
-  replicate with any writable principal; `setOwner` is superuser-only and
-  degrades to a debug log when denied.
-- **It requires inotify and the HMS notification log.** If your platform team
-  will not enable NameNode inotify, or the notification log's retention is
-  shorter than your worst outage, this design does not apply to you.
-- **No commercial support.** No SLA, no vendor to escalate to.
 
 ## Copy verification
 
