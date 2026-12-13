@@ -32,6 +32,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/md5"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -98,6 +99,11 @@ type GCSConfig struct {
 
 	MaxAttempts int
 	RetryBase   time.Duration
+
+	// SkipChecksumVerify turns off the comparison of the crc32c and md5Hash
+	// GCS reports for a stored object with the ones computed from the bytes
+	// sent (verify.go). It costs nothing and is on by default.
+	SkipChecksumVerify bool
 
 	HTTPClient *http.Client
 }
@@ -250,7 +256,8 @@ func (c *GCSClient) Put(ctx context.Context, key string, body []byte, contentTyp
 	}
 	// GCS verifies this against what it receives and rejects a mismatch, so a
 	// corrupted transfer fails rather than landing as a valid-looking object.
-	req.Header.Set("X-Goog-Hash", "crc32c="+gcsCRC32C(body))
+	sent := gcsCRC32C(body)
+	req.Header.Set("X-Goog-Hash", "crc32c="+sent)
 
 	resp, err := c.send(req, key)
 	if err != nil {
@@ -260,7 +267,26 @@ func (c *GCSClient) Put(ctx context.Context, key string, body []byte, contentTyp
 	if resp.StatusCode != http.StatusOK {
 		return gcsStatusError("POST", key, resp)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
+	if c.cfg.SkipChecksumVerify {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	// The response is the stored object's resource, which carries the
+	// checksums GCS computed over what it stored. A body that does not decode
+	// still committed; only the cross-check is lost.
+	var object gcsObject
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&object); err != nil {
+		return nil
+	}
+	if object.CRC32C != "" && object.CRC32C != sent {
+		return &ChecksumMismatchError{Key: key, What: "crc32c", Sent: sent, Reported: object.CRC32C}
+	}
+	if object.MD5 != "" {
+		sum := md5.Sum(body)
+		if expected := base64.StdEncoding.EncodeToString(sum[:]); object.MD5 != expected {
+			return &ChecksumMismatchError{Key: key, What: "md5Hash", Sent: expected, Reported: object.MD5}
+		}
+	}
 	return nil
 }
 
@@ -430,10 +456,9 @@ func (c *GCSClient) putResumable(ctx context.Context, key string, first []byte,
 			// The service reports the CRC32C of what it stored. Comparing it
 			// against what we computed while sending is the only check that
 			// covers the whole path rather than one hop of it.
-			if object.CRC32C != "" && object.CRC32C != sent {
-				return UploadResult{}, fmt.Errorf(
-					"cloud: %s stored with crc32c %s but %s was sent — the object is corrupt",
-					key, object.CRC32C, sent)
+			if !c.cfg.SkipChecksumVerify && object.CRC32C != "" && object.CRC32C != sent {
+				return UploadResult{}, &ChecksumMismatchError{
+					Key: key, What: "crc32c", Sent: sent, Reported: object.CRC32C}
 			}
 			return UploadResult{Bytes: offset, SHA256: hex.EncodeToString(sum)}, nil
 		}

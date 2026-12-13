@@ -132,6 +132,13 @@ type ObjectSink struct {
 	// flush if the process restarts before the file is rotated.
 	SpoolPath string
 
+	// Verify is VerifySHA256 to read every object back after it is written
+	// and compare its SHA-256 with the source stream's. Any other value
+	// leaves verification to the store client, which compares the checksum
+	// the store reports in the upload's response unless it was built with
+	// SkipChecksumVerify.
+	Verify VerifyMode
+
 	mu      sync.Mutex
 	journal []string
 	spool   *os.File
@@ -214,6 +221,12 @@ func (sink *ObjectSink) applyWORM(ctx context.Context, operation Operation) erro
 		defer reader.Close()
 		result, err := sink.Store.PutStream(ctx, physical, reader, "")
 		if err != nil {
+			return err
+		}
+		// Before the journal entry: a generation that does not read back as
+		// what was sent must not be recorded as good. It cannot be deleted
+		// under an immutability policy; the retry writes a new generation.
+		if err := sink.verifyObject(ctx, physical, result.SHA256, result.Bytes); err != nil {
 			return err
 		}
 		sink.record(wormEntry{
@@ -413,7 +426,14 @@ func (sink *ObjectSink) copyObject(ctx context.Context, sourcePath, key string) 
 		return cloud.UploadResult{}, err
 	}
 	defer reader.Close()
-	return sink.Store.PutStream(ctx, key, reader, "")
+	result, err := sink.Store.PutStream(ctx, key, reader, "")
+	if err != nil {
+		return result, err
+	}
+	if err := sink.verifyObject(ctx, key, result.SHA256, result.Bytes); err != nil {
+		return cloud.UploadResult{}, err
+	}
+	return result, nil
 }
 
 // sourceConfirmedGone asks the primary whether a path really is absent.

@@ -166,6 +166,35 @@ type HDFSCopyConfig struct {
 	// fsynced file as it is recorded, so a hard kill within the flush interval
 	// cannot lose the record of deletes and renames.
 	WormJournalSpoolDir string `yaml:"wormJournalSpoolDir"`
+
+	// Verify selects how a copy's content is checked once it has landed.
+	//
+	//	object stores  checksum (default) compares the checksum the store
+	//	               reports for the stored object — S3 ETag/MD5, GCS
+	//	               crc32c and md5Hash, Azure Content-MD5 — with the one
+	//	               computed from the bytes sent. Free: the value is in the
+	//	               write's own response.
+	//	               sha256 also reads every object back and compares its
+	//	               SHA-256 with the source stream's. Costs a full read.
+	//	               none skips the response comparison; the store still
+	//	               checks the digest sent with each request.
+	//	HDFS           length (default) compares the bytes that landed with
+	//	               the bytes read. sha256 also reads the target back and
+	//	               compares SHA-256 of the plaintext, which works across
+	//	               encryption zones with different keys. Costs a full read.
+	Verify string `yaml:"verify"`
+}
+
+// VerifyMode returns the sink's verification mode, defaulted by kind.
+func (c HDFSCopyConfig) VerifyMode() string {
+	mode := strings.ToLower(strings.TrimSpace(c.Verify))
+	if mode != "" {
+		return mode
+	}
+	if c.IsObjectStore() {
+		return "checksum"
+	}
+	return "length"
 }
 
 // IsObjectStore reports whether this sink targets an object store rather than
@@ -296,6 +325,29 @@ func Load(path string) (Config, error) {
 	return config, nil
 }
 
+// validateVerify rejects a verification mode the sink's kind cannot honour.
+// HDFS has no "checksum" mode on purpose: its block checksums are computed
+// over ciphertext and depend on block size, so between encryption zones with
+// different keys — the posture this project is built for — they differ for
+// identical data.
+func validateVerify(name string, copyCfg HDFSCopyConfig) error {
+	mode := copyCfg.VerifyMode()
+	if copyCfg.IsObjectStore() {
+		switch mode {
+		case "checksum", "sha256", "none":
+			return nil
+		}
+		return fmt.Errorf("sink %s: verify must be checksum, sha256 or none for an object store, not %q", name, copyCfg.Verify)
+	}
+	switch mode {
+	case "length", "sha256":
+		return nil
+	}
+	return fmt.Errorf("sink %s: verify must be length or sha256 for an HDFS sink, not %q "+
+		"(HDFS block checksums differ between encryption zones with different keys, so they are not offered)",
+		name, copyCfg.Verify)
+}
+
 // validateGCSAuth checks that the credentials for the resolved GCS auth mode
 // are present, so a half-configured sink fails at load rather than as a 401
 // against a live bucket.
@@ -358,6 +410,9 @@ func validateAzureAuth(name string, copyCfg HDFSCopyConfig) error {
 // them fail later against a live bucket.
 func (config *Config) validate() error {
 	for _, sink := range config.Artio.DR.Sinks {
+		if err := validateVerify(sink.Name, sink.Copy); err != nil {
+			return err
+		}
 		if !sink.Copy.IsObjectStore() {
 			continue
 		}

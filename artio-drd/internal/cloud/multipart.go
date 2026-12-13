@@ -70,7 +70,19 @@ func (c *S3Client) putWithIntegrity(ctx context.Context, key string, body []byte
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	return c.do(req, key, http.StatusOK)
+	resp, err := c.send(req, key)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return statusError(req.Method, key, resp)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if c.cfg.SkipChecksumVerify {
+		return nil
+	}
+	return checkS3ETag(key, "ETag", resp.Header, sum)
 }
 
 type initiateResult struct {
@@ -81,6 +93,11 @@ type initiateResult struct {
 type completedPart struct {
 	PartNumber int    `xml:"PartNumber"`
 	ETag       string `xml:"ETag"`
+}
+
+type completeResult struct {
+	XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
+	ETag    string   `xml:"ETag"`
 }
 
 type completeUpload struct {
@@ -99,6 +116,7 @@ func (c *S3Client) putMultipart(ctx context.Context, key string, first []byte,
 	// Any failure past this point leaves parts billed and invisible until the
 	// upload is aborted, so abort on every error path.
 	var parts []completedPart
+	var partMD5s [][md5.Size]byte
 	var total int64
 	abort := func(cause error) (UploadResult, error) {
 		if abortErr := c.abortMultipartUpload(context.WithoutCancel(ctx), key, uploadID); abortErr != nil {
@@ -109,11 +127,12 @@ func (c *S3Client) putMultipart(ctx context.Context, key string, first []byte,
 
 	chunk := first
 	for partNumber := 1; ; partNumber++ {
-		etag, err := c.uploadPart(ctx, key, uploadID, partNumber, chunk)
+		etag, sum, err := c.uploadPart(ctx, key, uploadID, partNumber, chunk)
 		if err != nil {
 			return abort(err)
 		}
 		parts = append(parts, completedPart{PartNumber: partNumber, ETag: etag})
+		partMD5s = append(partMD5s, sum)
 		total += int64(len(chunk))
 
 		next := make([]byte, PartSize)
@@ -128,7 +147,7 @@ func (c *S3Client) putMultipart(ctx context.Context, key string, first []byte,
 		_, _ = digest.Write(chunk)
 	}
 
-	if err := c.completeMultipartUpload(ctx, key, uploadID, parts); err != nil {
+	if err := c.completeMultipartUpload(ctx, key, uploadID, parts, partMD5s); err != nil {
 		return abort(err)
 	}
 	sum := digest.(interface{ Sum([]byte) []byte }).Sum(nil)
@@ -162,35 +181,40 @@ func (c *S3Client) createMultipartUpload(ctx context.Context, key, contentType s
 	return result.UploadID, nil
 }
 
-func (c *S3Client) uploadPart(ctx context.Context, key, uploadID string, partNumber int, body []byte) (string, error) {
+func (c *S3Client) uploadPart(ctx context.Context, key, uploadID string, partNumber int, body []byte) (string, [md5.Size]byte, error) {
 	query := url.Values{
 		"partNumber": []string{strconv.Itoa(partNumber)},
 		"uploadId":   []string{uploadID},
 	}
 	req, err := c.newRequestWithQuery(ctx, http.MethodPut, key, query, body)
-	if err != nil {
-		return "", err
-	}
 	sum := md5.Sum(body)
+	if err != nil {
+		return "", sum, err
+	}
 	req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
 
 	resp, err := c.send(req, key)
 	if err != nil {
-		return "", err
+		return "", sum, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", statusError(fmt.Sprintf("PUT part %d", partNumber), key, resp)
+		return "", sum, statusError(fmt.Sprintf("PUT part %d", partNumber), key, resp)
 	}
 	etag := resp.Header.Get("ETag")
 	if etag == "" {
-		return "", fmt.Errorf("cloud: upload part %d of %s: no ETag returned", partNumber, key)
+		return "", sum, fmt.Errorf("cloud: upload part %d of %s: no ETag returned", partNumber, key)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	return etag, nil
+	if !c.cfg.SkipChecksumVerify {
+		if err := checkS3ETag(key, fmt.Sprintf("part %d ETag", partNumber), resp.Header, sum); err != nil {
+			return "", sum, err
+		}
+	}
+	return etag, sum, nil
 }
 
-func (c *S3Client) completeMultipartUpload(ctx context.Context, key, uploadID string, parts []completedPart) error {
+func (c *S3Client) completeMultipartUpload(ctx context.Context, key, uploadID string, parts []completedPart, partMD5s [][md5.Size]byte) error {
 	body, err := xml.Marshal(completeUpload{Parts: parts})
 	if err != nil {
 		return fmt.Errorf("cloud: complete multipart %s: %w", key, err)
@@ -216,7 +240,16 @@ func (c *S3Client) completeMultipartUpload(ctx context.Context, key, uploadID st
 	if len(payload) > 0 && !xmlHasElement(payload, "CompleteMultipartUploadResult") {
 		return fmt.Errorf("cloud: complete multipart %s: %s", key, string(payload))
 	}
-	return nil
+	if c.cfg.SkipChecksumVerify {
+		return nil
+	}
+	var result completeResult
+	if xml.Unmarshal(payload, &result) != nil || result.ETag == "" {
+		// A completion with no readable ETag still completed; only the
+		// whole-object cross-check is lost, the per-part ones ran.
+		return nil
+	}
+	return checkS3MultipartETag(key, resp.Header, result.ETag, partMD5s)
 }
 
 func (c *S3Client) abortMultipartUpload(ctx context.Context, key, uploadID string) error {

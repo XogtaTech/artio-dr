@@ -66,6 +66,12 @@ type S3Config struct {
 	// RetryBase is the first backoff interval; each attempt doubles it.
 	RetryBase time.Duration
 
+	// SkipChecksumVerify turns off the comparison of the ETag S3 returns
+	// with the MD5 of what was sent (verify.go). It costs nothing and is on
+	// by default; set this only for an S3-compatible store that returns a
+	// hex ETag that is not the body's MD5.
+	SkipChecksumVerify bool
+
 	HTTPClient *http.Client
 }
 

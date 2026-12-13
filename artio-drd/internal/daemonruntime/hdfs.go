@@ -94,6 +94,7 @@ func buildObjectStoreSink(sinkConfig daemonconfig.SinkConfig, source *hdfs.Clien
 		JournalPrefix: copyCfg.WormJournalPrefix,
 		AtomicRename:  copyCfg.AtomicRename,
 		SpoolPath:     spoolPath,
+		Verify:        replication.VerifyMode(copyCfg.VerifyMode()),
 	}, nil
 }
 
@@ -132,6 +133,8 @@ func buildAzureClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.AzureClient, 
 		TenantID:     orEnv(copyCfg.TenantID, "AZURE_TENANT_ID"),
 		ClientID:     orEnv(copyCfg.ClientID, "AZURE_CLIENT_ID"),
 		ClientSecret: orEnv(copyCfg.ClientSecret, "AZURE_CLIENT_SECRET"),
+
+		SkipChecksumVerify: copyCfg.VerifyMode() == "none",
 	})
 }
 
@@ -148,8 +151,9 @@ func orEnv(configured, envVar string) string {
 // secret operator needs no Artio-specific configuration at all.
 func buildGCSClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.GCSClient, error) {
 	config := cloud.GCSConfig{
-		Bucket:   copyCfg.Bucket,
-		Endpoint: copyCfg.Endpoint,
+		Bucket:             copyCfg.Bucket,
+		Endpoint:           copyCfg.Endpoint,
+		SkipChecksumVerify: copyCfg.VerifyMode() == "none",
 	}
 
 	switch copyCfg.GCSAuthMode() {
@@ -198,6 +202,8 @@ func buildS3Client(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.S3Client, error)
 		SecretAccessKey: secretKey,
 		SessionToken:    sessionToken,
 		PathStyle:       pathStyle,
+
+		SkipChecksumVerify: copyCfg.VerifyMode() == "none",
 	})
 }
 
@@ -252,6 +258,7 @@ func BuildHDFS(config daemonconfig.DRConfig, observer replication.Observer) (*HD
 			TargetRoot: sinkConfig.Copy.TargetRoot,
 			Name:       sinkConfig.Name,
 			Observer:   observer,
+			Verify:     replication.VerifyMode(sinkConfig.Copy.VerifyMode()),
 		})
 	}
 	return resources, nil

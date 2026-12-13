@@ -547,3 +547,37 @@ func TestDelayWindowDefaultsToNone(t *testing.T) {
 		t.Fatalf("delay window = %s, want none", got)
 	}
 }
+
+func TestVerifyDefaultsByKindAndIsValidated(t *testing.T) {
+	const s3 = "{kind: S3, bucket: b, accessKeyId: a, secretAccessKey: s"
+	const hdfs = "{kind: HDFS, namenode: 'hdfs://dr:8020', targetRoot: /dr"
+	accepted := map[string]string{
+		s3 + "}":                   "checksum",
+		s3 + ", verify: sha256}":   "sha256",
+		s3 + ", verify: NONE}":     "none",
+		hdfs + "}":                 "length",
+		hdfs + ", verify: sha256}": "sha256",
+		hdfs + ", verify: length}": "length",
+		s3 + ", verify: checksum}": "checksum",
+	}
+	for line, want := range accepted {
+		config, err := adlsConfig(t, line)
+		if err != nil {
+			t.Fatalf("%s rejected: %v", line, err)
+		}
+		if got := config.Artio.DR.Sinks[0].Copy.VerifyMode(); got != want {
+			t.Errorf("%s: verify mode %q, want %q", line, got, want)
+		}
+	}
+	rejected := map[string]string{
+		hdfs + ", verify: checksum}": "HDFS block checksums",
+		s3 + ", verify: length}":     "checksum, sha256 or none",
+		s3 + ", verify: md5}":        "checksum, sha256 or none",
+	}
+	for line, want := range rejected {
+		_, err := adlsConfig(t, line)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want an error mentioning %q, got %v", line, want, err)
+		}
+	}
+}

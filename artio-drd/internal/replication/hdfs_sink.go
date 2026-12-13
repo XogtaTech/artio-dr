@@ -2,6 +2,8 @@ package replication
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -90,6 +92,14 @@ type HDFSSink struct {
 	// optional; both are unused when it is nil.
 	Name     string
 	Observer Observer
+
+	// Verify is VerifySHA256 to read every copied file back from the target
+	// and compare the SHA-256 of its plaintext with the one computed over the
+	// source as it was read; a mismatch fails the copy and removes the
+	// temporary file. Anything else compares lengths only. HDFS's own write
+	// pipeline already checks each chunk's CRC as it arrives at the
+	// DataNodes; this is the end-to-end check, and it costs one full read.
+	Verify VerifyMode
 }
 
 func (sink HDFSSink) Apply(ctx context.Context, operation Operation) error {
@@ -221,7 +231,12 @@ func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
 	if err != nil {
 		return fmt.Errorf("create temporary target %s: %w", temporaryPath, err)
 	}
-	written, copyErr := io.Copy(target, &contextReader{ctx: ctx, reader: source})
+	var streamed io.Reader = &contextReader{ctx: ctx, reader: source}
+	digest := sha256.New()
+	if sink.Verify == VerifySHA256 {
+		streamed = io.TeeReader(streamed, digest)
+	}
+	written, copyErr := io.Copy(target, streamed)
 	closeErr := target.Close()
 	if copyErr != nil {
 		_ = sink.Target.RemoveAll(temporaryPath)
@@ -234,6 +249,12 @@ func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
 	if err := sink.verifyLanded(temporaryPath, written); err != nil {
 		_ = sink.Target.RemoveAll(temporaryPath)
 		return err
+	}
+	if sink.Verify == VerifySHA256 {
+		if err := sink.verifyContent(ctx, temporaryPath, hex.EncodeToString(digest.Sum(nil)), written); err != nil {
+			_ = sink.Target.RemoveAll(temporaryPath)
+			return err
+		}
 	}
 	if err := sink.commitCopy(temporaryPath, targetPath, operation.TxID); err != nil {
 		return err
@@ -263,6 +284,27 @@ func (sink HDFSSink) verifyLanded(temporaryPath string, written int64) error {
 		return fmt.Errorf(
 			"copy %s landed short: read %d bytes, target holds %d",
 			temporaryPath, written, info.Size())
+	}
+	return nil
+}
+
+// verifyContent reads the temporary target back and compares the SHA-256 of
+// its plaintext with the source's. Reads decrypt through the target's own KMS,
+// so this holds across zones with different keys, where block checksums
+// cannot.
+func (sink HDFSSink) verifyContent(ctx context.Context, temporaryPath, sourceHash string, written int64) error {
+	landed, err := sink.Target.Open(temporaryPath)
+	if err != nil {
+		return fmt.Errorf("verify %s: read back: %w", temporaryPath, err)
+	}
+	defer landed.Close()
+	targetHash, targetSize, err := hashStream(ctx, landed)
+	if err != nil {
+		return fmt.Errorf("verify %s: read back: %w", temporaryPath, err)
+	}
+	if targetHash != sourceHash || targetSize != written {
+		return &ContentMismatchError{Target: temporaryPath, SourceHash: sourceHash, TargetHash: targetHash,
+			SourceSize: written, TargetSize: targetSize}
 	}
 	return nil
 }

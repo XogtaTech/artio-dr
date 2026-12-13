@@ -103,6 +103,11 @@ type AzureConfig struct {
 	MaxAttempts int
 	RetryBase   time.Duration
 
+	// SkipChecksumVerify turns off the comparison of the Content-MD5 Azure
+	// returns for Put Blob and Put Block with the MD5 sent (verify.go). It
+	// costs nothing and is on by default.
+	SkipChecksumVerify bool
+
 	HTTPClient *http.Client
 }
 
@@ -250,7 +255,25 @@ func (c *AzureClient) Put(ctx context.Context, key string, body []byte, contentT
 	if err := c.sign(req, body); err != nil {
 		return err
 	}
-	return c.do(req, key, http.StatusCreated)
+	return c.doVerified(req, key, "Content-MD5", sum)
+}
+
+// doVerified performs an upload that must answer 201 and, unless verification
+// is off, compares the Content-MD5 the service returns with the one sent.
+func (c *AzureClient) doVerified(req *http.Request, key, what string, sent [md5.Size]byte) error {
+	resp, err := c.send(req, key)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return azureStatusError(req.Method, key, resp)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if c.cfg.SkipChecksumVerify {
+		return nil
+	}
+	return checkContentMD5(key, what, resp.Header, sent)
 }
 
 // Get retrieves a blob.
@@ -444,7 +467,7 @@ func (c *AzureClient) putBlock(ctx context.Context, key, blockID string, body []
 	if err := c.sign(req, body); err != nil {
 		return err
 	}
-	return c.do(req, key, http.StatusCreated)
+	return c.doVerified(req, key, "block Content-MD5", sum)
 }
 
 type azureBlockList struct {
