@@ -131,3 +131,23 @@ catalog:
   location: abfss://lake@lakeacct.dfs.core.windows.net/warehouse   # target only
   tableLayout: "{ns}/{table}"
 ```
+
+### Secrets in the config
+
+A `${NAME}` in the config is expanded before it is parsed. Every `NAME`
+honours `NAME_FILE`: the file's contents, trimmed, from an owner-only file
+(mode `0400` or `0600`). A `NAME` that holds a credential — one whose name
+contains `PASSWORD`, `SECRET`, `TOKEN`, `CREDENTIAL` or ends in `_KEY`, such as
+`AWS_SECRET_ACCESS_KEY`, `AZURE_CLIENT_SECRET` or `POLARIS_CLIENT_SECRET` — is
+read *only* from `NAME_FILE`: given as a plain variable it stops the replicator
+at startup with a message naming `NAME_FILE`. Identifiers and locations
+(`AWS_ACCESS_KEY_ID`, `AZURE_CLIENT_ID`, `*_URL`, `*_URI`, buckets, regions)
+expand from the environment as before.
+
+`-allow-env-secrets` (or `ARTIO_ALLOW_ENV_SECRETS=1`) accepts the plain
+variable, with one warning per variable:
+
+```sh
+AWS_SECRET_ACCESS_KEY_FILE=/run/secrets/aws-secret-key artio-drd iceberg estate.yaml
+artio-drd iceberg estate.yaml -allow-env-secrets   # plain variables, warned about
+```

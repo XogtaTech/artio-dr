@@ -203,11 +203,12 @@ single execution model.
 continuous path: tail inotify and the HMS notification log, filter, correlate,
 copy, checkpoint. It runs for years without a restart, holds leadership through
 ZooKeeper, and has no JVM, no Spark, and no YARN in the loop. Failure in this
-tier costs a checkpoint resume. Its credentials come from config or the
-environment, or from a pod's identity with no keys at all: GKE Workload
+tier costs a checkpoint resume. Its credentials come from config, from
+secret files, or from a pod's identity with no keys at all: GKE Workload
 Identity (the metadata server) for GCS on both paths, and EKS Pod Identity or
 ECS container credentials for S3 on the Iceberg path only — the HDFS path's S3
-sink takes keys from config or `AWS_*` variables. IRSA (a web-identity token
+sink takes keys from config or the `AWS_*` variables (secret parts as
+`*_FILE`; see [Secrets](#secrets)). IRSA (a web-identity token
 exchanged with STS) is not implemented. So the same config runs from a laptop
 and from a cluster.
 
@@ -512,6 +513,41 @@ java -jar artio-dr-core/target/artio-dr-core-0.1.0-all.jar \
 
 Or install the systemd unit from `artio-dr-deploy/systemd/`. The daemon is
 continuous and systemd-managed — do not restart it on a schedule.
+
+### Secrets
+
+Every secret the daemons read from outside their config — the AWS secret key
+and session token, the Azure account key, SAS and client secret, a `${NAME}`
+credential expanded into an `artio-drd iceberg` config, the Java daemon's admin
+token — is read from a file named by `NAME_FILE`: owned by the service user,
+mode `0400` or `0600`, as a Kubernetes secret (`defaultMode: 0400`), a Docker
+Compose secret or systemd's `LoadCredential=` provides it. The plain variable
+`NAME` is refused at startup with a message naming `NAME_FILE`.
+
+To accept the plain variable anyway, opt in with `-allow-env-secrets` (both
+`artio-drd run` and `artio-drd iceberg`, and the Java daemon) or
+`ARTIO_ALLOW_ENV_SECRETS=1`; each variable read that way is warned about once.
+`-require-secret-files` and `ARTIO_REQUIRE_SECRET_FILES=1`, the switches Artio
+Keyring and Artio Custody take, are accepted as aliases of the default and win
+over the opt-in when both are set. A value that is not a boolean is an error.
+
+| Secret | File form |
+|---|---|
+| AWS secret key, session token | `AWS_SECRET_ACCESS_KEY_FILE`, `AWS_SESSION_TOKEN_FILE` |
+| EKS/ECS container credentials token | `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (what EKS Pod Identity already sets) |
+| Azure account key, SAS, client secret | `AZURE_STORAGE_KEY_FILE`, `AZURE_STORAGE_SAS_TOKEN_FILE`, `AZURE_CLIENT_SECRET_FILE` |
+| Java daemon admin token | `ARTIO_DR_ADMIN_TOKEN_FILE` |
+| `${NAME}` in an `iceberg` config | `NAME_FILE` for every `NAME`; required for a name holding a password, secret, token, credential or key |
+
+Identifiers stay plain variables: `AWS_ACCESS_KEY_ID`, `AZURE_TENANT_ID`,
+`AZURE_CLIENT_ID`, and `GOOGLE_APPLICATION_CREDENTIALS`, which is already a
+path to a key file.
+
+What this cannot reach: a variable read by something other than Artio's own
+code. The Java engine's Hadoop, S3A and JDBC clients, Spark executors, and any
+cloud CLI started beside the daemon read their own variables, and nothing here
+sees them; keep those in their own credential files (`core-site.xml` credential
+providers, a keytab, Vault placeholders in `artio-dr.yaml`).
 
 ### Admin and observability endpoints
 

@@ -239,9 +239,15 @@ For clusters above 100 M files, also:
 - The daemon runs as an unprivileged service account. Do not run it
   as `hdfs` or `root`.
 - Credentials (object-store access keys, audit DB password) should
-  come from Vault/OpenBao or environment variables — not plaintext in
-  `artio-dr.yaml`. The config YAML supports `${env:VAR_NAME}`
-  interpolation for this.
+  come from Vault/OpenBao (`vault:<path>#<field>` placeholders in
+  `artio-dr.yaml`) — not plaintext in the file. The daemon config does
+  not expand `${...}`; a `${ARTIO_DR_DB_PASSWORD}` written there is read
+  literally.
+- The admin token comes from `ARTIO_DR_ADMIN_TOKEN_FILE`, an owner-only
+  file (the unit below shows `LoadCredential=`). The plain
+  `ARTIO_DR_ADMIN_TOKEN` variable is refused unless the daemon is started
+  with `-allow-env-secrets` or `ARTIO_ALLOW_ENV_SECRETS=1`; see
+  "Secrets" in the top-level README.
 - The admin HTTP port exposes a `POST /admin/resign` endpoint. In
   production, firewall it so only the operations network can reach it,
   or front it with a reverse proxy that handles auth.

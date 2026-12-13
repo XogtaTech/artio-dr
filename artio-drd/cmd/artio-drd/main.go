@@ -23,6 +23,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/metrics"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/zkstate"
 )
 
@@ -55,7 +56,9 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|verify> [options]")
+	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|iceberg|verify> [options]")
+	fmt.Fprintln(os.Stderr, "  secrets are read from NAME_FILE; -allow-env-secrets (or "+
+		secretenv.AllowEnvVar+"=1) also accepts them from the plain environment variable")
 }
 
 type daemonSnapshots struct {
@@ -92,8 +95,13 @@ func (snapshots daemonSnapshots) Watermarks() (admin.Watermarks, error) {
 }
 
 func runDaemon(ctx context.Context, args []string) int {
+	args, err := secretenv.Flags(args)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "artio-drd:", err)
+		return 2
+	}
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: artio-drd run <config.yaml>")
+		fmt.Fprintln(os.Stderr, "usage: artio-drd run <config.yaml> [-allow-env-secrets]")
 		return 2
 	}
 	config, err := daemonconfig.Load(args[0])

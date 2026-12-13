@@ -27,6 +27,13 @@ WorkingDirectory=/var/lib/artio-dr
 Environment="HADOOP_CONF_DIR=/etc/hadoop/conf"
 Environment="HIVE_CONF_DIR=/etc/hive/conf"
 
+# Admin token for the mutating admin endpoints. Secrets are read from files:
+# systemd copies the credential to an owner-only file under %d and the daemon
+# reads it through ARTIO_DR_ADMIN_TOKEN_FILE. A plain ARTIO_DR_ADMIN_TOKEN is
+# refused unless the daemon is started with -allow-env-secrets.
+#LoadCredential=admin-token:/etc/artio-dr/secrets/admin-token
+#Environment="ARTIO_DR_ADMIN_TOKEN_FILE=%d/admin-token"
+
 # JVM tuning — adjust based on cluster size
 # Heap sized for in-memory catchup ring buffer (100K events) + correlation state
 Environment="JAVA_OPTS=-Xms2g -Xmx4g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \

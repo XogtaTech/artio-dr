@@ -114,9 +114,11 @@ journal under `_journal/`. The daemon logs each journal key as it is written.
 
 Credentials in these files are Azurite's published development account. Real
 deployments authenticate with `authType: oauth` and a service principal, and
-take secrets from the environment (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
-`AZURE_CLIENT_SECRET`, `AZURE_STORAGE_KEY`, `AZURE_STORAGE_SAS_TOKEN`) rather
-than from YAML.
+take the IDs from the environment (`AZURE_TENANT_ID`, `AZURE_CLIENT_ID`) and the
+secrets from owner-only files (`AZURE_CLIENT_SECRET_FILE`,
+`AZURE_STORAGE_KEY_FILE`, `AZURE_STORAGE_SAS_TOKEN_FILE`) rather than from
+YAML. The plain secret variables are refused unless the daemon runs with
+`-allow-env-secrets`.
 
 ## Replicating to Google Cloud Storage
 
