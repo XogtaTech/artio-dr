@@ -6,7 +6,9 @@
 `third_party/hdfs` and published as the module
 `github.com/xogtatech/artio-dr/third_party/hdfs`. It is distributed under the
 MIT License, Copyright (c) 2014 Colin Marc; upstream's `LICENSE.txt` is kept
-unchanged in that directory. The changes and the reason for each are listed in
+unchanged in that directory, with an identical copy named `LICENSE` so that the
+published Go module (and `artio-drd/vendor/`) carries the MIT text and not this
+repository's root `LICENSE`. The changes and the reason for each are listed in
 `third_party/hdfs/PATCHES.md`.
 
 Source and license: https://github.com/colinmarc/hdfs

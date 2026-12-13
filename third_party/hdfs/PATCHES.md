@@ -21,6 +21,11 @@ now does the same thing (see *Dropped*).
   unchanged.
 - **Licence:** MIT. Upstream's `LICENSE.txt` (its copyright notice and
   permission notice) is kept unchanged in this directory, as MIT requires.
+  `LICENSE` is an identical copy: when a module directory has no file named
+  `LICENSE`, Go's module zip adds the repository root's, which here is the
+  Business Source License of the rest of the repository and would sit beside
+  the MIT text in every module download and `vendor/` tree. Keep the two
+  files identical.
   Upstream's `README.md`, `CODE_OF_CONDUCT.md` and `.gitignore` are kept
   unchanged too.
 - **Not copied:** upstream's `cmd/` (the `hdfs` command-line tool), `docs/`,
@@ -114,7 +119,7 @@ Draft upstream proposals for each kept patch are in
 1. Download the new release (`git clone https://github.com/colinmarc/hdfs`
    and `git archive <tag>`, or `go mod download -json
    github.com/colinmarc/hdfs/v2@<tag>`) and copy its source here, without the
-   files listed under *Not copied*, keeping `LICENSE.txt` and this file.
+   files listed under *Not copied*, keeping `LICENSE.txt`, `LICENSE` and this file.
 2. Rewrite `github.com/colinmarc/hdfs/v2` to this module path throughout
    (Go imports, `.proto` `go_package` options, `.pb.go` files, `Makefile`),
    but not in `README.md` or the package comment in `hdfs.go`.

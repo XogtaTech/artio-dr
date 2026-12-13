@@ -14,8 +14,10 @@ material listed below and in THIRD_PARTY_NOTICES.md.
 This product includes a modified copy of the Go HDFS client
 github.com/colinmarc/hdfs/v2 (https://github.com/colinmarc/hdfs),
 Copyright (c) 2014 Colin Marc, licensed under the MIT License. It is in
-third_party/hdfs; that directory's LICENSE.txt is upstream's, unchanged, and
-its PATCHES.md lists what was changed and why.
+third_party/hdfs; that directory's LICENSE.txt is upstream's, unchanged, its
+LICENSE is an identical copy (so the published Go module carries the MIT
+text rather than this repository's LICENSE), and its PATCHES.md lists what
+was changed and why.
 
 That copy includes Protocol Buffers definitions (*.proto) from Apache Hadoop
 and Go code generated from them (*.pb.go), in
