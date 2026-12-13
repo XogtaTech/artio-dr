@@ -2,7 +2,7 @@
 # ci/check.sh is the Go gate; the Maven build is the Java one.
 #
 # Siblings: none. artio-drd/go.mod has no replace directive. thriftsasl is
-# required at a pseudo-version of a pushed commit, and the HDFS fork in
+# required at a tagged release (v1.0.1), and the HDFS fork in
 # third_party/hdfs is its own module (github.com/xogtatech/artio-dr/
 # third_party/hdfs), required at the commit that holds it. artio-drd is
 # vendored (artio-drd/vendor is committed), so the build, vet and tests read
