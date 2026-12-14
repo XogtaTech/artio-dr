@@ -85,4 +85,30 @@ class SecretEnvTest {
     void unsetIsNull() throws Exception {
         assertThat(SecretEnv.read(Map.of(), "T", true)).isNull();
     }
+
+    @Test
+    void expandReadsEachPlaceholderFromItsFile() throws Exception {
+        Path f = secretFile("s3cr$t\\1\n", "rw-------");
+        Map<String, String> env = Map.of("ARTIO_DR_DB_PASSWORD_FILE", f.toString());
+        assertThat(SecretEnv.expand(env, "${ARTIO_DR_DB_PASSWORD}", true)).isEqualTo("s3cr$t\\1");
+        assertThat(SecretEnv.expand(env, "pre-${ARTIO_DR_DB_PASSWORD}-post", true))
+                .isEqualTo("pre-s3cr$t\\1-post");
+    }
+
+    @Test
+    void expandLeavesTextWithoutPlaceholders() throws Exception {
+        assertThat(SecretEnv.expand(Map.of(), "plain", true)).isEqualTo("plain");
+        assertThat(SecretEnv.expand(Map.of(), "$NOT_BRACED", true)).isEqualTo("$NOT_BRACED");
+        assertThat(SecretEnv.expand(Map.of(), null, true)).isNull();
+    }
+
+    @Test
+    void expandRefusesAnUnsetOrEnvironmentSecret() {
+        assertThatThrownBy(() -> SecretEnv.expand(Map.of(), "${ARTIO_DR_DB_PASSWORD}", true))
+                .hasMessageContaining("ARTIO_DR_DB_PASSWORD_FILE");
+        Map<String, String> env = Map.of("ARTIO_DR_DB_PASSWORD", "value-never-printed");
+        assertThatThrownBy(() -> SecretEnv.expand(env, "${ARTIO_DR_DB_PASSWORD}", true))
+                .hasMessageContaining("-allow-env-secrets")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("value-never-printed"));
+    }
 }

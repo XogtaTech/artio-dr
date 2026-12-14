@@ -519,6 +519,18 @@ public final class DaemonConfig {
      * first batch.
      */
     static com.xogtatech.artio.dr.audit.AuditConfig parseAudit(Object raw) {
+        return parseAudit(raw, System.getenv(),
+                com.xogtatech.artio.dr.security.SecretEnv.processStrict());
+    }
+
+    /**
+     * {@link #parseAudit(Object)} against a given environment. The password
+     * may be written as {@code ${NAME}}: it is read from the file
+     * {@code NAME_FILE} names (or from {@code NAME} under the
+     * environment-secrets opt-in), never used as the literal text.
+     */
+    static com.xogtatech.artio.dr.audit.AuditConfig parseAudit(Object raw, Map<String, String> env,
+                                                               boolean strictSecrets) {
         com.xogtatech.artio.dr.audit.AuditConfig d =
                 com.xogtatech.artio.dr.audit.AuditConfig.disabled();
         if (!(raw instanceof Map<?, ?> a)) return null;
@@ -550,13 +562,20 @@ public final class DaemonConfig {
         Map<String, Object> spill = subMap(audit, "spill");
         Object borrow = audit.get("borrowTimeoutMs");
         Object flush  = audit.get("flushIntervalMs");
+        String password;
+        try {
+            password = com.xogtatech.artio.dr.security.SecretEnv.expand(
+                    env, strOr(audit, "password", null), strictSecrets);
+        } catch (IOException | IllegalArgumentException e) {
+            throw new ConfigValidationException("audit.password: " + e.getMessage(), e);
+        }
 
         return new com.xogtatech.artio.dr.audit.AuditConfig(
                 true,
                 mode,
                 jdbcUrl.trim(),
                 strOr(audit, "username", null),
-                strOr(audit, "password", null),
+                password,
                 strOr(audit, "driverClassName", null),
                 driverClasspath,
                 extra,

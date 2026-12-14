@@ -2,6 +2,17 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Fixed
+- The Java engine sent `audit.password: "${ARTIO_DR_DB_PASSWORD}"` (as in
+  `docker/artio-dr/conf/artio-dr.yaml` and the deployment example) to the
+  database as the literal text. A `${NAME}` in `audit.password` is now read
+  through `SecretEnv`: from the file `NAME_FILE` names, from `NAME` only under
+  `-allow-env-secrets` / `ARTIO_ALLOW_ENV_SECRETS=1`, and a placeholder that
+  resolves to nothing stops startup with a message naming `NAME_FILE`. The
+  systemd unit shows `ARTIO_DR_DB_PASSWORD_FILE` through `LoadCredential=`.
+
 ## v1.2.0
 
 ### Upgrade notes
