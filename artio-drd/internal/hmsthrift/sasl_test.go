@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -125,6 +126,40 @@ func TestSASLRejectionSurfacesServerMessage(t *testing.T) {
 	}
 	defer conn.Close()
 	_, err = saslGSSAPIHandshake(conn, "GSSAPI", mockInitToken([]byte{1}))
+	if err == nil || !strings.Contains(err.Error(), "GSSAPI initiation failed") {
+		t.Fatalf("expected the server's rejection message, got %v", err)
+	}
+}
+
+// failingWrites lets the first n writes through and fails the rest, standing in
+// for the reset a refusing server's close sends under the client's token write.
+type failingWrites struct {
+	net.Conn
+	n int
+}
+
+func (c *failingWrites) Write(p []byte) (int, error) {
+	if c.n <= 0 {
+		return 0, errors.New("write: broken pipe")
+	}
+	c.n--
+	return c.Conn.Write(p)
+}
+
+// The refusal must win over the reset that can follow it: the server answers
+// START with BAD and closes with the token unread, so the token write can fail
+// with EPIPE while the BAD sits in the receive buffer. Deterministic version of
+// the race TestSASLRejectionSurfacesServerMessage hits on a loaded Linux runner.
+func TestSASLRejectionSurvivesResetUnderTokenWrite(t *testing.T) {
+	acceptor := startAcceptor(t, &saslAcceptor{rejectWith: "GSSAPI initiation failed"})
+
+	raw, err := net.DialTimeout("tcp", acceptor.addr(), time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer raw.Close()
+	// START is two writes (header, mechanism); the token write fails.
+	_, err = saslGSSAPIHandshake(&failingWrites{Conn: raw, n: 2}, "GSSAPI", mockInitToken([]byte{1}))
 	if err == nil || !strings.Contains(err.Error(), "GSSAPI initiation failed") {
 		t.Fatalf("expected the server's rejection message, got %v", err)
 	}
