@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.2.0
 
 ### Upgrade notes
 - **Breaking default: secrets come from files.** `artio-drd` (`run` and
@@ -37,3 +37,5 @@ Earlier releases are described on the GitHub releases page.
 - `docker/docker-compose.yml` no longer sets `ARTIO_DR_DB_PASSWORD`, which
   nothing read. The deployment README no longer claims the daemon config
   expands `${env:VAR}`; it does not.
+- Dependencies stay at their tags: the HDFS fork at
+  `third_party/hdfs/v0.12.0-artio.1`, thriftsasl v1.0.1, avroguard v0.1.0.
