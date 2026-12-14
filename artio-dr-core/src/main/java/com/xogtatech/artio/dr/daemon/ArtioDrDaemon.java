@@ -34,14 +34,30 @@ public final class ArtioDrDaemon {
     private ArtioDrDaemon() {}
 
     public static void main(String[] args) {
-        if (args.length != 1) {
-            System.err.println("Usage: artio-dr <config.yaml>");
+        // -allow-env-secrets / -require-secret-files may stand anywhere; what
+        // is left is the config path.
+        boolean allowEnvSecrets = false;
+        boolean requireSecretFiles = false;
+        java.util.List<String> rest = new java.util.ArrayList<>();
+        for (String a : args) {
+            String name = a.replaceFirst("^--?", "");
+            if (a.startsWith("-") && name.equals(com.xogtatech.artio.dr.security.SecretEnv.ALLOW_FLAG)) {
+                allowEnvSecrets = true;
+            } else if (a.startsWith("-") && name.equals(com.xogtatech.artio.dr.security.SecretEnv.REQUIRE_FLAG)) {
+                requireSecretFiles = true;
+            } else {
+                rest.add(a);
+            }
+        }
+        if (rest.size() != 1) {
+            System.err.println("Usage: artio-dr [-allow-env-secrets] <config.yaml>");
             System.exit(1);
         }
+        com.xogtatech.artio.dr.security.SecretEnv.setFlags(allowEnvSecrets, requireSecretFiles);
 
         DaemonConfig config;
         try {
-            config = DaemonConfig.loadFromYaml(Path.of(args[0]));
+            config = DaemonConfig.loadFromYaml(Path.of(rest.get(0)));
         } catch (ConfigValidationException e) {
             System.err.println("Config validation error: " + e.getMessage());
             System.exit(1);

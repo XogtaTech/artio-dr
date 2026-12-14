@@ -19,6 +19,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
@@ -116,26 +117,50 @@ func sanitizeFilename(name string) string {
 }
 
 // buildAzureClient resolves ADLS credentials from config or, when absent, the
-// standard Azure environment variables — which is how a Vault-injected secret
-// or a pipeline-supplied SAS reaches the process without landing in YAML.
+// standard Azure variables — which is how a Vault-injected secret or a
+// pipeline-supplied SAS reaches the process without landing in YAML. The
+// tenant and client IDs are configuration; the account key, SAS and client
+// secret are credentials, read from their NAME_FILE (or, under
+// -allow-env-secrets, the plain variable).
 func buildAzureClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.AzureClient, error) {
 	auth := cloud.AzureAuth(strings.ToUpper(strings.TrimSpace(copyCfg.AuthType)))
 	if auth == "" {
 		auth = cloud.AzureAuthOAuth
+	}
+	accountKey, err := orSecret(copyCfg.AccountKey, "AZURE_STORAGE_KEY")
+	if err != nil {
+		return nil, err
+	}
+	sasToken, err := orSecret(copyCfg.SASToken, "AZURE_STORAGE_SAS_TOKEN")
+	if err != nil {
+		return nil, err
+	}
+	clientSecret, err := orSecret(copyCfg.ClientSecret, "AZURE_CLIENT_SECRET")
+	if err != nil {
+		return nil, err
 	}
 	return cloud.NewAzureClient(cloud.AzureConfig{
 		Account:      copyCfg.Account,
 		Container:    copyCfg.Container,
 		Endpoint:     copyCfg.Endpoint,
 		Auth:         auth,
-		AccountKey:   orEnv(copyCfg.AccountKey, "AZURE_STORAGE_KEY"),
-		SASToken:     orEnv(copyCfg.SASToken, "AZURE_STORAGE_SAS_TOKEN"),
+		AccountKey:   accountKey,
+		SASToken:     sasToken,
 		TenantID:     orEnv(copyCfg.TenantID, "AZURE_TENANT_ID"),
 		ClientID:     orEnv(copyCfg.ClientID, "AZURE_CLIENT_ID"),
-		ClientSecret: orEnv(copyCfg.ClientSecret, "AZURE_CLIENT_SECRET"),
+		ClientSecret: clientSecret,
 
 		SkipChecksumVerify: copyCfg.VerifyMode() == "none",
 	})
+}
+
+// orSecret is orEnv for a credential: the configured value, or the secret
+// read through secretenv — NAME_FILE, or NAME under -allow-env-secrets.
+func orSecret(configured, name string) (string, error) {
+	if configured != "" {
+		return configured, nil
+	}
+	return secretenv.Get(name)
 }
 
 func orEnv(configured, envVar string) string {
@@ -174,8 +199,10 @@ func buildGCSClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.GCSClient, erro
 }
 
 // buildS3Client resolves S3 credentials from config or, when absent, the
-// standard AWS environment variables — which is how an ambient IAM role or a
-// Vault-injected secret reaches the process.
+// standard AWS variables — which is how an ambient IAM role or a
+// Vault-injected secret reaches the process. The secret key and session token
+// come through secretenv: AWS_SECRET_ACCESS_KEY_FILE and AWS_SESSION_TOKEN_FILE,
+// or the plain variables under -allow-env-secrets.
 func buildS3Client(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.S3Client, error) {
 	accessKey := copyCfg.AccessKeyID
 	secretKey := copyCfg.SecretAccessKey
@@ -183,11 +210,12 @@ func buildS3Client(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.S3Client, error)
 	if accessKey == "" {
 		accessKey = os.Getenv("AWS_ACCESS_KEY_ID")
 	}
-	if secretKey == "" {
-		secretKey = os.Getenv("AWS_SECRET_ACCESS_KEY")
+	var err error
+	if secretKey, err = orSecret(secretKey, "AWS_SECRET_ACCESS_KEY"); err != nil {
+		return nil, err
 	}
-	if sessionToken == "" {
-		sessionToken = os.Getenv("AWS_SESSION_TOKEN")
+	if sessionToken, err = orSecret(sessionToken, "AWS_SESSION_TOKEN"); err != nil {
+		return nil, err
 	}
 
 	pathStyle := true

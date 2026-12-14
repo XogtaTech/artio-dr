@@ -32,8 +32,8 @@ artio:
           # authType: oauth plus a service principal, which is the default.
           endpoint:   http://artio-azurite:10000/devstoreaccount1
           authType:   sharedKey
-          # Azurite's published development key. Real credentials belong in the
-          # environment (AZURE_STORAGE_KEY) or a secret store, never in YAML.
+          # Azurite's published development key. Real credentials belong in an
+          # owner-only file (AZURE_STORAGE_KEY_FILE) or a secret store, never in YAML.
           accountKey: Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==
           sourcePrefix: hdfs://primary-nn:8020
           # Server-side rename over the DFS endpoint. On a hierarchical-namespace

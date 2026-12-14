@@ -113,7 +113,7 @@ public final class AdminHttpServer implements AutoCloseable {
         if (adminToken == null) {
             log.warn("Admin HTTP server listening on {}:{} — /admin/resign and "
                    + "/admin/watermark/hms are REFUSED (no admin token set; "
-                   + "ARTIO_DR_ADMIN_TOKEN). Reads stay open.",
+                   + "ARTIO_DR_ADMIN_TOKEN_FILE). Reads stay open.",
                      bindAddress, port);
         } else {
             log.info("Admin HTTP server listening on {}:{} (mutating endpoints "
@@ -138,7 +138,7 @@ public final class AdminHttpServer implements AutoCloseable {
         public void handle(HttpExchange ex) throws IOException {
             if (adminToken == null) {
                 respond(ex, 403, "{\"error\":\"admin mutations are disabled: "
-                        + "set ARTIO_DR_ADMIN_TOKEN to enable them\"}");
+                        + "set ARTIO_DR_ADMIN_TOKEN_FILE to enable them\"}");
                 return;
             }
             String header = ex.getRequestHeaders().getFirst("Authorization");

@@ -274,9 +274,18 @@ public final class DaemonConfig {
             bind = System.getenv().getOrDefault("ARTIO_DR_ADMIN_BIND", "127.0.0.1");
         }
         b.adminBindAddress           = bind;
-        // Token: yaml may name it, but the environment wins — a value in yaml
-        // tends to be committed. Never a flag; a flag is in the process list.
-        String token = System.getenv("ARTIO_DR_ADMIN_TOKEN");
+        // Token: yaml may name it, but ARTIO_DR_ADMIN_TOKEN_FILE wins — a
+        // value in yaml tends to be committed. Never a flag; a flag is in the
+        // process list. The plain ARTIO_DR_ADMIN_TOKEN variable is refused
+        // unless the operator opted in (-allow-env-secrets or
+        // ARTIO_ALLOW_ENV_SECRETS=1); see SecretEnv.
+        String token;
+        try {
+            token = com.xogtatech.artio.dr.security.SecretEnv.read(System.getenv(),
+                    "ARTIO_DR_ADMIN_TOKEN", com.xogtatech.artio.dr.security.SecretEnv.processStrict());
+        } catch (IOException | IllegalArgumentException e) {
+            throw new ConfigValidationException("admin token: " + e.getMessage(), e);
+        }
         if (token == null || token.isBlank()) {
             token = strOr(admin, "token", null);
         }

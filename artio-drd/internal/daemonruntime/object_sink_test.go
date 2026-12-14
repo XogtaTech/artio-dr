@@ -86,11 +86,15 @@ func TestBuildObjectStoreSinkSelectsAzureBackend(t *testing.T) {
 }
 
 // Credentials belong in a secret store, not in YAML, so the standard Azure
-// environment variables have to work — that is how a Vault-injected secret
-// reaches the process.
+// variables have to work — in their file form, AZURE_STORAGE_KEY_FILE, which
+// is how a Kubernetes or Vault-injected secret reaches the process.
 func TestBuildObjectStoreSinkReadsAzureEnvironment(t *testing.T) {
 	requireAzurite(t)
-	t.Setenv("AZURE_STORAGE_KEY", azuriteKey)
+	keyFile := filepath.Join(t.TempDir(), "azure-storage-key")
+	if err := os.WriteFile(keyFile, []byte(azuriteKey), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AZURE_STORAGE_KEY_FILE", keyFile)
 
 	sink, err := buildObjectStoreSink(adlsSinkConfig(), nil, nil)
 	if err != nil {
@@ -98,7 +102,7 @@ func TestBuildObjectStoreSinkReadsAzureEnvironment(t *testing.T) {
 	}
 	client := sink.Store.(*cloud.AzureClient)
 	if err := client.CreateContainer(context.Background()); err != nil {
-		t.Fatalf("client built from AZURE_STORAGE_KEY cannot authenticate: %v", err)
+		t.Fatalf("client built from AZURE_STORAGE_KEY_FILE cannot authenticate: %v", err)
 	}
 }
 
