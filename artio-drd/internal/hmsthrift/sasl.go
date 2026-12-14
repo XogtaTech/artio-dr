@@ -94,6 +94,16 @@ func saslGSSAPIHandshake(conn net.Conn, mechanism string, initToken func() ([]by
 	ownSeq := initiatorSeqNumber(token, key)
 	var peerSeq uint64
 	if err := writeSaslMessage(conn, saslStatusOK, token); err != nil {
+		// A server that refuses the mechanism answers START with BAD and
+		// closes without reading the token, so this write can meet the reset
+		// that close sends (EPIPE or "connection reset by peer"). The refusal
+		// is already on the wire: report it, not the reset, or the operator
+		// sees a broken pipe where the server said why. Same fix as
+		// thriftsasl 32bab40.
+		if status, payload, rerr := readSaslMessage(conn); rerr == nil && (status == saslStatusBad || status == saslStatusError) {
+			return nil, fmt.Errorf("hmsthrift: SASL rejected by the server: %s",
+				strings.TrimSpace(string(payload)))
+		}
 		return nil, fmt.Errorf("hmsthrift: SASL init token: %w", err)
 	}
 	step("sent OK initToken len=%d", len(token))

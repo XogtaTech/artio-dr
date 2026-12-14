@@ -12,6 +12,10 @@ Earlier releases are described on the GitHub releases page.
   `-allow-env-secrets` / `ARTIO_ALLOW_ENV_SECRETS=1`, and a placeholder that
   resolves to nothing stops startup with a message naming `NAME_FILE`. The
   systemd unit shows `ARTIO_DR_DB_PASSWORD_FILE` through `LoadCredential=`.
+- A Kerberos metastore that refuses the SASL mechanism was reported as
+  `SASL init token: write: broken pipe` when its close reset the connection
+  under the client's token write. The client now reads the refusal already on
+  the wire and reports the server's reason, as thriftsasl does.
 
 ## v1.2.0
 
