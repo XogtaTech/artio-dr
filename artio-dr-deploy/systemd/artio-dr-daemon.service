@@ -34,6 +34,11 @@ Environment="HIVE_CONF_DIR=/etc/hive/conf"
 #LoadCredential=admin-token:/etc/artio-dr/secrets/admin-token
 #Environment="ARTIO_DR_ADMIN_TOKEN_FILE=%d/admin-token"
 
+# Audit database password, for an audit.password written as
+# "${ARTIO_DR_DB_PASSWORD}" in artio-dr.yaml.
+#LoadCredential=audit-db-password:/etc/artio-dr/secrets/audit-db-password
+#Environment="ARTIO_DR_DB_PASSWORD_FILE=%d/audit-db-password"
+
 # JVM tuning — adjust based on cluster size
 # Heap sized for in-memory catchup ring buffer (100K events) + correlation state
 Environment="JAVA_OPTS=-Xms2g -Xmx4g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \

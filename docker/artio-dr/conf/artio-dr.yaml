@@ -73,6 +73,9 @@ artio:
       mode: SHARED_WITH_HMS
       jdbcUrl:  jdbc:postgresql://postgres:5432/artio_dr
       username: hive
+      # Read by the Java engine from the file ARTIO_DR_DB_PASSWORD_FILE names;
+      # never used as the literal text. The Go daemon this compose runs has no
+      # audit database and does not read it.
       password: "${ARTIO_DR_DB_PASSWORD}"
       schema: artio_dr
       poolSize: 2

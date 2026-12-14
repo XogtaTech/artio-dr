@@ -16,6 +16,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Reads a secret from the file named by {@code NAME_FILE}, and refuses it from
@@ -41,6 +43,7 @@ public final class SecretEnv {
     public static final String REQUIRE_ENV = "ARTIO_REQUIRE_SECRET_FILES";
     public static final String REQUIRE_FLAG = "require-secret-files";
     private static final long MAX_FILE_BYTES = 64 * 1024;
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)}");
 
     private static volatile boolean allowFlag;
     private static volatile boolean requireFlag;
@@ -121,6 +124,37 @@ public final class SecretEnv {
                     + " naming an owner-only file instead");
         }
         return value.trim();
+    }
+
+    /**
+     * Replaces each {@code ${NAME}} in {@code text}, a secret written into the
+     * config, with the secret {@code NAME} as {@link #read} returns it: the
+     * contents of {@code NAME_FILE}, or {@code NAME} itself only when
+     * {@code strict} is false. Text without a placeholder is returned as it
+     * is, so a literal value or a resolved {@code vault:} placeholder passes
+     * through. Only the braced form is a placeholder.
+     *
+     * @throws IllegalArgumentException when a named secret is set in neither
+     *         form, is refused, or is set in both; the message names the
+     *         variable and never carries a value
+     */
+    public static String expand(Map<String, String> env, String text, boolean strict) throws IOException {
+        if (text == null || text.indexOf("${") < 0) {
+            return text;
+        }
+        Matcher m = PLACEHOLDER.matcher(text);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            String name = m.group(1);
+            String value = read(env, name, strict);
+            if (value == null) {
+                throw new IllegalArgumentException("${" + name + "} names a secret that is not set: "
+                        + "set " + name + FILE_SUFFIX + " to the path of an owner-only file holding it");
+            }
+            m.appendReplacement(out, Matcher.quoteReplacement(value));
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     /** The refusal message for {@code name}. */

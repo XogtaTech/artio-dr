@@ -4,8 +4,14 @@
 is `../third_party/hdfs`, the module
 `github.com/xogtatech/artio-dr/third_party/hdfs`, which `go.mod` requires at
 a tag of this repository, `third_party/hdfs/v0.12.0-artio.N` (no `replace`,
-so `go install` of the daemon by version works). `vendor/` holds a copy of
-that tagged commit.
+so `go install` of the daemon from the module proxy can work). `vendor/` holds
+a copy of that tagged commit.
+
+`artio-drd` is a module of its own, `github.com/xogtatech/artio-dr/artio-drd`,
+so `go install github.com/xogtatech/artio-dr/artio-drd/cmd/artio-drd@vX.Y.Z`
+resolves only when the module tag `artio-drd/vX.Y.Z` exists; the repository's
+`vX.Y.Z` tags name the root and do not. Without one, install by commit
+(`...@<commit>`) or build from a checkout as the README shows.
 
 The fork was rebased from v2.4.0 onto upstream's v2.12.0 on 2026-12-13.
 Upstream now does transparent encryption (KMS decrypt-EEK, AES-CTR read,

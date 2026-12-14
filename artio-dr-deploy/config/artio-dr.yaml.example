@@ -240,6 +240,10 @@ artio:
       # Note: include the schema/database selector — for Postgres use ?currentSchema=artio_dr.
       jdbcUrl:  jdbc:postgresql://hms-db.example.com:5432/metastore?currentSchema=artio_dr
       username: artio_dr_user
+      # ${NAME} is read from the file NAME_FILE names (owner-only, 0400):
+      # here ARTIO_DR_DB_PASSWORD_FILE. A plain ARTIO_DR_DB_PASSWORD is
+      # refused unless the daemon runs with -allow-env-secrets. A
+      # vault:<path>#<field> placeholder works here too.
       password: "${ARTIO_DR_DB_PASSWORD}"
 
       # Required when mode = SEPARATE (operator provides driver):

@@ -4,9 +4,14 @@
 package com.xogtatech.artio.dr.daemon;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -176,5 +181,45 @@ class DaemonConfigTest {
                 "    audit:\n      enabled: true\n      mode: SEPARATE\n      jdbcUrl: jdbc:x\n"))
                 .isInstanceOf(ConfigValidationException.class)
                 .hasMessageContaining("driverClasspath");
+    }
+
+    @TempDir
+    Path tmp;
+
+    private static Map<String, Object> auditWithPassword(String password) {
+        return Map.of("enabled", true, "mode", "SHARED_WITH_HMS",
+                "jdbcUrl", "jdbc:postgresql://db:5432/artio_dr", "username", "hive",
+                "password", password);
+    }
+
+    @Test
+    void auditPasswordPlaceholderIsReadFromItsFile() throws Exception {
+        Path f = tmp.resolve("db-password");
+        Files.writeString(f, "from-the-file\n");
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("r--------"));
+        com.xogtatech.artio.dr.audit.AuditConfig audit = DaemonConfig.parseAudit(
+                auditWithPassword("${ARTIO_DR_DB_PASSWORD}"),
+                Map.of("ARTIO_DR_DB_PASSWORD_FILE", f.toString()), true);
+        assertThat(audit.password).isEqualTo("from-the-file");
+    }
+
+    @Test
+    void auditPasswordPlaceholderIsNeverUsedLiterally() {
+        // Unset: an error naming the file form, not the text "${...}" sent to
+        // the database as a password.
+        assertThatThrownBy(() -> DaemonConfig.parseAudit(
+                auditWithPassword("${ARTIO_DR_DB_PASSWORD}"), Map.of(), true))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("ARTIO_DR_DB_PASSWORD_FILE");
+        // In the environment: refused by default, accepted under the opt-in.
+        Map<String, String> env = Map.of("ARTIO_DR_DB_PASSWORD", "env-value");
+        assertThatThrownBy(() -> DaemonConfig.parseAudit(
+                auditWithPassword("${ARTIO_DR_DB_PASSWORD}"), env, true))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("-allow-env-secrets");
+        assertThat(DaemonConfig.parseAudit(auditWithPassword("${ARTIO_DR_DB_PASSWORD}"), env, false)
+                .password).isEqualTo("env-value");
+        assertThat(DaemonConfig.parseAudit(auditWithPassword("literal"), Map.of(), true).password)
+                .isEqualTo("literal");
     }
 }

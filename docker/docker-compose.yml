@@ -393,8 +393,9 @@ services:
       KRB5_CONFIG: /etc/krb5.conf
       # No secret is passed in the environment: artio-drd refuses one unless
       # started with -allow-env-secrets. (ARTIO_DR_DB_PASSWORD used to be set
-      # here; nothing reads it — the Go daemon has no audit database, and the
-      # Java engine reads its audit password from artio-dr.yaml or Vault.)
+      # here; nothing reads it — the Go daemon has no audit database. The Java
+      # engine reads the ${ARTIO_DR_DB_PASSWORD} in artio-dr.yaml from the
+      # file ARTIO_DR_DB_PASSWORD_FILE names, or from Vault.)
     volumes:
       - ../artio-drd:/opt/artio-dr:ro
       - ./artio-dr/conf:/etc/artio-dr:ro

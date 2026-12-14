@@ -240,9 +240,13 @@ For clusters above 100 M files, also:
   as `hdfs` or `root`.
 - Credentials (object-store access keys, audit DB password) should
   come from Vault/OpenBao (`vault:<path>#<field>` placeholders in
-  `artio-dr.yaml`) — not plaintext in the file. The daemon config does
-  not expand `${...}`; a `${ARTIO_DR_DB_PASSWORD}` written there is read
-  literally.
+  `artio-dr.yaml`) — not plaintext in the file. The one `${NAME}`
+  placeholder the daemon config expands is `audit.password`: written as
+  `${ARTIO_DR_DB_PASSWORD}`, it is read from the owner-only file
+  `ARTIO_DR_DB_PASSWORD_FILE` names (the unit below shows
+  `LoadCredential=`), and the daemon refuses to start when that is not
+  set rather than send the placeholder as the password. Other values are
+  not expanded.
 - The admin token comes from `ARTIO_DR_ADMIN_TOKEN_FILE`, an owner-only
   file (the unit below shows `LoadCredential=`). The plain
   `ARTIO_DR_ADMIN_TOKEN` variable is refused unless the daemon is started

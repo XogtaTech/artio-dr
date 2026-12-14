@@ -519,7 +519,7 @@ continuous and systemd-managed — do not restart it on a schedule.
 Every secret the daemons read from outside their config — the AWS secret key
 and session token, the Azure account key, SAS and client secret, a `${NAME}`
 credential expanded into an `artio-drd iceberg` config, the Java daemon's admin
-token — is read from a file named by `NAME_FILE`: owned by the service user,
+token and a `${NAME}` audit database password in `artio-dr.yaml` — is read from a file named by `NAME_FILE`: owned by the service user,
 mode `0400` or `0600`, as a Kubernetes secret (`defaultMode: 0400`), a Docker
 Compose secret or systemd's `LoadCredential=` provides it. The plain variable
 `NAME` is refused at startup with a message naming `NAME_FILE`.
@@ -537,6 +537,7 @@ over the opt-in when both are set. A value that is not a boolean is an error.
 | EKS/ECS container credentials token | `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (what EKS Pod Identity already sets) |
 | Azure account key, SAS, client secret | `AZURE_STORAGE_KEY_FILE`, `AZURE_STORAGE_SAS_TOKEN_FILE`, `AZURE_CLIENT_SECRET_FILE` |
 | Java daemon admin token | `ARTIO_DR_ADMIN_TOKEN_FILE` |
+| Java daemon audit database password, written as `${NAME}` in `artio-dr.yaml` | `NAME_FILE`, e.g. `ARTIO_DR_DB_PASSWORD_FILE` |
 | `${NAME}` in an `iceberg` config | `NAME_FILE` for every `NAME`; required for a name holding a password, secret, token, credential or key |
 
 Identifiers stay plain variables: `AWS_ACCESS_KEY_ID`, `AZURE_TENANT_ID`,
