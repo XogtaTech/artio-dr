@@ -20,10 +20,27 @@ log in [history/ICEBERG-REPLICATION-2026-09.md](history/ICEBERG-REPLICATION-2026
   version 3 (23 snapshots, 1.31 GB, eleven equality delete files), read back
   through Databricks SQL at exactly the source's row count; and a Unity managed
   table out to BigLake over GCS.
+- Continuously, for the platform demo's three business days: one daemon on the
+  cloud that owned the workload polled its catalog and applied each new
+  snapshot to the other two, with nothing scheduling or triggering it. On day
+  3 the customer dimension, 1.16 GB rebuilt on AKS through Unity Catalog,
+  reached Glue 3 seconds and BigLake 11 seconds after it was built.
+- Apache Polaris on AKS over ADLS Gen2, both ways: Glue over S3 to Polaris
+  (three gold tables of twelve snapshots each and the dimension's nineteen,
+  1.29 GB in 1 minute 34 seconds, from a Job on AKS), and the next day's delta
+  from Polaris back to Glue in 8 seconds and on to BigLake in 19 seconds. Glue
+  and Polaris read back the same day of gold to the cent.
+- The direction reversing with the workload: on days 7 to 9 the primary moved
+  between AWS and GCP and the day's delta went forward (41 MB in 27 seconds)
+  and back (41 MB in 14 seconds).
 
-Not run live: Snowflake, and self-hosted REST catalogs (Polaris, Gravitino,
-Nessie), as either side — these are tested against in-process fakes and the
-object-store emulators only — and a long continuous run past the first pass.
+The demo's record is artio-ingest's `deploy/platform-demo/GUIDE.md`
+(section 11) and `GUIDE-previous.md` (sections 5i to 5k).
+
+Not run live: Snowflake, and the self-hosted REST catalogs Gravitino and
+Nessie, as either side; these are tested against in-process fakes and the
+object-store emulators only. The continuous mode has run for days, not
+months.
 
 ## What it does and does not promise
 
