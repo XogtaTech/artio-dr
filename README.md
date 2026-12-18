@@ -8,7 +8,7 @@ source-available alternative to Cloudera BDR, Cirata LiveData Migrator, and
 hand-scheduled `distcp`.
 
 - **License:** Business Source License 1.1; production free under 50 employees and US$50M revenue, commercial licence otherwise, Apache-2.0 four years after each version's release (see [License](#license))
-- **Status:** early access — see [Status](#status) before deploying.
+- **Status:** the Iceberg replicator has run live, continuously and in both directions, across AWS, Google Cloud and Azure (Glue, BigLake, Unity Catalog, Polaris); the Hadoop paths are early access — see [Status](#status).
 - **Not covered:** Hive ACID (managed transactional) tables (detected and
   skipped), Ranger policies and encryption-zone creation — see [What it does not do](#what-it-does-not-do).
 - **Home:** [xogtatech.com](https://xogtatech.com)
