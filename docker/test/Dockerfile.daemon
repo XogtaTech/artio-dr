@@ -5,7 +5,7 @@
 # DataNode executors — the data path through CopyPartitionExecutor and
 # HdfsCopySink is identical, only the placement differs from production YARN.
 #
-# Classpath order matters: the shaded daemon jar ships Hadoop 3.3.6 and must
+# Classpath order matters: the shaded daemon jar ships Hadoop 3.4 and must
 # precede the Spark distribution's bundled Hadoop 3.3.4 jars.
 FROM eclipse-temurin:17-jdk-jammy
 
@@ -25,7 +25,7 @@ RUN apt-get update -qq && \
 # docker/test/_spark/ (git-ignored) and shipped in through the context.
 COPY docker/test/_spark /opt/spark
 
-# Spark's own Hadoop jars would otherwise shadow the daemon's Hadoop 3.3.6.
+# Spark's own Hadoop jars would otherwise shadow the daemon's Hadoop 3.4.
 # Dropping them keeps exactly one Hadoop on the classpath.
 RUN rm -f ${SPARK_HOME}/jars/hadoop-client-api-*.jar \
           ${SPARK_HOME}/jars/hadoop-client-runtime-*.jar

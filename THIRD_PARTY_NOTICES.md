@@ -131,7 +131,7 @@ dependencies; see THIRD_PARTY_NOTICES.md.
 ## Java tier
 
 The Java and Scala modules depend on Apache Hadoop, Apache Hive, Apache
-Spark, Apache Curator, Jackson, SnakeYAML, SLF4J, Logback, Janino, the
+Spark, Apache Curator, Jackson, SnakeYAML, SLF4J, Logback, the
 Prometheus Java client and the AWS SDK for Java, among others, as declared in
 the Maven POMs. `mvn dependency:list -DincludeScope=runtime` prints the full
 set; each dependency's license is declared in its own POM.

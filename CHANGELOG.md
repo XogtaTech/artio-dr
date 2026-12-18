@@ -4,6 +4,23 @@ Earlier releases are described on the GitHub releases page.
 
 ## Unreleased
 
+### Changed
+- Java engine dependencies: Hadoop 3.4.3 (from 3.3.6), Spark 3.5.10
+  (provided), Jackson 2.21.10, Logback 1.5.38, ZooKeeper client 3.8.8,
+  Netty 4.1.142, Guava 33.8, with the libraries Hadoop and Hive bring in
+  pinned in the parent POM. The daemon JAR no longer carries the
+  metastore-server and SerDe jars `hive-metastore` declares (HBase
+  2.0.0-alpha4 with Hadoop 2.7.1 and log4j 1.2.17, Tephra, Derby, the YARN
+  ResourceManager, Jetty 9.3, ORC, Avro, Arrow), nor Netty 3 and
+  protobuf 2.5; it is 126 MB instead of 197 MB. Both shaded JARs relocate
+  Jackson, so a newer Jackson does not meet Spark's own. See "Java
+  dependencies" in the README.
+- `logback.xml` uses logback's `<condition>` element instead of a Janino
+  expression, and Janino is no longer shipped. Logback 1.5 ignores the old
+  `<if condition="...">` form here, which would have left the daemon writing
+  no log at all; `LogbackConfigTest` now loads the shipped file and checks
+  the root logger's appenders.
+
 ### Fixed
 - The Java engine sent `audit.password: "${ARTIO_DR_DB_PASSWORD}"` (as in
   `docker/artio-dr/conf/artio-dr.yaml` and the deployment example) to the

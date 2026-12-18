@@ -86,6 +86,15 @@
             <artifactId>hadoop-aws</artifactId>
             <version>${hadoop.version}</version>
             <scope>provided</scope>
+            <exclusions>
+                <!-- The AWS SDK v2 bundle (several hundred MB); nothing here
+                     compiles against it, and the cluster's S3A install
+                     carries its own. -->
+                <exclusion>
+                    <groupId>software.amazon.awssdk</groupId>
+                    <artifactId>bundle</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.hadoop</groupId>
@@ -188,6 +197,17 @@
                             <shadedArtifactAttached>true</shadedArtifactAttached>
                             <shadedClassifierName>all</shadedClassifierName>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <!-- Jackson is relocated: Spark's own, older release
+                                 is first on the executor classpath, and its
+                                 Scala module refuses a newer databind. Same
+                                 package as artio-dr-core's JAR, so the shared
+                                 artio-dr-common classes agree in either JAR. -->
+                            <relocations>
+                                <relocation>
+                                    <pattern>com.fasterxml.jackson</pattern>
+                                    <shadedPattern>com.xogtatech.artio.dr.shaded.jackson</shadedPattern>
+                                </relocation>
+                            </relocations>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
