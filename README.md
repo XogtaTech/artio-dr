@@ -11,6 +11,7 @@ hand-scheduled `distcp`.
 - **Status:** the Iceberg replicator has run live, continuously and in both directions, across AWS, Google Cloud and Azure (Glue, BigLake, Unity Catalog, Polaris); the Hadoop paths are early access — see [Status](#status).
 - **Not covered:** Hive ACID (managed transactional) tables (detected and
   skipped), Ranger policies and encryption-zone creation — see [What it does not do](#what-it-does-not-do).
+- **Pilots, commercial licences and questions:** contact@xogtatech.com
 - **Home:** [xogtatech.com](https://xogtatech.com)
 
 ---
@@ -119,25 +120,6 @@ Read this before comparing Artio DR with a supported commercial product.
   unavailable, or the log's retention is shorter than your worst outage, this
   design does not apply.
 - **No commercial support.** No SLA, no vendor to escalate to.
-
-## Forked dependencies
-
-The Go daemon's HDFS client is a fork. Nothing else in this repository is
-patched: the Java tier's Hadoop, Hive and Spark dependencies are stock
-releases from Maven Central. One class of ours,
-`org.apache.hadoop.hdfs.server.namenode.ArtioEditLogOpShim`, sits in a Hadoop
-package so it can read edit-log op fields Hadoop keeps package-private; it is
-our code, not a patched Hadoop class, and it fails to compile rather than
-misbehave if a Hadoop release renames those fields.
-
-| Dependency | Upstream base | Why it is forked | Exit condition |
-|---|---|---|---|
-| [`third_party/hdfs`](third_party/hdfs/PATCHES.md) | colinmarc/hdfs v2.12.0 (MIT; maintained as wgzhao/hdfs) | Upstream has no NameNode inotify API, which is how the daemon learns what changed; still leaves `hadoop.rpc.protection=integrity\|privacy` broken over Kerberos (no security-layer selection, outgoing requests never wrapped, no sealed wrap tokens); and its encryption zones cannot be required, pinned to a key, inspected through `FileInfo`, or pointed at a configured KMS. Rebased from v2.4.0 on 2026-12-13: the fork's own encryption-at-rest streams and its DIGEST-MD5 short-read fix were dropped for upstream's | Per kept patch in PATCHES.md: an upstream release with inotify, layer selection and wrapped requests, sealed wrap tokens, and the encryption-zone options and accessor, passing the fork's tests and the live Kerberos/KMS fixture. Drafts in [UPSTREAM-PROPOSALS.md](third_party/hdfs/UPSTREAM-PROPOSALS.md); not yet proposed upstream |
-
-[PATCHES.md](third_party/hdfs/PATCHES.md) lists every changed file, how to
-re-sync with upstream, and how CI holds the daemon to the fork's pinned
-commit; [artio-drd/VENDORING.md](artio-drd/VENDORING.md) has the full account
-of each defect.
 
 ## The problem
 
@@ -579,6 +561,25 @@ artio-drd verify \
 - ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)
 - YARN with a dedicated `artio_dr` queue, for the Spark tier
 - Cross-site link — 10 Gbps recommended above ~200 nodes
+
+## Forked dependencies
+
+The Go daemon's HDFS client is a fork. Nothing else in this repository is
+patched: the Java tier's Hadoop, Hive and Spark dependencies are stock
+releases from Maven Central. One class of ours,
+`org.apache.hadoop.hdfs.server.namenode.ArtioEditLogOpShim`, sits in a Hadoop
+package so it can read edit-log op fields Hadoop keeps package-private; it is
+our code, not a patched Hadoop class, and it fails to compile rather than
+misbehave if a Hadoop release renames those fields.
+
+| Dependency | Upstream base | Why it is forked | Exit condition |
+|---|---|---|---|
+| [`third_party/hdfs`](third_party/hdfs/PATCHES.md) | colinmarc/hdfs v2.12.0 (MIT; maintained as wgzhao/hdfs) | Upstream has no NameNode inotify API, which is how the daemon learns what changed; still leaves `hadoop.rpc.protection=integrity\|privacy` broken over Kerberos (no security-layer selection, outgoing requests never wrapped, no sealed wrap tokens); and its encryption zones cannot be required, pinned to a key, inspected through `FileInfo`, or pointed at a configured KMS. Rebased from v2.4.0 on 2026-12-13: the fork's own encryption-at-rest streams and its DIGEST-MD5 short-read fix were dropped for upstream's | Per kept patch in PATCHES.md: an upstream release with inotify, layer selection and wrapped requests, sealed wrap tokens, and the encryption-zone options and accessor, passing the fork's tests and the live Kerberos/KMS fixture. Drafts in [UPSTREAM-PROPOSALS.md](third_party/hdfs/UPSTREAM-PROPOSALS.md); not yet proposed upstream |
+
+[PATCHES.md](third_party/hdfs/PATCHES.md) lists every changed file, how to
+re-sync with upstream, and how CI holds the daemon to the fork's pinned
+commit; [artio-drd/VENDORING.md](artio-drd/VENDORING.md) has the full account
+of each defect.
 
 ## License
 
