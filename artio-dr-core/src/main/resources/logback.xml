@@ -25,10 +25,16 @@
 
     <!-- Conditional blocks must wrap a whole <root>: logback rejects an <if>
          nested inside <root> and abandons the element, which would leave the
-         daemon with no appender at all. Requires janino on the classpath;
-         without it logback skips every <if> and the daemon logs nothing, so
-         janino is a runtime dependency of artio-dr-core rather than optional. -->
-    <if condition='isDefined("artio.dr.log.dir")'>
+         daemon with no appender at all. The <condition> element (logback
+         1.5.20+; it precedes the <if> it governs) is logback's own property
+         check, not a Janino expression: logback 1.5 no longer honours
+         <if condition="..."> here (it drops CONSOLE as unreferenced and the
+         daemon logs nothing), and that form needs Janino, which is no longer
+         shipped. -->
+    <condition class="ch.qos.logback.core.boolex.IsPropertyDefinedCondition">
+        <key>artio.dr.log.dir</key>
+    </condition>
+    <if>
         <then>
             <appender name="FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
                 <file>${artio.dr.log.dir}/artio-dr.log</file>

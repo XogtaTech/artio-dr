@@ -564,6 +564,28 @@ artio-drd verify \
 - YARN with a dedicated `artio_dr` queue, for the Spark tier
 - Cross-site link — 10 Gbps recommended above ~200 nodes
 
+## Java dependencies
+
+Versions are pinned once, in the parent POM's `dependencyManagement`.
+
+| Artifact | Carries | Supplied by the cluster (`provided`) |
+|---|---|---|
+| `artio-dr-core-*-all.jar`, the daemon | Hadoop 3.4 client and the edit-log reader (`hadoop-hdfs`), the Hive 3.1 metastore client, Curator/ZooKeeper, Jackson, Logback | Spark, added to the classpath only when Spark dispatch is on |
+| `artio-dr-spark-*-all.jar`, the copy engine | artio-dr-common, Jackson, SnakeYAML | Spark, Scala, Hadoop and the S3A/ABFS connectors |
+
+Both JARs relocate Jackson to `com.xogtatech.artio.dr.shaded.jackson`, so
+their release never meets the older one Spark puts on the classpath.
+`hive-metastore` declares what a metastore server and Hive's SerDes need;
+the daemon is a client, and the parent POM excludes those jars (HBase,
+Tephra, Derby, the YARN ResourceManager, Jetty, ORC, Avro, Arrow) along with
+the Hadoop 2 and log4j 1.2 copies they brought. Hadoop's `reload4j` provides the
+log4j 1 API. Two libraries are held where Hive 3.1's client needs them:
+`libthrift` 0.9.3-1 (its generated Thrift code) and Jackson 1.9.13 (its
+notification-message deserializer).
+
+`mvn dependency:tree -Dscope=runtime -pl artio-dr-core` lists what the
+daemon JAR carries; the shade plugin prints the same set as it builds.
+
 ## Forked dependencies
 
 The Go daemon's HDFS client is a fork. Nothing else in this repository is

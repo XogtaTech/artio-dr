@@ -53,6 +53,15 @@
             <artifactId>hive-metastore</artifactId>
         </dependency>
 
+        <!-- Hive 3.1's JSONMessageFactory, behind MessageFactory.getDeserializer()
+             in ThriftHmsReplayer and GlueSdkReplayer, is written against
+             Jackson 1. hive-metastore reached it only through the HBase and
+             Hadoop 2 jars the parent POM excludes, so it is declared here. -->
+        <dependency>
+            <groupId>org.codehaus.jackson</groupId>
+            <artifactId>jackson-mapper-asl</artifactId>
+        </dependency>
+
         <!-- ZooKeeper via Curator -->
         <dependency>
             <groupId>org.apache.curator</groupId>
@@ -85,15 +94,6 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
-        </dependency>
-        <!-- Evaluates the <if> conditionals in logback.xml. Without it logback
-             skips every conditional block, which would leave the root logger
-             with no appender and the daemon silent. -->
-        <dependency>
-            <groupId>org.codehaus.janino</groupId>
-            <artifactId>janino</artifactId>
-            <version>${janino.version}</version>
-            <scope>runtime</scope>
         </dependency>
 
         <!-- Metrics -->
@@ -221,6 +221,18 @@
                             <shadedArtifactAttached>true</shadedArtifactAttached>
                             <shadedClassifierName>all</shadedClassifierName>
                             <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <!-- Jackson is relocated so the daemon's release never
+                                 meets the older one Spark puts on the classpath
+                                 when Spark dispatch is enabled (Spark's Scala
+                                 module refuses a newer databind). artio-dr-spark
+                                 uses the same package, so the shared
+                                 artio-dr-common classes agree in either JAR. -->
+                            <relocations>
+                                <relocation>
+                                    <pattern>com.fasterxml.jackson</pattern>
+                                    <shadedPattern>com.xogtatech.artio.dr.shaded.jackson</shadedPattern>
+                                </relocation>
+                            </relocations>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
