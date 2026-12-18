@@ -24,8 +24,11 @@ What has run live, outside this repository's test suite:
 
 - **The Iceberg replicator**, against a demonstration lake in September 2026:
   AWS Glue over S3 to GCP BigLake over GCS (eight tables, 34 GB, every
-  snapshot), and Glue over S3 into and out of Databricks Unity Catalog.
-  Details and measurements in
+  snapshot), Glue over S3 into and out of Databricks Unity Catalog, and Glue
+  to and from Apache Polaris on AKS over ADLS Gen2. It ran continuously
+  through the platform demo's business days, keeping the replicas in the
+  other two clouds seconds behind whichever cloud built the day's tables, and
+  reversed direction when the workload moved. Details and measurements in
   [docs/ICEBERG-REPLICATION.md](docs/ICEBERG-REPLICATION.md).
 
 What has run only against containerized fixtures and emulators:
