@@ -39,8 +39,7 @@ The demo's record is artio-ingest's `deploy/platform-demo/GUIDE.md`
 
 Not run live: Snowflake, and the self-hosted REST catalogs Gravitino and
 Nessie, as either side; these are tested against in-process fakes and the
-object-store emulators only. The continuous mode has run for days, not
-months.
+object-store emulators.
 
 ## What it does and does not promise
 
