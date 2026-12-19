@@ -2,6 +2,28 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Changed
+- HMS and Glue replay read Hive 3.1 notification bodies with the daemon's own
+  `HiveNotificationMessages` (Jackson 2 and Thrift's JSON protocol) instead
+  of Hive's `JSONMessageDeserializer`. Jackson 1 (`jackson-mapper-asl`
+  1.9.13, CVE-2019-10202 and CVE-2019-10172, no fixed release) is no longer
+  a dependency or in the daemon JAR. `HiveNotificationMessagesTest` checks the
+  reader against bodies written by Hive 3.1.3's `JSONMessageFactory`, and
+  drives `ThriftHmsReplayer` and `GlueSdkReplayer` through all eight event
+  kinds.
+- `libthrift` 0.13.0 (from 0.9.3-1), clearing CVE-2018-11798 and
+  CVE-2019-0205. It is the newest release Hive 3.1.3's metastore client runs
+  on; it was run against a stock Hive 3.1.3 metastore, plain and
+  Kerberos-authenticated.
+- HMS integration harness (`artio-drd/integration/secure-hadoop/hms-server`):
+  its test metastore's libraries are pinned to maintained releases (Jackson
+  2.21, Netty 4.1.142, Jetty 9.4.58, Log4j 2.25, Guava 33.8, protobuf 3.25,
+  Avro 1.11, ZooKeeper 3.8.6, snappy, commons, Kerby, and others), libthrift
+  0.12.0, and log4j 1.2, Netty 3 and HiveServer2's Jetty runner are excluded.
+  The harness passes as before.
+
 ## v1.2.1
 
 Released with the Go module tag `artio-drd/v1.2.1`.

@@ -18,17 +18,17 @@ import java.util.Objects;
  * <p>Wraps {@code IMetaStoreClient} (Hive's standard interface for HMS Thrift
  * RPCs). Uses {@code RetryingMetaStoreClient} for transient connection recovery.
  *
- * <p><b>What it replays.</b> {@link #invokeHmsCall} deserializes each
- * notification body with Hive's own {@code MessageDeserializer} (compiled
- * against Hive 3.1) and makes the matching metastore call: create and drop
- * database; create, alter and drop table; add, alter and drop partition, with
- * table and partition locations rewritten for the DR side. Replays are
- * idempotent: an object already present, or already absent, is not an error.
- * INSERT and other event kinds carry no metadata change to replay and are
- * skipped. {@code HmsMetadataSinkTest} covers the sink around it with an
- * in-memory replayer; these metastore calls themselves have no unit test and
- * have not been run against a live metastore, so treat HMS replay through this
- * class as unproven until they have.
+ * <p><b>What it replays.</b> {@link #invokeHmsCall} reads each notification
+ * body with {@link HiveNotificationMessages} (Hive 3.1's JSON message format,
+ * read with Jackson 2 and Thrift) and makes the matching metastore call:
+ * create and drop database; create, alter and drop table; add, alter and drop
+ * partition, with table and partition locations rewritten for the DR side.
+ * Replays are idempotent: an object already present, or already absent, is
+ * not an error. INSERT and other event kinds carry no metadata change to
+ * replay and are skipped. {@code HmsMetadataSinkTest} covers the sink around
+ * it with an in-memory replayer; {@code HiveNotificationMessagesTest} drives
+ * these metastore calls with notification bodies written by Hive 3.1.3,
+ * against a recording client.
  */
 public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
 
@@ -86,64 +86,53 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
     }
 
     /**
-     * Per-event Thrift delegation. Parses the event's JSON body using Hive's
-     * message deserializer (version-neutral via the {@link MessageDeserializer}
-     * abstraction), extracts the Thrift objects (Database/Table/Partition),
-     * applies path rewriting, and invokes the appropriate
-     * {@link IMetaStoreClient} method.
-     *
-     * <p><b>Target Hive version:</b> 3.x. The {@code MessageDeserializer} API
-     * is identical across 3.0–3.1 and Hive 4.x retains it under a different
-     * package path. For Hive 2.x support, swap the deserializer import; all
-     * other code works unchanged because the Thrift objects
-     * ({@code Database}, {@code Table}, {@code Partition}) are stable.
+     * Per-event Thrift delegation. Reads the event's JSON body with
+     * {@link HiveNotificationMessages} (the Hive 3.1 JSON message format),
+     * extracts the Thrift objects (Database/Table/Partition), applies path
+     * rewriting, and invokes the appropriate {@link IMetaStoreClient} method.
      */
-    private void invokeHmsCall(IMetaStoreClient c, HmsEvent event, String rewrittenBody) throws Exception {
-        org.apache.hadoop.hive.metastore.messaging.MessageDeserializer des = messageDeserializer();
-
+    void invokeHmsCall(IMetaStoreClient c, HmsEvent event, String rewrittenBody) throws Exception {
         switch (event.getType()) {
             case CREATE_DATABASE: {
-                // Hive 3.1.3 names this getDatabaseObject(); Hive 4 renamed it
-                // to getDatabase(). Compile against 3.x.
                 org.apache.hadoop.hive.metastore.api.Database db =
-                        des.getCreateDatabaseMessage(rewrittenBody).getDatabaseObject();
+                        HiveNotificationMessages.createDatabase(rewrittenBody);
                 rewriteDatabaseLocation(db);
                 c.createDatabase(db);
                 break;
             }
             case DROP_DATABASE: {
-                var msg = des.getDropDatabaseMessage(rewrittenBody);
+                String dbName = HiveNotificationMessages.dropDatabase(rewrittenBody);
                 // cascade=true: drop any orphan tables in the DR DB as well;
                 // deleteData=false: never delete underlying data on DR (the
                 // data deletion is a separate data-plane event that the copy
                 // sink has already applied or will apply).
-                c.dropDatabase(msg.getDB(), /*deleteData*/ false, /*ignoreUnknownDb*/ true, /*cascade*/ true);
+                c.dropDatabase(dbName, /*deleteData*/ false, /*ignoreUnknownDb*/ true, /*cascade*/ true);
                 break;
             }
             case CREATE_TABLE: {
                 org.apache.hadoop.hive.metastore.api.Table t =
-                        des.getCreateTableMessage(rewrittenBody).getTableObj();
+                        HiveNotificationMessages.createTable(rewrittenBody);
                 rewriteTableLocation(t);
                 c.createTable(t);
                 break;
             }
             case ALTER_TABLE: {
-                var msg = des.getAlterTableMessage(rewrittenBody);
-                org.apache.hadoop.hive.metastore.api.Table after = msg.getTableObjAfter();
+                var msg = HiveNotificationMessages.alterTable(rewrittenBody);
+                org.apache.hadoop.hive.metastore.api.Table after = msg.after();
                 rewriteTableLocation(after);
-                c.alter_table(msg.getDB(), msg.getTable(), after);
+                c.alter_table(msg.db(), msg.table(), after);
                 break;
             }
             case DROP_TABLE: {
-                var msg = des.getDropTableMessage(rewrittenBody);
-                c.dropTable(msg.getDB(), msg.getTable(), /*deleteData*/ false, /*ignoreUnknownTable*/ true);
+                var msg = HiveNotificationMessages.dropTable(rewrittenBody);
+                c.dropTable(msg.db(), msg.table(), /*deleteData*/ false, /*ignoreUnknownTable*/ true);
                 break;
             }
             case ADD_PARTITION: {
-                var msg = des.getAddPartitionMessage(rewrittenBody);
+                var msg = HiveNotificationMessages.addPartition(rewrittenBody);
                 java.util.List<org.apache.hadoop.hive.metastore.api.Partition> parts =
                         new java.util.ArrayList<>();
-                for (org.apache.hadoop.hive.metastore.api.Partition p : msg.getPartitionObjs()) {
+                for (org.apache.hadoop.hive.metastore.api.Partition p : msg.partitions()) {
                     rewritePartitionLocation(p);
                     parts.add(p);
                 }
@@ -155,14 +144,14 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                 break;
             }
             case ALTER_PARTITION: {
-                var msg = des.getAlterPartitionMessage(rewrittenBody);
-                org.apache.hadoop.hive.metastore.api.Partition after = msg.getPtnObjAfter();
+                var msg = HiveNotificationMessages.alterPartition(rewrittenBody);
+                org.apache.hadoop.hive.metastore.api.Partition after = msg.after();
                 rewritePartitionLocation(after);
-                c.alter_partition(msg.getDB(), msg.getTable(), after);
+                c.alter_partition(msg.db(), msg.table(), after);
                 break;
             }
             case DROP_PARTITION: {
-                var msg = des.getDropPartitionMessage(rewrittenBody);
+                var msg = HiveNotificationMessages.dropPartition(rewrittenBody);
                 // Resolve partition values in TABLE PARTITION-KEY ORDER, not map
                 // iteration order — Thrift/JSON deserialization does not guarantee
                 // the map preserves key order, and dropPartition takes a positional
@@ -170,7 +159,7 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                 java.util.List<String> partKeyOrder = new java.util.ArrayList<>();
                 try {
                     org.apache.hadoop.hive.metastore.api.Table tbl =
-                            c.getTable(msg.getDB(), msg.getTable());
+                            c.getTable(msg.db(), msg.table());
                     for (org.apache.hadoop.hive.metastore.api.FieldSchema fk : tbl.getPartitionKeys()) {
                         partKeyOrder.add(fk.getName());
                     }
@@ -178,24 +167,24 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                     String fqcn2 = e.getClass().getName();
                     if (fqcn2.endsWith("NoSuchObjectException")) {
                         log.debug("DROP_PARTITION: table {}.{} already absent on DR",
-                                 msg.getDB(), msg.getTable());
+                                 msg.db(), msg.table());
                         break;
                     }
                     throw e;
                 }
-                for (java.util.Map<String, String> partSpec : msg.getPartitions()) {
+                for (java.util.Map<String, String> partSpec : msg.partitions()) {
                     java.util.List<String> orderedValues = new java.util.ArrayList<>(partKeyOrder.size());
                     for (String key : partKeyOrder) {
                         String v = partSpec.get(key);
                         if (v == null) {
                             throw new IllegalStateException(
-                                    "DROP_PARTITION event for " + msg.getDB() + "." + msg.getTable() +
+                                    "DROP_PARTITION event for " + msg.db() + "." + msg.table() +
                                     " is missing value for partition key '" + key + "': " + partSpec);
                         }
                         orderedValues.add(v);
                     }
                     try {
-                        c.dropPartition(msg.getDB(), msg.getTable(),
+                        c.dropPartition(msg.db(), msg.table(),
                                 orderedValues,
                                 /*deleteData*/ false);
                     } catch (Exception e) {
@@ -203,7 +192,7 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                         if (fqcn.endsWith("NoSuchObjectException")) {
                             // Already gone on DR — treat as idempotent
                             log.debug("DROP_PARTITION: {}.{} {} already absent on DR",
-                                     msg.getDB(), msg.getTable(), partSpec);
+                                     msg.db(), msg.table(), partSpec);
                             continue;
                         }
                         throw e;
@@ -217,25 +206,6 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                 // Caller already filtered these out
                 break;
         }
-    }
-
-    /**
-     * Obtain a {@link MessageDeserializer} that matches the HMS server we are
-     * replaying against. Hive 3.x defaults to JSON; Hive 2.x used GzippedJson;
-     * Hive 4.x introduced protobuf.
-     *
-     * <p>We use {@code MessageFactory} to get the default deserializer — that
-     * mirrors what HMS itself uses to produce events, so deserialization is
-     * guaranteed to round-trip.
-     */
-    private org.apache.hadoop.hive.metastore.messaging.MessageDeserializer messageDeserializer() {
-        // MessageFactory.getInstance() is present in Hive 3.x; 4.x renamed it
-        // to MessageEncoder with .getDeserializer() on the encoder. We use the
-        // name resolution that works in 3.x — the code path for 4.x is a
-        // two-line swap when the upgrade happens.
-        return org.apache.hadoop.hive.metastore.messaging.MessageFactory
-                .getInstance()
-                .getDeserializer();
     }
 
     // ── Path rewriting ─────────────────────────────────────────────────────

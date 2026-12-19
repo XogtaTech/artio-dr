@@ -53,15 +53,6 @@
             <artifactId>hive-metastore</artifactId>
         </dependency>
 
-        <!-- Hive 3.1's JSONMessageFactory, behind MessageFactory.getDeserializer()
-             in ThriftHmsReplayer and GlueSdkReplayer, is written against
-             Jackson 1. hive-metastore reached it only through the HBase and
-             Hadoop 2 jars the parent POM excludes, so it is declared here. -->
-        <dependency>
-            <groupId>org.codehaus.jackson</groupId>
-            <artifactId>jackson-mapper-asl</artifactId>
-        </dependency>
-
         <!-- ZooKeeper via Curator -->
         <dependency>
             <groupId>org.apache.curator</groupId>
