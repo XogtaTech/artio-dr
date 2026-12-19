@@ -2,7 +2,14 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.2.1
+
+Released with the Go module tag `artio-drd/v1.2.1`.
+
+### Upgrade notes
+- The daemon JAR no longer bundles the SQL Server JDBC driver. With
+  `audit.mode: SHARED_WITH_HMS` on a SQL Server metastore database, put the
+  driver on the classpath, as for every other database.
 
 ### Changed
 - Java engine dependencies: Hadoop 3.4.3 (from 3.3.6), Spark 3.5.10
