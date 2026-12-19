@@ -28,9 +28,9 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Iceberg 1.3.0 (Cloudera CDP 7.1.9's) on a Hive 3.1 metastore, run by
- * run.sh inside apache/hive:3.1.3 on Java 17 (Hive 3.1.3 and Hadoop 3.1 jars,
- * plus iceberg-hive-runtime 1.3.0).
+ * Iceberg 1.5.2 (Cloudera Base on premises 7.3.1 SP3's) on a Hive 3.1
+ * metastore, run by run.sh inside apache/hive:3.1.3 on Java 17 (Hive 3.1.3
+ * and Hadoop 3.1 jars, plus iceberg-hive-runtime 1.5.2).
  *
  * <p>{@code write <metastore> <warehouse>}: creates {@code lake.events}
  * through HiveCatalog and commits two appends of Parquet files.
