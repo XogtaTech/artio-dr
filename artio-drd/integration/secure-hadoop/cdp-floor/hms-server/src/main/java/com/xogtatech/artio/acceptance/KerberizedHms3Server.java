@@ -111,6 +111,9 @@ public final class KerberizedHms3Server {
         } finally {
             client.close();
         }
+        System.out.println("HMS: Hive " + org.apache.hive.common.util.HiveVersionInfo.getVersion()
+                + " metastore on Hadoop " + org.apache.hadoop.util.VersionInfo.getVersion()
+                + ", Java " + System.getProperty("java.version"));
         System.out.println("HMS_READY");
         System.out.flush();
         new CountDownLatch(1).await(); // the fixture kills this process

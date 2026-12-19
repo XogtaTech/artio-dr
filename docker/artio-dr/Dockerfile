@@ -11,7 +11,6 @@ FROM ubuntu:22.04
 
 # Install runtime dependencies
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-    openjdk-11-jre-headless \
     krb5-user \
     netcat-openbsd \
     curl \
@@ -46,7 +45,6 @@ USER artio-dr
 WORKDIR /opt/artio-dr
 
 ENV PATH="/opt/artio-dr/bin:${PATH}"
-ENV JAVA_HOME=/usr/lib/jvm/java-11-openjdk-amd64
 
 ENTRYPOINT ["/scripts/wait-for-clusters.sh"]
 CMD ["artio-drd", "run", "/etc/artio-dr/artio-dr.yaml"]

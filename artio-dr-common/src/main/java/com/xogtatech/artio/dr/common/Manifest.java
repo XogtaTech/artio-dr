@@ -122,7 +122,7 @@ public final class Manifest {
         this.targetRoot      = targetRoot;
         this.txIdRange       = txIdRange;
         this.emittedAt       = emittedAt == null ? Instant.now() : emittedAt;
-        this.files           = ImmutableLists.copyOf(files);
+        this.files           = files == null ? List.of() : List.copyOf(files);
         this.manifestSha256  = manifestSha256;
     }
 }

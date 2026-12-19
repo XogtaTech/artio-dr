@@ -471,8 +471,8 @@ Maven build, a check that the vendored modules match `go.mod`, the
 metastore compatibility run (see
 [Hive metastore versions](#hive-metastore-versions)), and the platform runs
 in [Supported platforms](#supported-platforms): the copy engine on Spark
-3.3.2 and 3.5.10 (its tests on Java 8, then the daemon dispatching to real
-Spark clusters), ZooKeeper 3.8.1 for both tiers, and the secure cluster at
+3.3.2 and 3.5.10 (its tests against each, then the daemon dispatching to
+real Spark clusters), ZooKeeper 3.8.1 for both tiers, and the secure cluster at
 CDP 7.1.9's floor (`secure-hadoop/run.sh cdp-7.1.9`). The Go job starts three
 object-store emulators first — Azurite, fake-gcs-server and an S3 server
 (versitygw, with the credentials `s3_minio_test.go` uses) — and then re-runs
@@ -489,8 +489,7 @@ GCS, Azure); the emulators stand in for the last.
 
 ## Build
 
-Requires **JDK 17** (the copy engine and `artio-dr-common` are still built as
-Java 8 class files). Hadoop's `UserGroupInformation` calls
+Requires **JDK 17**, the only Java Artio builds for and runs on. Hadoop's `UserGroupInformation` calls
 `Subject.getSubject`, which throws on JDK 24+ since JEP 486 removed the
 Security Manager.
 
@@ -568,7 +567,9 @@ artio-drd verify \
 ## Supported platforms
 
 The floor is what Cloudera CDP 7.1.9 (Private Cloud Base, GA build
-7.1.9.0-387, through SP2) ships; anything newer is supported too. Cloudera's
+7.1.9.0-387, through SP2) ships, on Java 17; anything newer is supported too.
+What Cloudera has deprecated or removed is not supported (see the list after
+the table). Cloudera's
 binaries are not public, so each component is tested against the Apache
 release CDP's is built from, in Docker, by the checks named below; all of
 them run in CI.
@@ -578,11 +579,16 @@ them run in CI.
 | HDFS, KMS | Hadoop 3.1.1 | Hadoop 3.1.4 (the newest 3.1) and 3.4.3; Kerberos, encryption zones, `hadoop.rpc.protection` and `dfs.data.transfer.protection` at `privacy` | `secure-hadoop/run.sh cdp-7.1.9` |
 | Hive Metastore | Hive 3.1.3000 | Hive 3.1.3 (and 4.2.1), plain and Kerberos; on kerberized Hadoop 3.1.4 | `hms-compat/run.sh`, `secure-hadoop/run.sh cdp-7.1.9` |
 | Iceberg on the metastore | Iceberg 1.3.0 | Iceberg 1.3.0 tables in Hive 3.1.3, replicated and read back with Iceberg 1.3.0 | `hms-compat/run.sh` |
-| Spark | 3.3.2; 3.5 from SP2 CHF4 | Spark 3.3.2 with executors on Java 8, 11 and 17; Spark 3.5.10 on Java 8 and 17 | `spark-compat/run.sh` |
+| Spark | 3.3.2; 3.5 from SP2 CHF4 | Spark 3.3.2 and 3.5.10, driver and executors on Java 17 | `spark-compat/run.sh` |
 | ZooKeeper | 3.8.1 | ZooKeeper 3.8.1, both tiers | CI `zk-compat` |
-| JDK | 8 (8u232+), 11, 17 | as below | |
+| JDK | 8, 11, 17 | 17 only: every daemon, client, executor, metastore and Hadoop server in these checks runs on Java 17 | all of the above |
 
-Where each part runs, and on which Java:
+Not supported, because Cloudera has deprecated or removed them: Java 8 and
+11 (Cloudera 7.3 dropped both), Spark 2, Python below 3.11 (artio-dr runs no
+Python on cluster hosts), RHEL 7.9, and PostgreSQL below 14 (for any
+PostgreSQL that backs a metastore or DR's audit database).
+
+Where each part runs (all on Java 17):
 
 - **The Java daemon** (`artio-dr-core-*-all.jar`) runs in its own JVM on an
   edge node, on Java 17, which CDP 7.1.9 supports; nothing loads it into a
@@ -591,11 +597,12 @@ Where each part runs, and on which Java:
   run on Java 17, with the `--add-opens` flags `spark-submit` adds (listed in
   `docker/test/Dockerfile.daemon`).
 - **The copy engine** (`artio-dr-spark-*-all.jar`, with `artio-dr-common`) runs
-  inside the cluster's Spark executors, on whatever Java the NodeManagers
-  run. It is compiled against Spark 3.3.2 and Scala 2.12.15 as `provided`, to
-  Java 8 class files and Java 8's class library, and the tasks it receives
-  serialize to forms Java 8 reads. Name it in the daemon's Spark conf
-  (`spark.jars`) so the executors load it.
+  inside the cluster's Spark executors, which must run Java 17. It is
+  compiled against Spark 3.3.2 and Scala 2.12.15 as `provided` and against
+  Java 17's class library (`--release 17`); `artio-dr-common` is Java 17
+  class files, and the Scala classes are the class files Scala 2.12 always
+  writes (version 52), which Java 17 loads. Name it in the daemon's Spark
+  conf (`spark.jars`) so the executors load it.
 - **The Go daemon** (`artio-drd`) is a static binary with its own HDFS, KMS
   and metastore clients; it needs no Java.
 - **The Hadoop and metastore clients in the daemon JAR** are Hadoop 3.4.3's
@@ -622,7 +629,7 @@ the same value.
   releases; see [Hive metastore versions](#hive-metastore-versions)
 - ZooKeeper 3.8.1 or newer (an existing Hadoop ensemble is fine)
 - Spark 3.3.2 or 3.5 on YARN, with a dedicated `artio_dr` queue, for the
-  Spark tier; executors on Java 8, 11 or 17
+  Spark tier; executors on Java 17
 - Cross-site link — 10 Gbps recommended above ~200 nodes
 
 ## Java dependencies

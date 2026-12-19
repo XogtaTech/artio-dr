@@ -17,10 +17,9 @@
     <description>Bounded-window Spark Structured Streaming copy engine (Scala)</description>
 
     <properties>
-        <!-- Runs inside the customer's Spark executors: Java 8 bytecode and
-             Java 8's class library (-release 8), Cloudera CDP 7.1.9's floor.
-             scala.version (the parent's) is the Scala that Spark 3.3.2 ships. -->
-        <java.release>8</java.release>
+        <!-- scala.version (the parent's) is the Scala that Spark 3.3.2 ships.
+             Java 17 bytecode and class library, like the rest of the build:
+             the executors run Java 17. -->
         <scala.plugin.version>4.8.1</scala.plugin.version>
     </properties>
 
