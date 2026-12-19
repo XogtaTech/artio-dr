@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.2.2
 
 ### Changed
 - HMS and Glue replay read Hive 3.1 notification bodies with the daemon's own
