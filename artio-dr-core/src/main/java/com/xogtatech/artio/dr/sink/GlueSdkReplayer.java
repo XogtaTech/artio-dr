@@ -8,8 +8,6 @@ import org.apache.hadoop.hive.metastore.api.Database;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.Partition;
 import org.apache.hadoop.hive.metastore.api.Table;
-import org.apache.hadoop.hive.metastore.messaging.MessageDeserializer;
-import org.apache.hadoop.hive.metastore.messaging.MessageFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.regions.Region;
@@ -65,7 +63,6 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
 
     private final GlueClient          glue;
     private final String              catalogId;    // null → caller's default AWS account
-    private final MessageDeserializer deserializer;
 
     /** Build a replayer targeting the given region, using the SDK default credentials chain. */
     public GlueSdkReplayer(String region, String catalogId) {
@@ -116,7 +113,6 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
     public GlueSdkReplayer(GlueClient glue, String catalogId) {
         this.glue         = Objects.requireNonNull(glue);
         this.catalogId    = catalogId;   // nullable
-        this.deserializer = MessageFactory.getInstance().getDeserializer();
         log.info("GlueSdkReplayer initialized (catalogId={})", catalogId);
     }
 
@@ -125,10 +121,7 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
         try {
             switch (event.getType()) {
                 case CREATE_DATABASE: {
-                    // Hive 3.1.3 names this getDatabaseObject(); Hive 4 renamed
-                    // it to getDatabase(). Compile against 3.x — the 4.x rename
-                    // is a two-line swap documented in HMS_COMPATIBILITY.md.
-                    Database db = deserializer.getCreateDatabaseMessage(rewrittenBody).getDatabaseObject();
+                    Database db = HiveNotificationMessages.createDatabase(rewrittenBody);
                     CreateDatabaseRequest.Builder req = CreateDatabaseRequest.builder()
                             .databaseInput(toDatabaseInput(db));
                     if (catalogId != null) req.catalogId(catalogId);
@@ -136,15 +129,14 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
                     break;
                 }
                 case DROP_DATABASE: {
-                    var msg = deserializer.getDropDatabaseMessage(rewrittenBody);
                     DeleteDatabaseRequest.Builder req = DeleteDatabaseRequest.builder()
-                            .name(msg.getDB());
+                            .name(HiveNotificationMessages.dropDatabase(rewrittenBody));
                     if (catalogId != null) req.catalogId(catalogId);
                     glue.deleteDatabase(req.build());
                     break;
                 }
                 case CREATE_TABLE: {
-                    Table t = deserializer.getCreateTableMessage(rewrittenBody).getTableObj();
+                    Table t = HiveNotificationMessages.createTable(rewrittenBody);
                     CreateTableRequest.Builder req = CreateTableRequest.builder()
                             .databaseName(t.getDbName())
                             .tableInput(toTableInput(t));
@@ -153,33 +145,33 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
                     break;
                 }
                 case ALTER_TABLE: {
-                    var msg = deserializer.getAlterTableMessage(rewrittenBody);
-                    Table after = msg.getTableObjAfter();
+                    var msg = HiveNotificationMessages.alterTable(rewrittenBody);
+                    Table after = msg.after();
                     UpdateTableRequest.Builder req = UpdateTableRequest.builder()
-                            .databaseName(msg.getDB())
+                            .databaseName(msg.db())
                             .tableInput(toTableInput(after));
                     if (catalogId != null) req.catalogId(catalogId);
                     glue.updateTable(req.build());
                     break;
                 }
                 case DROP_TABLE: {
-                    var msg = deserializer.getDropTableMessage(rewrittenBody);
+                    var msg = HiveNotificationMessages.dropTable(rewrittenBody);
                     DeleteTableRequest.Builder req = DeleteTableRequest.builder()
-                            .databaseName(msg.getDB())
-                            .name(msg.getTable());
+                            .databaseName(msg.db())
+                            .name(msg.table());
                     if (catalogId != null) req.catalogId(catalogId);
                     glue.deleteTable(req.build());
                     break;
                 }
                 case ADD_PARTITION: {
-                    var msg = deserializer.getAddPartitionMessage(rewrittenBody);
+                    var msg = HiveNotificationMessages.addPartition(rewrittenBody);
                     List<PartitionInput> inputs = new ArrayList<>();
-                    for (Partition p : msg.getPartitionObjs()) {
+                    for (Partition p : msg.partitions()) {
                         inputs.add(toPartitionInput(p));
                     }
                     BatchCreatePartitionRequest.Builder req = BatchCreatePartitionRequest.builder()
-                            .databaseName(msg.getDB())
-                            .tableName(msg.getTable())
+                            .databaseName(msg.db())
+                            .tableName(msg.table())
                             .partitionInputList(inputs);
                     if (catalogId != null) req.catalogId(catalogId);
                     var resp = glue.batchCreatePartition(req.build());
@@ -198,11 +190,11 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
                     break;
                 }
                 case ALTER_PARTITION: {
-                    var msg = deserializer.getAlterPartitionMessage(rewrittenBody);
-                    Partition after = msg.getPtnObjAfter();
+                    var msg = HiveNotificationMessages.alterPartition(rewrittenBody);
+                    Partition after = msg.after();
                     UpdatePartitionRequest.Builder req = UpdatePartitionRequest.builder()
-                            .databaseName(msg.getDB())
-                            .tableName(msg.getTable())
+                            .databaseName(msg.db())
+                            .tableName(msg.table())
                             .partitionValueList(after.getValues())
                             .partitionInput(toPartitionInput(after));
                     if (catalogId != null) req.catalogId(catalogId);
@@ -210,18 +202,18 @@ public final class GlueSdkReplayer implements GlueMetadataSink.GlueReplayer {
                     break;
                 }
                 case DROP_PARTITION: {
-                    var msg = deserializer.getDropPartitionMessage(rewrittenBody);
-                    for (Map<String, String> partSpec : msg.getPartitions()) {
+                    var msg = HiveNotificationMessages.dropPartition(rewrittenBody);
+                    for (Map<String, String> partSpec : msg.partitions()) {
                         try {
                             DeletePartitionRequest.Builder req = DeletePartitionRequest.builder()
-                                    .databaseName(msg.getDB())
-                                    .tableName(msg.getTable())
+                                    .databaseName(msg.db())
+                                    .tableName(msg.table())
                                     .partitionValues(new ArrayList<>(partSpec.values()));
                             if (catalogId != null) req.catalogId(catalogId);
                             glue.deletePartition(req.build());
                         } catch (EntityNotFoundException e) {
                             log.debug("DROP_PARTITION on Glue: {}.{} {} already absent",
-                                     msg.getDB(), msg.getTable(), partSpec);
+                                     msg.db(), msg.table(), partSpec);
                         }
                     }
                     break;

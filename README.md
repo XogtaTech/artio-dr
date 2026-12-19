@@ -579,9 +579,11 @@ their release never meets the older one Spark puts on the classpath.
 the daemon is a client, and the parent POM excludes those jars (HBase,
 Tephra, Derby, the YARN ResourceManager, Jetty, ORC, Avro, Arrow) along with
 the Hadoop 2 and log4j 1.2 copies they brought. Hadoop's `reload4j` provides the
-log4j 1 API. Two libraries are held where Hive 3.1's client needs them:
-`libthrift` 0.9.3-1 (its generated Thrift code) and Jackson 1.9.13 (its
-notification-message deserializer).
+log4j 1 API. `libthrift` is held at 0.13.0, the newest release Hive 3.1's
+compiled metastore client (including its Kerberos SASL transport) runs on.
+Notification bodies are read by the daemon's own `HiveNotificationMessages`
+(Jackson 2 and Thrift's JSON protocol), so Hive's Jackson 1 deserializer and
+Jackson 1 itself are not shipped.
 
 `mvn dependency:tree -Dscope=runtime -pl artio-dr-core` lists what the
 daemon JAR carries; the shade plugin prints the same set as it builds.
