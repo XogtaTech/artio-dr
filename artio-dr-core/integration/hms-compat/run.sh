@@ -162,22 +162,22 @@ docker cp "$stage/check" "$run-check:/check"
 docker start -a "$run-check" 2>&1 | tee "$stage/check.log" | grep -E '^(source|REPLAY|READ|HMS_COMPAT|Exception|Caused by|java\.|\s+at com\.xogtatech)'
 grep -q '^HMS_COMPAT=PASS' "$stage/check.log"
 
-# Iceberg 1.3.0 tables on the Hive 3.1 metastore (Cloudera CDP 7.1.9's
-# releases). Iceberg writes lake.events through HiveCatalog on the source
+# Iceberg 1.5.2 tables on the Hive 3.1 metastore (the releases of Cloudera
+# Base on premises 7.3.1 SP3). Iceberg writes lake.events through HiveCatalog on the source
 # metastore, from one container (the primary site's filesystem). DR's copy
 # is the table's directory, byte for byte, into another container (the DR
 # site's filesystem, same path); DR's metastore path replays the source's
-# events into the DR metastore; Iceberg 1.3.0 then reads every row there.
+# events into the DR metastore; Iceberg 1.5.2 then reads every row there.
 case " $releases " in *" 3.1.3 "*) ;; *) exit 0 ;; esac
 hive3="$(hive_image 3.1.3)"
 mkdir -p "$stage/ice/classes" "$stage/lib"
-mvn -B -ntp -q dependency:copy -Dartifact=org.apache.iceberg:iceberg-hive-runtime:1.3.0 -DoutputDirectory="$stage/ice"
+mvn -B -ntp -q dependency:copy -Dartifact=org.apache.iceberg:iceberg-hive-runtime:1.5.2 -DoutputDirectory="$stage/ice"
 mvn -B -ntp -q dependency:copy -Dartifact=org.apache.hadoop:hadoop-common:3.1.4 -DoutputDirectory="$stage/lib"
 "${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 17 -nowarn -d "$stage/ice/classes" \
-    -cp "$stage/ice/iceberg-hive-runtime-1.3.0.jar:$stage/lib/hadoop-common-3.1.4.jar" "$here/iceberg/IcebergTableCheck.java"
+    -cp "$stage/ice/iceberg-hive-runtime-1.5.2.jar:$stage/lib/hadoop-common-3.1.4.jar" "$here/iceberg/IcebergTableCheck.java"
 "${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 17 -nowarn -d "$stage/check/classes" -cp "$stage/check/dr.jar" \
     "$here/iceberg/IcebergReplay.java"
-ice_cp="/ice/classes:/ice/iceberg-hive-runtime-1.3.0.jar:/opt/hive/lib/*:/opt/hadoop/share/hadoop/common/*:/opt/hadoop/share/hadoop/common/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/mapreduce/*"
+ice_cp="/ice/classes:/ice/iceberg-hive-runtime-1.5.2.jar:/opt/hive/lib/*:/opt/hadoop/share/hadoop/common/*:/opt/hadoop/share/hadoop/common/lib/*:/opt/hadoop/share/hadoop/hdfs/*:/opt/hadoop/share/hadoop/mapreduce/*"
 iceberg() { # name, args...
     local name=$1; shift
     docker create --name "$run-$name" --label "$run" --network "$run" --entrypoint java "$hive3" \
@@ -204,4 +204,4 @@ iceberg ice-dr read thrift://hms313d:9083 150 11175
 docker cp "$stage/ice-copy" "$run-ice-dr:/tmp/ice"
 docker start -a "$run-ice-dr" 2>&1 | tee "$stage/ice-dr.log" | grep -E '^ICEBERG|Exception|Caused by|AssertionError'
 grep -q '^ICEBERG_READ=PASS' "$stage/ice-dr.log"
-echo "ICEBERG_COMPAT=PASS iceberg 1.3.0 on hive 3.1.3: written on the primary, replicated, read on DR"
+echo "ICEBERG_COMPAT=PASS iceberg 1.5.2 on hive 3.1.3: written on the primary, replicated, read on DR"

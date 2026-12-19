@@ -3,7 +3,7 @@
  * (Copyright The Apache Software Foundation, Apache License 2.0; a copy is in
  * licenses/Apache-2.0.txt at the repository root), changed in freeDB only,
  * which on Java 9+ fails with NoSuchMethodError in 3.1.4. Hadoop fixed it
- * in 3.2 (HADOOP-12760) and Cloudera CDP 7.1.9's Hadoop 3.1.1 carries the
+ * in 3.2 (HADOOP-12760) and Cloudera's Hadoop 3.1.1 carries the
  * fix; this backport stands in for it in the CDP-floor fixture's
  * in-process client, ahead of hadoop-common on the fixture's classpath.
  * See NOTICE.

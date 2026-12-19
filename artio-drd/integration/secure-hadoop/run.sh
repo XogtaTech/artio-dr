@@ -8,22 +8,23 @@ set -euo pipefail
 # with a COPY error that reads like a missing source file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-# No argument: Hive 4.2.1 on Hadoop 3.4.3. "cdp-7.1.9": Cloudera CDP 7.1.9's
-# floor, Hadoop 3.1.4 and Hive 3.1.3 on Java 17, at the privacy protection
-# CDP clusters run (hadoop.rpc.protection and dfs.data.transfer.protection),
+# No argument: Hive 4.2.1 on Hadoop 3.4.3. "cdp-floor": the Hadoop 3.1 and
+# Hive 3.1 of Cloudera Base on premises 7.3.1 SP3 (Hadoop 3.1.1, Hive
+# 3.1.3000), as Apache's Hadoop 3.1.4 and Hive 3.1.3 on Java 17, at the
+# privacy protection Cloudera clusters run (hadoop.rpc.protection and dfs.data.transfer.protection),
 # with the Java daemon JAR's clients checked alongside the Go client.
 case "${1:-}" in
   "")
     image="artio-dr-secure-hadoop:hive4.2-hadoop3.4.3"
     dockerfile="$root/artio-drd/integration/secure-hadoop/Dockerfile"
     ;;
-  cdp-7.1.9)
-    image="artio-dr-secure-hadoop:cdp-7.1.9-hive3.1.3-hadoop3.1.4"
+  cdp-floor)
+    image="artio-dr-secure-hadoop:cdp-floor-hive3.1.3-hadoop3.1.4"
     dockerfile="$root/artio-drd/integration/secure-hadoop/cdp-floor/Dockerfile"
     ARTIO_QOP=${ARTIO_QOP:-privacy}
     ;;
   *)
-    echo "usage: $0 [cdp-7.1.9]" >&2
+    echo "usage: $0 [cdp-floor]" >&2
     exit 2
     ;;
 esac

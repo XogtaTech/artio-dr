@@ -47,7 +47,7 @@ Environment="JAVA_OPTS=-Xms2g -Xmx4g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 \
   -Dartio.dr.log.level=INFO"
 
 # Spark dispatch: the daemon is a client-mode Spark driver and needs the
-# cluster's Spark jars and the copy engine on its classpath, e.g. on CDP 7.1.9
+# cluster's Spark jars and the copy engine on its classpath, e.g. on Cloudera Base 7.3.1
 #   SPARK_CLASSPATH=:/opt/artio-dr/artio-dr-spark-0.1.0-all.jar:/opt/cloudera/parcels/CDH/lib/spark3/jars/*
 # (leading colon; the java launcher expands the trailing *), and the module
 # flags Spark needs on Java 17, which spark-submit would otherwise add.
@@ -62,8 +62,9 @@ Environment="SPARK_OPENS=--add-opens=java.base/java.lang=ALL-UNNAMED \
   --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED \
   --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
 
-# Java 17. On an edge node whose default java is 8 or 11 (both allowed on
-# CDP 7.1.9), point this at the JDK 17 install instead of /usr/bin/java.
+# Java 17, the only Java Cloudera Base 7.3.1 SP3 supports. If an edge node's
+# default java is another release, point this at the JDK 17 install instead
+# of /usr/bin/java.
 ExecStart=/usr/bin/java $JAVA_OPTS $SPARK_OPENS \
     -cp ${HADOOP_CONF_DIR}:/opt/artio-dr/artio-dr-core-0.1.0-all.jar${SPARK_CLASSPATH} \
     com.xogtatech.artio.dr.daemon.ArtioDrDaemon \

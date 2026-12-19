@@ -1,8 +1,9 @@
-# The secure acceptance run at Cloudera CDP 7.1.9's floor: Hadoop 3.1.4
-# (NameNode, DataNode, KMS, KDC) and a kerberized Hive 3.1.3 metastore, on
-# Java 17 as CDP 7.1.9 runs them; against them, artio-drd's Go client and the
-# Java daemon JAR's clients (Hadoop 3.4.3, Hive 4.1 metastore client), also on
-# Java 17. Built from the repository root by ../run.sh cdp-7.1.9.
+# The secure acceptance run at the Hadoop 3.1 and Hive 3.1 of Cloudera Base on
+# premises 7.3.1 SP3: Hadoop 3.1.4 (NameNode, DataNode, KMS, KDC) and a
+# kerberized Hive 3.1.3 metastore, on Java 17 as Cloudera runs them; against
+# them, artio-drd's Go client and the Java daemon JAR's clients (Hadoop 3.4.3,
+# Hive 4.1 metastore client), also on Java 17. Built from the repository root
+# by ../run.sh cdp-floor.
 FROM golang:1.26.11-bookworm AS go-builder
 
 WORKDIR /src/artio-drd

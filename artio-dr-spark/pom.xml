@@ -17,7 +17,7 @@
     <description>Bounded-window Spark Structured Streaming copy engine (Scala)</description>
 
     <properties>
-        <!-- scala.version (the parent's) is the Scala that Spark 3.3.2 ships.
+        <!-- scala.version (the parent's) is the Scala that Spark 3.5.4 ships.
              Java 17 bytecode and class library, like the rest of the build:
              the executors run Java 17. -->
         <scala.plugin.version>4.8.1</scala.plugin.version>
@@ -52,8 +52,8 @@
             <scope>provided</scope>
             <exclusions>
                 <!-- ZooKeeper, held at the parent's 3.8 release, brings
-                     Logback; Spark logs through Log4j 2, and Spark 3.3's
-                     SLF4J 1 binding would lose to Logback's SLF4J 2 one. -->
+                     Logback; Spark logs through Log4j 2, and Logback's SLF4J
+                     provider would compete with Spark's own binding. -->
                 <exclusion>
                     <groupId>ch.qos.logback</groupId>
                     <artifactId>*</artifactId>

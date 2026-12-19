@@ -11,7 +11,7 @@ import java.util.UUID;
  * The ZooKeeper a ZK test runs against: an in-process {@link TestingServer},
  * or, when the system property {@code artio.zk.connect} names one, a real
  * ensemble (CI's ZooKeeper compatibility job points it at the release
- * Cloudera CDP 7.1.9 ships). On a shared ensemble each instance gets its
+ * Cloudera Base on premises 7.3.1 SP3 ships). On a shared ensemble each instance gets its
  * own namespace, so tests never see each other's nodes.
  */
 public final class ZkTestEnsemble implements AutoCloseable {

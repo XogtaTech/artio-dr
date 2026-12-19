@@ -9,17 +9,17 @@
 # checks every file arrived byte-identical. Everything it starts or builds is
 # removed on exit.
 #
-#   SPARK_MATRIX="3.3.2:17" artio-dr-spark/integration/spark-compat/run.sh
+#   SPARK_MATRIX="3.5.4:17" artio-dr-spark/integration/spark-compat/run.sh
 #
-# Each entry is <spark release>:<executor Java>. The default covers Cloudera
-# CDP 7.1.9's Spark 3.3.2 and Spark 3.5 (CDP 7.1.9 SP2 CHF4 and later), both
+# Each entry is <spark release>:<executor Java>. The default covers the Spark
+# of Cloudera Base on premises 7.3.1 SP3 (3.5.4) and of 7.3.5 (3.5.8), both
 # on Java 17, the only Java Artio supports. Needs Docker and a JDK 17+ (javac); builds
 # the JARs if they are missing.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-matrix=${SPARK_MATRIX:-"3.3.2:17 3.5.10:17"}
+matrix=${SPARK_MATRIX:-"3.5.4:17 3.5.8:17"}
 run="artio-dr-sparkcompat-$$"
 stage="$(mktemp -d)"
 images=()
@@ -42,12 +42,7 @@ cleanup() {
 trap cleanup EXIT
 
 # The Spark distribution of each release: Apache's own images.
-spark_image() {
-    case "$1" in
-    3.3.*) echo "apache/spark:v$1" ;;
-    *) echo "apache/spark:$1-scala2.12-java17-ubuntu" ;;
-    esac
-}
+spark_image() { echo "apache/spark:$1-scala2.12-java17-ubuntu"; }
 
 core=$(ls "$root"/artio-dr-core/target/artio-dr-core-*-all.jar 2>/dev/null | sed -n 1p || true)
 engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar 2>/dev/null | sed -n 1p || true)
@@ -59,7 +54,7 @@ fi
 
 # The engine JAR's Java classes (artio-dr-common) are Java 17 class files
 # (61). Its Scala classes are compiled against Java 17's class library
-# (-release 17); Scala 2.12, the Scala of Spark 3.3 and 3.5, writes class
+# (-release 17); Scala 2.12, the Scala of Spark 3.5, writes class
 # file 52 whatever the target.
 classfile_major() {
     unzip -p "$engine" "$1" > "$stage/probe.class"

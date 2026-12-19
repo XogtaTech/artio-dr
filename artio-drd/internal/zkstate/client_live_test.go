@@ -12,7 +12,7 @@ import (
 
 // TestLiveEnsemble runs the client against a real ZooKeeper named by
 // ARTIO_ZK_ADDR (CI's ZooKeeper compatibility job starts the release
-// Cloudera CDP 7.1.9 ships, 3.8.1); without it the test skips. Two daemons
+// Cloudera Base on premises 7.3.1 SP3 ships, 3.8.1); without it the test skips. Two daemons
 // elect one leader, the leader's watermarks are read back by the other,
 // leadership passes when the leader leaves, and a digest-authenticated
 // session's nodes are closed to an unauthenticated one.
