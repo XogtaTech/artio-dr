@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xogtatech.artio.dr.hms.NotificationBodies;
 import org.apache.hadoop.hive.metastore.api.Database;
 import org.apache.hadoop.hive.metastore.api.Partition;
 import org.apache.hadoop.hive.metastore.api.Table;
@@ -22,20 +23,20 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Reads the bodies of Hive 3.1 metastore notifications: the JSON that
- * {@code DbNotificationListener} writes through Hive's
- * {@code JSONMessageFactory}.
+ * Reads the bodies of Hive metastore notifications: the JSON that
+ * {@code DbNotificationListener} writes through Hive 3.1's
+ * {@code JSONMessageFactory} and Hive 4's {@code JSONMessageEncoder} and
+ * {@code GzipJSONMessageEncoder}.
  *
- * <p>Hive's own reader ({@code JSONMessageDeserializer}) binds the envelope
- * with Jackson 1 ({@code org.codehaus.jackson}), which is unmaintained and
- * carries unfixed advisories. This class reads the same envelope with
- * Jackson 2 and decodes the embedded metastore objects exactly as Hive does:
- * each {@code *Json} field is a Thrift {@code TJSONProtocol} string, read
- * with {@link TDeserializer}. Unknown envelope fields are ignored, as Hive's
- * mapper does, and partition specs keep their JSON key order.
+ * <p>The envelope is read with Jackson 2, and the embedded metastore objects
+ * are decoded exactly as Hive does: each {@code *Json} field is a Thrift
+ * {@code TJSONProtocol} string, read with {@link TDeserializer}. Unknown
+ * envelope fields (Hive 4 adds several) are ignored, as Hive's mapper does,
+ * and partition specs keep their JSON key order. A gzip body is inflated
+ * first ({@link NotificationBodies}).
  *
  * <p>{@code HiveNotificationMessagesTest} checks it against bodies produced by
- * Hive 3.1.3's {@code JSONMessageFactory}.
+ * Hive 3.1.3's {@code JSONMessageFactory} and by Hive 4.1.0's two encoders.
  */
 final class HiveNotificationMessages {
 
@@ -130,7 +131,7 @@ final class HiveNotificationMessages {
         }
         JsonNode n;
         try {
-            n = MAPPER.readTree(body);
+            n = MAPPER.readTree(NotificationBodies.json(null, body));
         } catch (Exception e) {
             throw new IllegalArgumentException("Could not read " + kind + " message", e);
         }

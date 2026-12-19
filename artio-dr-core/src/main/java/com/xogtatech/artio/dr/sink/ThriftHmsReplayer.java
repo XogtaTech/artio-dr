@@ -4,9 +4,7 @@
 package com.xogtatech.artio.dr.sink;
 
 import com.xogtatech.artio.dr.common.HmsEvent;
-import org.apache.hadoop.hive.conf.HiveConf;
-import org.apache.hadoop.hive.metastore.IMetaStoreClient;
-import org.apache.hadoop.hive.metastore.RetryingMetaStoreClient;
+import com.xogtatech.artio.dr.hms.HmsClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -15,29 +13,30 @@ import java.util.Objects;
 /**
  * Thrift-backed {@link HmsMetadataSink.HmsReplayer}.
  *
- * <p>Wraps {@code IMetaStoreClient} (Hive's standard interface for HMS Thrift
- * RPCs). Uses {@code RetryingMetaStoreClient} for transient connection recovery.
+ * <p>Talks to the target metastore through {@link HmsClient}: Hive 4's
+ * metastore client, held to RPCs that Hive 3.1 and Hive 4 metastores both
+ * serve, wrapped in {@code RetryingMetaStoreClient} for transient connection
+ * recovery and Kerberos re-login.
  *
  * <p><b>What it replays.</b> {@link #invokeHmsCall} reads each notification
- * body with {@link HiveNotificationMessages} (Hive 3.1's JSON message format,
- * read with Jackson 2 and Thrift) and makes the matching metastore call:
+ * body with {@link HiveNotificationMessages} (Hive 3.1 and Hive 4 JSON
+ * message formats) and makes the matching metastore call:
  * create and drop database; create, alter and drop table; add, alter and drop
  * partition, with table and partition locations rewritten for the DR side.
  * Replays are idempotent: an object already present, or already absent, is
  * not an error. INSERT and other event kinds carry no metadata change to
  * replay and are skipped. {@code HmsMetadataSinkTest} covers the sink around
  * it with an in-memory replayer; {@code HiveNotificationMessagesTest} drives
- * these metastore calls with notification bodies written by Hive 3.1.3,
- * against a recording client.
+ * these metastore calls with notification bodies written by Hive 3.1.3 and
+ * Hive 4.1.0, against a recording client.
  */
 public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
 
     private static final Logger log = LoggerFactory.getLogger(ThriftHmsReplayer.class);
 
     private final String   hmsUri;
-    private final HiveConf hiveConf;
     private final LocationRewrite locationRewrite;   // null disables deep rewriting
-    private volatile IMetaStoreClient client;
+    private volatile HmsClient client;
 
     public ThriftHmsReplayer(String hmsUri) {
         this(hmsUri, (LocationRewrite) null);
@@ -57,14 +56,12 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
      */
     public ThriftHmsReplayer(String hmsUri, LocationRewrite locationRewrite) {
         this.hmsUri = Objects.requireNonNull(hmsUri);
-        this.hiveConf = new HiveConf();
-        this.hiveConf.setVar(HiveConf.ConfVars.METASTOREURIS, hmsUri);
         this.locationRewrite = locationRewrite;
     }
 
     @Override
     public synchronized void apply(HmsEvent event, String rewrittenBody) throws Exception {
-        IMetaStoreClient c = ensureClient();
+        HmsClient c = ensureClient();
         try {
             invokeHmsCall(c, event, rewrittenBody);
         } catch (Exception e) {
@@ -87,11 +84,11 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
 
     /**
      * Per-event Thrift delegation. Reads the event's JSON body with
-     * {@link HiveNotificationMessages} (the Hive 3.1 JSON message format),
-     * extracts the Thrift objects (Database/Table/Partition), applies path
-     * rewriting, and invokes the appropriate {@link IMetaStoreClient} method.
+     * {@link HiveNotificationMessages}, extracts the Thrift objects
+     * (Database/Table/Partition), applies path rewriting, and invokes the
+     * matching {@link HmsClient} method.
      */
-    void invokeHmsCall(IMetaStoreClient c, HmsEvent event, String rewrittenBody) throws Exception {
+    void invokeHmsCall(HmsClient c, HmsEvent event, String rewrittenBody) throws Exception {
         switch (event.getType()) {
             case CREATE_DATABASE: {
                 org.apache.hadoop.hive.metastore.api.Database db =
@@ -120,7 +117,7 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                 var msg = HiveNotificationMessages.alterTable(rewrittenBody);
                 org.apache.hadoop.hive.metastore.api.Table after = msg.after();
                 rewriteTableLocation(after);
-                c.alter_table(msg.db(), msg.table(), after);
+                c.alterTable(msg.db(), msg.table(), after);
                 break;
             }
             case DROP_TABLE: {
@@ -140,14 +137,14 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
                 // ifNotExists=true makes this idempotent — we won't throw on
                 // partitions that already exist on DR (idempotency handled at
                 // this lower level instead of via HmsMetadataSink's swallow).
-                c.add_partitions(parts, /*ifNotExists*/ true, /*needResult*/ false);
+                c.addPartitions(parts, /*ifNotExists*/ true);
                 break;
             }
             case ALTER_PARTITION: {
                 var msg = HiveNotificationMessages.alterPartition(rewrittenBody);
                 org.apache.hadoop.hive.metastore.api.Partition after = msg.after();
                 rewritePartitionLocation(after);
-                c.alter_partition(msg.db(), msg.table(), after);
+                c.alterPartition(msg.db(), msg.table(), after);
                 break;
             }
             case DROP_PARTITION: {
@@ -217,24 +214,9 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
         if (db.isSetLocationUri()) {
             db.setLocationUri(rewritePath(db.getLocationUri()));
         }
-        // managedLocationUri exists only in Hive 4+; Hive 3.1.3 (our
-        // compile-time dependency) has no such field. Rewrite reflectively so
-        // the same binary works on both — absent on Hive 3 is a no-op.
-        try {
-            java.lang.reflect.Method isSet = db.getClass().getMethod("isSetManagedLocationUri");
-            if ((Boolean) isSet.invoke(db)) {
-                java.lang.reflect.Method get = db.getClass().getMethod("getManagedLocationUri");
-                String uri = (String) get.invoke(db);
-                if (uri != null) {
-                    java.lang.reflect.Method set = db.getClass().getMethod(
-                            "setManagedLocationUri", String.class);
-                    set.invoke(db, rewritePath(uri));
-                }
-            }
-        } catch (NoSuchMethodException ignored) {
-            // Hive 3 — no managed location concept
-        } catch (ReflectiveOperationException e) {
-            log.warn("Failed to rewrite managedLocationUri for database {}", db.getName(), e);
+        // managedLocationUri: Hive 4 only; a Hive 3.1 event never sets it.
+        if (db.isSetManagedLocationUri()) {
+            db.setManagedLocationUri(rewritePath(db.getManagedLocationUri()));
         }
     }
 
@@ -265,10 +247,10 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
         return locationRewrite.rewriteLocation(path);
     }
 
-    private synchronized IMetaStoreClient ensureClient() throws Exception {
+    private synchronized HmsClient ensureClient() throws Exception {
         if (client != null) return client;
         log.info("Opening HMS client to {}", hmsUri);
-        client = RetryingMetaStoreClient.getProxy(hiveConf, false);
+        client = HmsClient.connect(hmsUri);
         return client;
     }
 

@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Isolated classpath for the kerberized test metastore. Hive 3.1.3 and
-  Hadoop 3.4.1 disagree about guava/protobuf in one JVM, so the HMS never
-  shares a classpath with the MiniDFS fixture: it runs as a forked process
-  whose -cp is exactly this module's dependencies.
+  Isolated classpath for the kerberized test metastore: Hive 4.2's standalone
+  metastore server on Hadoop 3.4. The HMS never shares a classpath with the
+  MiniDFS fixture: it runs as a forked process whose -cp is exactly this
+  module's dependencies, on Java 21 (Hive 4.2 and Derby's fixed releases need
+  it). Artio DR's own client is Hive 4.1's; this is the newest Hive server.
+
+  KerberizedHmsServer builds the Thrift server itself rather than calling
+  HiveMetaStore.startMetaStore, so the metastore's HTTP side (the property
+  servlet, the REST catalog, the HTTP transport) is never started. Jetty stays
+  on the classpath all the same: HMSHandler's audit log links HiveMetaStore,
+  which links Jetty 9.4. The exclusions below drop libraries the server loads
+  only for features this fixture does not use.
 -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -15,23 +23,20 @@
   <version>0.1.0</version>
 
   <properties>
-    <hive.version>3.1.3</hive.version>
-    <hadoop.version>3.4.1</hadoop.version>
-    <maven.compiler.release>11</maven.compiler.release>
+    <hive.version>4.2.1</hive.version>
+    <hadoop.version>3.4.3</hadoop.version>
+    <maven.compiler.release>21</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <!-- Transitive pins for the test metastore's classpath. Hive 3.1.3 and
-         Hadoop 3.4.1 bring old releases; these hold them at maintained ones
-         wherever the metastore server still runs on them (run.sh passes).
-         Held back where Hive 3.1.3's server needs them: libthrift at 0.12.0
-         (0.13 changes TProcessor, which Hive's SASL processor implements),
-         Jetty on 9.4 (Hive 3.1 predates Jetty 10 and 12), jackson-mapper-asl
-         and commons-lang (no fixed release exists), and Derby (the fixed
-         releases on Maven Central start at 10.17, which needs Java 21; the
-         fixture runs on Java 11). -->
+    <!-- Transitive pins: held at maintained releases wherever the metastore
+         server runs on them (run.sh passes). -->
     <jackson.version>2.21.10</jackson.version>
     <netty.version>4.1.142.Final</netty.version>
-    <jetty.version>9.4.58.v20250814</jetty.version>
     <log4j2.version>2.25.6</log4j2.version>
+    <!-- Hive 4's metastore server is built on Jetty 9.4; 9.4.58 is the
+         newest 9.4 release on Maven Central. -->
+    <jetty.version>9.4.58.v20250814</jetty.version>
+    <!-- DbNotificationListener's module (hcatalog) is published up to 4.2.0. -->
+    <hcatalog.version>4.2.0</hcatalog.version>
   </properties>
 
   <dependencyManagement>
@@ -64,6 +69,21 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <dependency>
+        <groupId>org.apache.thrift</groupId>
+        <artifactId>libthrift</artifactId>
+        <version>0.25.0</version>
+        <exclusions>
+          <!-- THttpClient: the fixture calls the metastore over the binary
+               transport only. (TServlet's servlet API stays: HiveMetaStore
+               links it.) -->
+          <exclusion><groupId>org.apache.httpcomponents.client5</groupId><artifactId>*</artifactId></exclusion>
+          <exclusion><groupId>org.apache.httpcomponents.core5</groupId><artifactId>*</artifactId></exclusion>
+        </exclusions>
+      </dependency>
+      <dependency><groupId>org.apache.derby</groupId><artifactId>derby</artifactId><version>10.17.1.0</version></dependency>
+      <dependency><groupId>org.apache.derby</groupId><artifactId>derbyshared</artifactId><version>10.17.1.0</version></dependency>
+      <dependency><groupId>org.apache.derby</groupId><artifactId>derbytools</artifactId><version>10.17.1.0</version></dependency>
       <dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><version>33.8.0-jre</version></dependency>
       <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-java</artifactId><version>3.25.5</version></dependency>
       <dependency><groupId>org.apache.avro</groupId><artifactId>avro</artifactId><version>1.11.5</version></dependency>
@@ -71,11 +91,6 @@
       <dependency><groupId>org.apache.zookeeper</groupId><artifactId>zookeeper-jute</artifactId><version>3.8.6</version></dependency>
       <dependency><groupId>org.xerial.snappy</groupId><artifactId>snappy-java</artifactId><version>1.1.10.12</version></dependency>
       <dependency><groupId>io.airlift</groupId><artifactId>aircompressor</artifactId><version>2.0.3</version></dependency>
-      <dependency><groupId>org.apache.ant</groupId><artifactId>ant</artifactId><version>1.10.15</version></dependency>
-      <dependency><groupId>org.apache.ant</groupId><artifactId>ant-launcher</artifactId><version>1.10.15</version></dependency>
-      <dependency><groupId>org.apache.ivy</groupId><artifactId>ivy</artifactId><version>2.5.3</version></dependency>
-      <dependency><groupId>org.codehaus.groovy</groupId><artifactId>groovy-all</artifactId><version>2.4.21</version></dependency>
-      <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version></dependency>
       <dependency><groupId>commons-beanutils</groupId><artifactId>commons-beanutils</artifactId><version>1.11.0</version></dependency>
       <dependency><groupId>org.apache.commons</groupId><artifactId>commons-configuration2</artifactId><version>2.15.1</version></dependency>
       <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.22.0</version></dependency>
@@ -90,88 +105,76 @@
       <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-core</artifactId><version>2.1.2</version></dependency>
       <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-crypto</artifactId><version>2.1.2</version></dependency>
       <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-util</artifactId><version>2.1.2</version></dependency>
-      <dependency><groupId>org.apache.hadoop</groupId><artifactId>hadoop-yarn-server-common</artifactId><version>${hadoop.version}</version></dependency>
-      <!-- Hive 3.1's DbNotificationListener writes events with Jackson 1;
-           1.9.13 is the last release of that line. -->
-      <dependency><groupId>org.codehaus.jackson</groupId><artifactId>jackson-core-asl</artifactId><version>1.9.13</version></dependency>
-      <dependency><groupId>org.codehaus.jackson</groupId><artifactId>jackson-mapper-asl</artifactId><version>1.9.13</version></dependency>
-      <dependency><groupId>org.codehaus.jackson</groupId><artifactId>jackson-jaxrs</artifactId><version>1.9.13</version></dependency>
-      <dependency><groupId>org.codehaus.jackson</groupId><artifactId>jackson-xc</artifactId><version>1.9.13</version></dependency>
-      <dependency><groupId>org.apache.thrift</groupId><artifactId>libthrift</artifactId><version>0.12.0</version></dependency>
     </dependencies>
   </dependencyManagement>
 
   <dependencies>
     <dependency>
       <groupId>org.apache.hive</groupId>
-      <artifactId>hive-metastore</artifactId>
+      <artifactId>hive-standalone-metastore-server</artifactId>
       <version>${hive.version}</version>
       <exclusions>
-        <!-- log4j 1.2.17 through HBase; Log4j 2's log4j-1.2-api serves the
-             org.apache.log4j API on this classpath. -->
-        <exclusion><groupId>log4j</groupId><artifactId>log4j</artifactId></exclusion>
+        <exclusion><groupId>org.pac4j</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>org.springframework</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>org.apache.orc</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>org.apache.datasketches</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>io.grpc</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>sqlline</groupId><artifactId>sqlline</artifactId></exclusion>
+        <exclusion><groupId>jline</groupId><artifactId>jline</artifactId></exclusion>
+        <exclusion><groupId>org.springframework.ldap</groupId><artifactId>*</artifactId></exclusion>
       </exclusions>
     </dependency>
-    <!-- HiveConf needs JobConf at init; hive-metastore marks Hadoop provided.
-         Pinned ABOVE the transitive versions because hive-hcatalog-server-
-         extensions mediates ancient 2.7.x jars onto the classpath otherwise. -->
+    <!-- DbNotificationListener writes the notification log. It needs
+         HiveConf (hive-common) and one hcatalog-core class; the three JARs
+         come without their dependencies, which belong to Hive's query
+         engine, CLI and YARN shims and are never loaded by the metastore. -->
+    <dependency>
+      <groupId>org.apache.hive.hcatalog</groupId>
+      <artifactId>hive-hcatalog-server-extensions</artifactId>
+      <version>${hcatalog.version}</version>
+      <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hive.hcatalog</groupId>
+      <artifactId>hive-hcatalog-core</artifactId>
+      <version>${hcatalog.version}</version>
+      <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.hive</groupId>
+      <artifactId>hive-common</artifactId>
+      <version>${hive.version}</version>
+      <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+    </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-common</artifactId>
       <version>${hadoop.version}</version>
+      <exclusions>
+        <exclusion><groupId>org.eclipse.jetty</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>com.sun.jersey</groupId><artifactId>*</artifactId></exclusion>
+      </exclusions>
     </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-auth</artifactId>
       <version>${hadoop.version}</version>
+      <exclusions>
+        <exclusion><groupId>org.eclipse.jetty</groupId><artifactId>*</artifactId></exclusion>
+      </exclusions>
     </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
-      <artifactId>hadoop-mapreduce-client-core</artifactId>
+      <artifactId>hadoop-hdfs-client</artifactId>
       <version>${hadoop.version}</version>
     </dependency>
-
-    <!-- PartitionExpressionForMetastore (the default expression proxy) -->
-    <dependency>
-      <groupId>org.apache.hive</groupId>
-      <artifactId>hive-exec</artifactId>
-      <version>${hive.version}</version>
-      <exclusions>
-        <!-- pull their weight and are not needed for metastore operation -->
-        <exclusion><groupId>org.apache.calcite</groupId><artifactId>calcite-core</artifactId></exclusion>
-        <exclusion><groupId>org.apache.calcite</groupId><artifactId>calcite-linq4j</artifactId></exclusion>
-        <exclusion><groupId>org.apache.hive</groupId><artifactId>hive-llap-tez</artifactId></exclusion>
-        <exclusion><groupId>org.apache.parquet</groupId><artifactId>parquet-hadoop-bundle</artifactId></exclusion>
-        <exclusion><groupId>org.apache.orc</groupId><artifactId>orc-core</artifactId></exclusion>
-        <exclusion><groupId>org.apache.calcite</groupId><artifactId>calcite-druid</artifactId></exclusion>
-        <exclusion><groupId>org.apache.calcite.avatica</groupId><artifactId>avatica</artifactId></exclusion>
-        <exclusion><groupId>log4j</groupId><artifactId>log4j</artifactId></exclusion>
-        <exclusion><groupId>io.netty</groupId><artifactId>netty</artifactId></exclusion>
-      </exclusions>
-    </dependency>
-    <!-- DbNotificationListener moved here in Hive 3 -->
-    <dependency>
-      <groupId>org.apache.hive.hcatalog</groupId>
-      <artifactId>hive-hcatalog-server-extensions</artifactId>
-      <version>${hive.version}</version>
-      <exclusions>
-        <!-- Through Hadoop 3.1's hadoop-hdfs (Netty 3, log4j 1.2.17) and
-             HiveServer2's embedded Jetty runner; the metastore loads none of them. -->
-        <exclusion><groupId>io.netty</groupId><artifactId>netty</artifactId></exclusion>
-        <exclusion><groupId>log4j</groupId><artifactId>log4j</artifactId></exclusion>
-        <exclusion><groupId>org.eclipse.jetty</groupId><artifactId>jetty-runner</artifactId></exclusion>
-      </exclusions>
-    </dependency>
-    <!-- Notification log backing store -->
     <dependency>
       <groupId>org.apache.derby</groupId>
       <artifactId>derby</artifactId>
-      <version>10.14.2.0</version>
     </dependency>
     <dependency>
-      <groupId>org.slf4j</groupId>
-      <artifactId>slf4j-simple</artifactId>
-      <version>1.7.36</version>
+      <groupId>org.apache.derby</groupId>
+      <artifactId>derbytools</artifactId>
     </dependency>
   </dependencies>
 

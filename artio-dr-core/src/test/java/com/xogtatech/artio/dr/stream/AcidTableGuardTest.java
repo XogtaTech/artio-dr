@@ -49,7 +49,7 @@ class AcidTableGuardTest {
             params.put("transactional_properties", "insert_only");
         }
         t.setParameters(params);
-        String tjson = new TSerializer(new TJSONProtocol.Factory()).toString(t, "UTF-8");
+        String tjson = new TSerializer(new TJSONProtocol.Factory()).toString(t);
         return JsonMapper.instance().writeValueAsString(Map.of(field, tjson));
     }
 

@@ -245,7 +245,15 @@ public final class SecureHadoopFixture {
         }
         File derbyDir = new File(keytab.getParentFile(), "hms-metastore-db");
         Process server = new ProcessBuilder(
-                "java",
+                hmsJava(),
+                // Hive 4.2's HiveMetaStore class carries its HTTP transport,
+                // compiled against libthrift 0.16, whose TServlet was a javax
+                // servlet; current libthrift's is a jakarta one, so the class
+                // fails bytecode verification as a whole although this
+                // fixture never starts the HTTP transport. HMSHandler loads
+                // the class for every call (its audit log), so the metastore
+                // JVM skips verification of application classes.
+                "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote",
                 "-Djava.security.krb5.conf=" + kdc.getKrb5conf().getAbsolutePath(),
                 "-cp", classpath, "com.xogtatech.artio.acceptance.KerberizedHmsServer",
                 kdc.getRealm(),
@@ -336,10 +344,20 @@ public final class SecureHadoopFixture {
         return flag != null && !flag.isEmpty();
     }
 
+    /**
+     * The JVM for the metastore's classpath: HMS_JAVA when set (the image
+     * runs the metastore on Java 21, which Hive 4.2 and Derby 10.17
+     * need), else "java".
+     */
+    private static String hmsJava() {
+        String java = System.getenv("HMS_JAVA");
+        return java == null || java.isBlank() ? "java" : java;
+    }
+
     private static Process startWireDumpProxy() throws Exception {
         String classpath = System.getenv("HMS_SERVER_CLASSPATH");
         Process proxy = new ProcessBuilder(
-                "java", "-cp", classpath,
+                hmsJava(), "-cp", classpath,
                 "com.xogtatech.artio.acceptance.WireDumpProxy",
                 String.valueOf(WIRE_DUMP_PORT), String.valueOf(HMS_PORT))
                 .redirectErrorStream(true)

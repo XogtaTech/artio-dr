@@ -9,10 +9,67 @@
   <version>0.1.0</version>
 
   <properties>
-    <hadoop.version>3.4.1</hadoop.version>
+    <hadoop.version>3.4.3</hadoop.version>
     <maven.compiler.release>11</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
+
+  <!-- Transitive pins: MiniDFS, MiniKMS and MiniKdc bring the releases Hadoop
+       3.4.3 was built with; these hold them at maintained ones (run.sh
+       passes). Jetty stays on 9.4, which Hadoop's HTTP servers run on; 9.4.58
+       is the newest 9.4 release on Maven Central. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>2.21.10</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-bom</artifactId>
+        <version>4.1.142.Final</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.eclipse.jetty</groupId>
+        <artifactId>jetty-bom</artifactId>
+        <version>9.4.58.v20250814</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency><groupId>org.bouncycastle</groupId><artifactId>bcprov-jdk18on</artifactId><version>1.85</version></dependency>
+      <dependency><groupId>org.bouncycastle</groupId><artifactId>bcpkix-jdk18on</artifactId><version>1.85</version></dependency>
+      <dependency><groupId>org.bouncycastle</groupId><artifactId>bcutil-jdk18on</artifactId><version>1.85</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-admin</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-client</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-common</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-core</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-crypto</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-identity</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-server</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-simplekdc</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerb-util</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerby-xdr</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>token-provider</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerby-asn1</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerby-config</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerby-pkix</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>org.apache.kerby</groupId><artifactId>kerby-util</artifactId><version>2.1.2</version></dependency>
+      <dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><version>33.8.0-jre</version></dependency>
+      <dependency><groupId>org.apache.zookeeper</groupId><artifactId>zookeeper</artifactId><version>3.8.6</version></dependency>
+      <dependency><groupId>org.apache.zookeeper</groupId><artifactId>zookeeper-jute</artifactId><version>3.8.6</version></dependency>
+      <dependency><groupId>org.xerial.snappy</groupId><artifactId>snappy-java</artifactId><version>1.1.10.12</version></dependency>
+      <dependency><groupId>org.apache.commons</groupId><artifactId>commons-configuration2</artifactId><version>2.15.1</version></dependency>
+      <!-- commons-configuration2 2.15 builds on these releases. -->
+      <dependency><groupId>commons-io</groupId><artifactId>commons-io</artifactId><version>2.22.0</version></dependency>
+      <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.22.0</version></dependency>
+      <dependency><groupId>org.apache.commons</groupId><artifactId>commons-compress</artifactId><version>1.28.0</version></dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
@@ -20,10 +77,19 @@
       <artifactId>hadoop-minikdc</artifactId>
       <version>${hadoop.version}</version>
     </dependency>
+    <!-- MiniDFSCluster. The YARN and MapReduce mini clusters it also bundles
+         are not started here. -->
     <dependency>
       <groupId>org.apache.hadoop</groupId>
       <artifactId>hadoop-minicluster</artifactId>
       <version>${hadoop.version}</version>
+      <exclusions>
+        <exclusion><groupId>org.apache.hadoop</groupId><artifactId>hadoop-yarn-server-tests</artifactId></exclusion>
+        <exclusion><groupId>org.apache.hadoop</groupId><artifactId>hadoop-yarn-server-web-proxy</artifactId></exclusion>
+        <exclusion><groupId>org.apache.hadoop</groupId><artifactId>hadoop-mapreduce-client-jobclient</artifactId></exclusion>
+        <exclusion><groupId>org.apache.hadoop</groupId><artifactId>hadoop-mapreduce-client-app</artifactId></exclusion>
+        <exclusion><groupId>org.apache.hadoop</groupId><artifactId>hadoop-mapreduce-client-hs</artifactId></exclusion>
+      </exclusions>
     </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>

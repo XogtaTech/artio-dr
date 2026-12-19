@@ -1,0 +1,7 @@
+# A throwaway MIT Kerberos KDC for the metastore compatibility run (run.sh).
+FROM debian:bookworm-slim
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends krb5-kdc krb5-admin-server \
+ && rm -rf /var/lib/apt/lists/*
+COPY kdc.sh /kdc.sh
+ENTRYPOINT ["/bin/sh", "/kdc.sh"]

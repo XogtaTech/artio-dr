@@ -4,12 +4,15 @@
 package com.xogtatech.artio.dr.sink;
 
 import com.xogtatech.artio.dr.common.HmsEvent;
+import com.xogtatech.artio.dr.hms.HmsClient;
 import org.apache.hadoop.hive.metastore.IMetaStoreClient;
 import org.apache.hadoop.hive.metastore.api.Database;
 import org.apache.hadoop.hive.metastore.api.FieldSchema;
 import org.apache.hadoop.hive.metastore.api.Partition;
 import org.apache.hadoop.hive.metastore.api.Table;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.glue.model.BatchCreatePartitionRequest;
 import software.amazon.awssdk.services.glue.model.BatchCreatePartitionResponse;
@@ -32,48 +35,56 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * {@link HiveNotificationMessages} against notification bodies written by
- * Hive 3.1.3's {@code JSONMessageFactory} (see {@link HiveMessageFixtures}),
- * and both replayers driven end to end by those bodies.
+ * Hive 3.1.3's {@code JSONMessageFactory} and Hive 4.1.0's {@code
+ * JSONMessageEncoder} and {@code GzipJSONMessageEncoder} (see {@link
+ * HiveMessageFixtures}), and both replayers driven end to end by those bodies.
  */
 class HiveNotificationMessagesTest {
 
+    static List<String> sources() {
+        return HiveMessageFixtures.SOURCES;
+    }
+
     // ── the reader ────────────────────────────────────────────────────────
 
-    @Test
-    void readsCreateAndDropDatabase() {
-        assertThat(HiveNotificationMessages.createDatabase(HiveMessageFixtures.body("create-database.json")))
+    @ParameterizedTest
+    @MethodSource("sources")
+    void readsCreateAndDropDatabase(String source) {
+        assertThat(HiveNotificationMessages.createDatabase(HiveMessageFixtures.body(source, "create-database")))
                 .isEqualTo(HiveMessageFixtures.database());
-        assertThat(HiveNotificationMessages.dropDatabase(HiveMessageFixtures.body("drop-database.json")))
+        assertThat(HiveNotificationMessages.dropDatabase(HiveMessageFixtures.body(source, "drop-database")))
                 .isEqualTo("sales");
     }
 
-    @Test
-    void readsTableEvents() {
-        assertThat(HiveNotificationMessages.createTable(HiveMessageFixtures.body("create-table.json")))
+    @ParameterizedTest
+    @MethodSource("sources")
+    void readsTableEvents(String source) {
+        assertThat(HiveNotificationMessages.createTable(HiveMessageFixtures.body(source, "create-table")))
                 .isEqualTo(HiveMessageFixtures.table());
 
-        var alter = HiveNotificationMessages.alterTable(HiveMessageFixtures.body("alter-table.json"));
+        var alter = HiveNotificationMessages.alterTable(HiveMessageFixtures.body(source, "alter-table"));
         assertThat(alter.db()).isEqualTo("sales");
         assertThat(alter.table()).isEqualTo("orders");
         assertThat(alter.after()).isEqualTo(HiveMessageFixtures.tableAfter());
 
-        var drop = HiveNotificationMessages.dropTable(HiveMessageFixtures.body("drop-table.json"));
+        var drop = HiveNotificationMessages.dropTable(HiveMessageFixtures.body(source, "drop-table"));
         assertThat(drop).isEqualTo(new HiveNotificationMessages.TableRef("sales", "orders"));
     }
 
-    @Test
-    void readsPartitionEvents() {
-        var add = HiveNotificationMessages.addPartition(HiveMessageFixtures.body("add-partition.json"));
+    @ParameterizedTest
+    @MethodSource("sources")
+    void readsPartitionEvents(String source) {
+        var add = HiveNotificationMessages.addPartition(HiveMessageFixtures.body(source, "add-partition"));
         assertThat(add.db()).isEqualTo("sales");
         assertThat(add.table()).isEqualTo("orders");
         assertThat(add.partitions()).isEqualTo(HiveMessageFixtures.partitions());
 
-        var alter = HiveNotificationMessages.alterPartition(HiveMessageFixtures.body("alter-partition.json"));
+        var alter = HiveNotificationMessages.alterPartition(HiveMessageFixtures.body(source, "alter-partition"));
         assertThat(alter.db()).isEqualTo("sales");
         assertThat(alter.table()).isEqualTo("orders");
         assertThat(alter.after()).isEqualTo(HiveMessageFixtures.partitionAfter());
 
-        var drop = HiveNotificationMessages.dropPartition(HiveMessageFixtures.body("drop-partition.json"));
+        var drop = HiveNotificationMessages.dropPartition(HiveMessageFixtures.body(source, "drop-partition"));
         assertThat(drop.db()).isEqualTo("sales");
         assertThat(drop.table()).isEqualTo("orders");
         assertThat(drop.partitions()).containsExactly(
@@ -112,8 +123,9 @@ class HiveNotificationMessagesTest {
 
     // ── ThriftHmsReplayer, driven by the same bodies ──────────────────────
 
-    @Test
-    void thriftReplayerMakesTheMetastoreCalls() throws Exception {
+    @ParameterizedTest
+    @MethodSource("sources")
+    void thriftReplayerMakesTheMetastoreCalls(String source) throws Exception {
         List<String> calls = new ArrayList<>();
         List<Object> args = new ArrayList<>();
         Table drTable = HiveMessageFixtures.table();
@@ -129,14 +141,14 @@ class HiveNotificationMessagesTest {
         ThriftHmsReplayer r = new ThriftHmsReplayer("thrift://dr-hms:9083",
                 LocationRewrite.prefix(HiveMessageFixtures.PRIMARY, "hdfs://dr-nn:8020"));
 
-        r.invokeHmsCall(client, event(HmsEvent.Type.CREATE_DATABASE), HiveMessageFixtures.body("create-database.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.CREATE_TABLE), HiveMessageFixtures.body("create-table.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.ALTER_TABLE), HiveMessageFixtures.body("alter-table.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.ADD_PARTITION), HiveMessageFixtures.body("add-partition.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.ALTER_PARTITION), HiveMessageFixtures.body("alter-partition.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.DROP_PARTITION), HiveMessageFixtures.body("drop-partition.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.DROP_TABLE), HiveMessageFixtures.body("drop-table.json"));
-        r.invokeHmsCall(client, event(HmsEvent.Type.DROP_DATABASE), HiveMessageFixtures.body("drop-database.json"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.CREATE_DATABASE), HiveMessageFixtures.body(source, "create-database"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.CREATE_TABLE), HiveMessageFixtures.body(source, "create-table"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.ALTER_TABLE), HiveMessageFixtures.body(source, "alter-table"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.ADD_PARTITION), HiveMessageFixtures.body(source, "add-partition"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.ALTER_PARTITION), HiveMessageFixtures.body(source, "alter-partition"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.DROP_PARTITION), HiveMessageFixtures.body(source, "drop-partition"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.DROP_TABLE), HiveMessageFixtures.body(source, "drop-table"));
+        r.invokeHmsCall(new HmsClient(client), event(HmsEvent.Type.DROP_DATABASE), HiveMessageFixtures.body(source, "drop-database"));
 
         assertThat(calls).containsExactly("createDatabase", "createTable", "alter_table", "add_partitions",
                 "alter_partition", "dropPartition", "dropPartition", "dropTable", "dropDatabase");
@@ -171,8 +183,9 @@ class HiveNotificationMessagesTest {
 
     // ── GlueSdkReplayer, driven by the same bodies ────────────────────────
 
-    @Test
-    void glueReplayerMakesTheCatalogCalls() throws Exception {
+    @ParameterizedTest
+    @MethodSource("sources")
+    void glueReplayerMakesTheCatalogCalls(String source) throws Exception {
         List<Object> requests = new ArrayList<>();
         GlueClient glue = (GlueClient) Proxy.newProxyInstance(
                 GlueClient.class.getClassLoader(), new Class<?>[]{GlueClient.class},
@@ -186,14 +199,14 @@ class HiveNotificationMessagesTest {
                 });
         GlueSdkReplayer r = new GlueSdkReplayer(glue, "123456789012");
 
-        r.apply(event(HmsEvent.Type.CREATE_DATABASE), HiveMessageFixtures.body("create-database.json"));
-        r.apply(event(HmsEvent.Type.CREATE_TABLE), HiveMessageFixtures.body("create-table.json"));
-        r.apply(event(HmsEvent.Type.ALTER_TABLE), HiveMessageFixtures.body("alter-table.json"));
-        r.apply(event(HmsEvent.Type.ADD_PARTITION), HiveMessageFixtures.body("add-partition.json"));
-        r.apply(event(HmsEvent.Type.ALTER_PARTITION), HiveMessageFixtures.body("alter-partition.json"));
-        r.apply(event(HmsEvent.Type.DROP_PARTITION), HiveMessageFixtures.body("drop-partition.json"));
-        r.apply(event(HmsEvent.Type.DROP_TABLE), HiveMessageFixtures.body("drop-table.json"));
-        r.apply(event(HmsEvent.Type.DROP_DATABASE), HiveMessageFixtures.body("drop-database.json"));
+        r.apply(event(HmsEvent.Type.CREATE_DATABASE), HiveMessageFixtures.body(source, "create-database"));
+        r.apply(event(HmsEvent.Type.CREATE_TABLE), HiveMessageFixtures.body(source, "create-table"));
+        r.apply(event(HmsEvent.Type.ALTER_TABLE), HiveMessageFixtures.body(source, "alter-table"));
+        r.apply(event(HmsEvent.Type.ADD_PARTITION), HiveMessageFixtures.body(source, "add-partition"));
+        r.apply(event(HmsEvent.Type.ALTER_PARTITION), HiveMessageFixtures.body(source, "alter-partition"));
+        r.apply(event(HmsEvent.Type.DROP_PARTITION), HiveMessageFixtures.body(source, "drop-partition"));
+        r.apply(event(HmsEvent.Type.DROP_TABLE), HiveMessageFixtures.body(source, "drop-table"));
+        r.apply(event(HmsEvent.Type.DROP_DATABASE), HiveMessageFixtures.body(source, "drop-database"));
 
         assertThat(requests).hasSize(9);
         var cdb = (CreateDatabaseRequest) requests.get(0);

@@ -7,14 +7,11 @@ import com.xogtatech.artio.dr.common.HmsEvent;
 import com.xogtatech.artio.dr.common.Watermarks;
 import com.xogtatech.artio.dr.daemon.ActiveComponent;
 import com.xogtatech.artio.dr.state.StateStore;
-import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.hive.conf.HiveConf;
-import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
-import org.apache.hadoop.hive.metastore.IMetaStoreClient;
+import com.xogtatech.artio.dr.hms.HmsClient;
+import com.xogtatech.artio.dr.hms.NotificationBodies;
 import org.apache.hadoop.hive.metastore.api.CurrentNotificationEventId;
 import org.apache.hadoop.hive.metastore.api.NotificationEvent;
 import org.apache.hadoop.hive.metastore.api.NotificationEventResponse;
-import org.apache.hadoop.hive.metastore.messaging.EventMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,7 +25,7 @@ import java.util.function.Consumer;
 /**
  * Hive Metastore Notification Log poller.
  *
- * <p>Polls {@code IMetaStoreClient.getNextNotification(lastEventId, maxEvents, null)}
+ * <p>Polls {@code getNextNotification(lastEventId, maxEvents)} through {@link HmsClient}
  * on a fixed interval (default 1 second) and emits normalized {@link HmsEvent}
  * instances to the supplied consumer.
  *
@@ -66,7 +63,7 @@ public final class HmsEventStream implements ActiveComponent {
     /** True if a notification gap halted HMS replication (needs operator bootstrap). */
     public boolean isGapDetected() { return gapDetected.get(); }
     private Thread worker;
-    private IMetaStoreClient client;
+    private HmsClient client;
 
     public HmsEventStream(String hmsThriftUri,
                           StateStore stateStore,
@@ -112,9 +109,7 @@ public final class HmsEventStream implements ActiveComponent {
         int  attempt   = 0;
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             try {
-                HiveConf conf = new HiveConf(new Configuration(), HmsEventStream.class);
-                conf.setVar(HiveConf.ConfVars.METASTOREURIS, hmsThriftUri);
-                client = new HiveMetaStoreClient(conf);
+                client = HmsClient.connect(hmsThriftUri);
                 if (attempt > 0) {
                     log.info("Connected to HMS at {} after {} failed attempts", hmsThriftUri, attempt);
                 }
@@ -165,7 +160,7 @@ public final class HmsEventStream implements ActiveComponent {
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             try {
                 NotificationEventResponse resp =
-                        client.getNextNotification(lastProcessedId, DEFAULT_BATCH_SIZE, null);
+                        client.getNextNotification(lastProcessedId, DEFAULT_BATCH_SIZE);
 
                 List<NotificationEvent> events = resp == null ? null : resp.getEvents();
                 if (events == null || events.isEmpty()) {
@@ -230,32 +225,48 @@ public final class HmsEventStream implements ActiveComponent {
 
     // ── Translation ────────────────────────────────────────────────────────
 
-    private HmsEvent translate(NotificationEvent ne) {
+    /**
+     * The DR event for a metastore notification. The body is the JSON the
+     * notification carries: a Hive 4 gzip body is inflated here, so the
+     * location rewrite, the ACID guard and the replayers all read JSON.
+     */
+    public static HmsEvent translate(NotificationEvent ne) {
         HmsEvent.Type type = parseType(ne.getEventType());
-        String partitionSpec = extractPartitionSpec(ne);
+        String body;
+        try {
+            body = NotificationBodies.json(ne.getMessageFormat(), ne.getMessage());
+        } catch (IllegalArgumentException e) {
+            // Passed on as received: the replayer refuses it, and the stream
+            // holds its watermark on that event rather than skipping it.
+            log.error("HMS event {} ({}): cannot decode its {} body", ne.getEventId(), ne.getEventType(),
+                      ne.getMessageFormat(), e);
+            body = ne.getMessage();
+        }
         return new HmsEvent(
                 ne.getEventId(),
                 type,
                 ne.getDbName(),
                 ne.getTableName(),
-                partitionSpec,
-                ne.getMessage(),
+                extractPartitionSpec(ne),
+                body,
                 Instant.ofEpochSecond(ne.getEventTime()));
     }
 
-    private HmsEvent.Type parseType(String rawType) {
+    /** Event type names, as Hive 3.1 and Hive 4 write them ({@code EventMessage.EventType}). */
+    private static HmsEvent.Type parseType(String rawType) {
         if (rawType == null) return HmsEvent.Type.OTHER;
-        // Map against the EventMessage constants to insulate against version drift
-        if (EventMessage.EventType.CREATE_DATABASE.toString().equals(rawType)) return HmsEvent.Type.CREATE_DATABASE;
-        if (EventMessage.EventType.DROP_DATABASE.toString().equals(rawType))   return HmsEvent.Type.DROP_DATABASE;
-        if (EventMessage.EventType.CREATE_TABLE.toString().equals(rawType))    return HmsEvent.Type.CREATE_TABLE;
-        if (EventMessage.EventType.ALTER_TABLE.toString().equals(rawType))     return HmsEvent.Type.ALTER_TABLE;
-        if (EventMessage.EventType.DROP_TABLE.toString().equals(rawType))      return HmsEvent.Type.DROP_TABLE;
-        if (EventMessage.EventType.ADD_PARTITION.toString().equals(rawType))   return HmsEvent.Type.ADD_PARTITION;
-        if (EventMessage.EventType.ALTER_PARTITION.toString().equals(rawType)) return HmsEvent.Type.ALTER_PARTITION;
-        if (EventMessage.EventType.DROP_PARTITION.toString().equals(rawType))  return HmsEvent.Type.DROP_PARTITION;
-        if (EventMessage.EventType.INSERT.toString().equals(rawType))          return HmsEvent.Type.INSERT;
-        return HmsEvent.Type.OTHER;
+        switch (rawType) {
+            case "CREATE_DATABASE": return HmsEvent.Type.CREATE_DATABASE;
+            case "DROP_DATABASE":   return HmsEvent.Type.DROP_DATABASE;
+            case "CREATE_TABLE":    return HmsEvent.Type.CREATE_TABLE;
+            case "ALTER_TABLE":     return HmsEvent.Type.ALTER_TABLE;
+            case "DROP_TABLE":      return HmsEvent.Type.DROP_TABLE;
+            case "ADD_PARTITION":   return HmsEvent.Type.ADD_PARTITION;
+            case "ALTER_PARTITION": return HmsEvent.Type.ALTER_PARTITION;
+            case "DROP_PARTITION":  return HmsEvent.Type.DROP_PARTITION;
+            case "INSERT":          return HmsEvent.Type.INSERT;
+            default:                return HmsEvent.Type.OTHER;
+        }
     }
 
     /**
@@ -264,7 +275,7 @@ public final class HmsEventStream implements ActiveComponent {
      * Returns null for table-level events. Failure to parse returns null — correlator
      * falls back to table-level matching.
      */
-    private String extractPartitionSpec(NotificationEvent ne) {
+    private static String extractPartitionSpec(NotificationEvent ne) {
         // Partition-level messages include partition values; table-level do not.
         // The exact parsing depends on HMS version — deferred to Drop 6 when full
         // PathRewriter parses the message body. For now, return null and let the

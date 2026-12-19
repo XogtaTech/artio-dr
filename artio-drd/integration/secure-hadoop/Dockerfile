@@ -10,7 +10,17 @@ RUN CGO_ENABLED=0 go build -mod=vendor \
     -o /out/secure-hadoop-acceptance \
     ./cmd/acceptance
 
-# MiniDFS/KMS fixture — Hadoop 3.4.1 classpath
+# Kerberized Hive Metastore — Hive 4.2 on Hadoop 3.4, on a deliberately
+# ISOLATED classpath (its own JVM, forked by the fixture). Built and run on
+# Java 21, which Hive 4.2 and Derby's fixed releases need.
+FROM maven:3.9.9-eclipse-temurin-21 AS hms-server
+
+WORKDIR /hms-server
+COPY artio-drd/integration/secure-hadoop/hms-server/pom.xml ./pom.xml
+COPY artio-drd/integration/secure-hadoop/hms-server/src ./src
+RUN mvn -B -DskipTests package dependency:copy-dependencies
+
+# MiniDFS/KMS fixture — Hadoop 3.4.3 classpath
 FROM maven:3.9.9-eclipse-temurin-11 AS fixture
 
 WORKDIR /fixture
@@ -18,12 +28,9 @@ COPY artio-drd/integration/secure-hadoop/pom.xml ./pom.xml
 COPY artio-drd/integration/secure-hadoop/src ./src
 RUN mvn -B -DskipTests package dependency:copy-dependencies
 
-# Kerberized Hive Metastore — deliberately ISOLATED classpath: Hive 3.1.3 and
-# Hadoop 3.4.1 cannot share a JVM's guava/protobuf.
-WORKDIR /hms-server
-COPY artio-drd/integration/secure-hadoop/hms-server/pom.xml ./pom.xml
-COPY artio-drd/integration/secure-hadoop/hms-server/src ./src
-RUN mvn -B -DskipTests package dependency:copy-dependencies
+COPY --from=hms-server /hms-server/target /hms-server/target
+COPY --from=hms-server /opt/java/openjdk /opt/jdk21
+ENV HMS_JAVA=/opt/jdk21/bin/java
 
 COPY --from=go-builder /out/secure-hadoop-acceptance /opt/artio/secure-hadoop-acceptance
 

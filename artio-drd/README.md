@@ -92,7 +92,8 @@ capabilities are now implemented:
 
 Protocol, resume, gap, KMS request, cipher, and append-offset tests pass. The
 Docker acceptance fixture also runs the production Go client against Hadoop
-3.4.1 MiniKDC, SPNEGO-secured MiniKMS, and a Kerberized MiniDFSCluster. It
+3.4.3 MiniKDC, SPNEGO-secured MiniKMS, a Kerberized MiniDFSCluster and a
+kerberized Hive 4.2.1 metastore. It
 verifies historical and resumed inotify, a DR-keyed encryption-zone write,
 the decrypted plaintext, different raw ciphertext, and `dr-key` encryption
 metadata. The Java/Spark engine remains the bulk recovery implementation.
@@ -101,7 +102,7 @@ The HDFS continuous path is now wired for HDFS targets: typed event decoding,
 Java-compatible filtering and rename-boundary behavior, recursive subtree sync,
 rollback-safe copy, namespace operations, metadata stamping, fanout, Kerberos,
 and separate source/target SPNEGO KMS decryptors. The Docker fixture proves Go
-encrypted reads and writes against Hadoop 3.4.1.
+encrypted reads and writes against Hadoop 3.4.3.
 
 Object-store sinks are wired across three clients behind one method set: S3 and
 S3-compatible stores; ADLS Gen2 (different signing, blocks rather than parts, no

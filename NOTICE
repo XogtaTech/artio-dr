@@ -35,12 +35,12 @@ licenses/Apache-2.0.txt.
 
 The acceptance-test fixture
 artio-drd/integration/secure-hadoop/hms-server/src/main/java/com/xogtatech/artio/acceptance/KerberizedHmsServer.java
-follows the secure-mode start-up sequence of HiveMetaStore.startMetaStore in
-Apache Hive 3.1.3 (standalone-metastore), with changes described in that
+follows the secure-mode start-up sequence of HiveMetaStore.startBinaryMetastore
+in Apache Hive 4.2.1 (standalone-metastore), with changes described in that
 file's header:
 
   Apache Hive
-  Copyright 2008-2019 The Apache Software Foundation
+  Copyright 2008-2026 The Apache Software Foundation
 
   This product includes software developed by The Apache Software
   Foundation (http://www.apache.org/).
