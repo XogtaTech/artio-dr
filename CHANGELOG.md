@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.4.0
 
 ### Changed
 - Supported platforms start at Cloudera Base on premises 7.3.1 SP3
