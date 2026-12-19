@@ -137,8 +137,81 @@ jobs:
       - name: Verify
         run: mvn -B -ntp clean verify
 
+  spark-compat:
+    name: Spark copy engine (Spark 3.3.2 and 3.5.10, executors on Java 8, 11 and 17)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Java 8 for the copy engine's tests (it runs in the cluster's
+      # executors), Java 17 last so it is the build's JAVA_HOME.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+          cache: maven
+      - name: Copy engine and shared classes, tested on Java 8 against Spark 3.3.2
+        run: mvn -B -ntp verify -pl artio-dr-spark -am -Djvm="$JAVA_HOME_8_X64/bin/java"
+      - name: The same, built and tested against Spark 3.5.10
+        run: mvn -B -ntp clean verify -pl artio-dr-spark -am -Dspark.version=3.5.10 -Dscala.version=2.12.18
+      - name: Build the daemon and copy engine JARs (Spark 3.3.2)
+        run: mvn -B -ntp clean package -DskipTests -pl artio-dr-core,artio-dr-spark -am
+      # The daemon as a client-mode driver on Java 17, dispatching to Apache's
+      # Spark distributions in standalone mode, executors per Java release.
+      - name: Daemon dispatch to real Spark clusters
+        run: artio-dr-spark/integration/spark-compat/run.sh
+
+  zk-compat:
+    name: ZooKeeper 3.8.1 (both tiers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.x"
+          check-latest: true
+          cache-dependency-path: artio-drd/go.sum
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      # The release Cloudera CDP 7.1.9 ships.
+      - name: ZooKeeper 3.8.1
+        run: |
+          docker run -d --name zk -p 127.0.0.1:2181:2181 zookeeper:3.8.1
+          for i in $(seq 1 60); do echo srvr | nc 127.0.0.1 2181 | grep -q Mode && break; sleep 1; done
+          echo srvr | nc 127.0.0.1 2181 | head -1
+      - name: Go tier (zkstate, zkseed)
+        working-directory: artio-drd
+        run: |
+          ARTIO_ZK_ADDR=127.0.0.1:2181 go test -mod=vendor -count=1 -v -run TestLiveEnsemble ./internal/zkstate/ | tee "$RUNNER_TEMP/zk.log"
+          grep -q -- '--- PASS: TestLiveEnsemble' "$RUNNER_TEMP/zk.log"
+          go run -mod=vendor ./integration/zkseed -zk 127.0.0.1:2181 -hms-event-id 0 -hdfs-tx-id 5
+      - name: Java tier (state store, leader election)
+        run: mvn -B -ntp test -pl artio-dr-core -am -Dtest='ZkStateStoreTest,LeaderElectorTest' -Dsurefire.failIfNoSpecifiedTests=false -Dartio.zk.connect=127.0.0.1:2181
+
+  secure-cdp-floor:
+    name: Secure cluster at CDP 7.1.9's floor (Hadoop 3.1.4, Hive 3.1.3, Kerberos, KMS, privacy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Go and Java clients against Hadoop 3.1.4 and Hive 3.1.3
+        run: |
+          if ! artio-drd/integration/secure-hadoop/run.sh cdp-7.1.9 > "$RUNNER_TEMP/secure.log" 2>&1; then
+            tail -300 "$RUNNER_TEMP/secure.log"
+            exit 1
+          fi
+          grep -E 'QOP=|PASS|client: Hadoop|SASL|observed' "$RUNNER_TEMP/secure.log"
+          grep -q 'DR_JAVA_CLIENT=PASS' "$RUNNER_TEMP/secure.log"
+          grep -q 'SECURE_HADOOP_ACCEPTANCE=PASS' "$RUNNER_TEMP/secure.log"
+
   hms-compat:
-    name: Metastore compatibility (Hive 3.1.3 and 4.2.1, plain and Kerberos, Glue)
+    name: Metastore compatibility (Hive 3.1.3 and 4.2.1, plain and Kerberos, Glue, Iceberg 1.3.0)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:

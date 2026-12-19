@@ -8,7 +8,6 @@ import com.xogtatech.artio.dr.common.Watermarks;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.retry.RetryOneTime;
-import org.apache.curator.test.TestingServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,16 +21,16 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class ZkStateStoreTest {
 
-    private TestingServer      zk;
+    private ZkTestEnsemble      zk;
     private CuratorFramework   curator;
     private ZkStateStore       store;
 
     @BeforeEach
     void setUp() throws Exception {
-        zk = new TestingServer();
+        zk = new ZkTestEnsemble();
         curator = CuratorFrameworkFactory.builder()
                 .connectString(zk.getConnectString())
-                .namespace("artio/dr/test")
+                .namespace(zk.namespace())
                 .retryPolicy(new RetryOneTime(100))
                 .build();
         curator.start();

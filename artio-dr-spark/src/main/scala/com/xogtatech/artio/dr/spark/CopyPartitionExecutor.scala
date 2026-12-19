@@ -9,7 +9,7 @@ import org.apache.spark.api.java.function.FlatMapFunction
 import java.time.Instant
 import java.util.concurrent.{Executors, Future, TimeUnit}
 import java.util.{List => JList}
-import scala.jdk.CollectionConverters._
+import scala.collection.JavaConverters._
 
 /**
  * Executor-side partition function for copy dispatch.

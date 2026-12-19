@@ -19,7 +19,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.EnumSet;
-import java.util.List;
 import java.util.Properties;
 
 import org.apache.hadoop.conf.Configuration;
@@ -118,6 +117,11 @@ public final class SecureHadoopFixture {
             baseConf.set("dfs.namenode.https-address", "localhost:0");
             baseConf.set("dfs.datanode.https.address", "localhost:0");
             baseConf.set("dfs.journalnode.https-address", "localhost:0");
+            // The metastore creates warehouse directories as the calling
+            // user (Hive 3's doAs), as on a Cloudera cluster, which grants
+            // the hive service the same.
+            baseConf.set("hadoop.proxyuser.hive.hosts", "*");
+            baseConf.set("hadoop.proxyuser.hive.groups", "*");
             baseConf.setInt("ipc.client.connect.max.retries.on.sasl", 10);
             baseConf.setInt("hadoop.security.kms.client.encrypted.key.cache.size", 4);
             baseConf.setFloat("hadoop.security.kms.client.encrypted.key.cache.low-watermark", 0.5f);
@@ -187,6 +191,7 @@ public final class SecureHadoopFixture {
                 try {
                     runGoAcceptance(cluster, kms, kdc, keytab, qop, dataQop, DELEGATION_TOKEN);
                     verifyEncryptedWrite(fs);
+                    runDrJavaClient(cluster, kms, kdc, keytab, qop, dataQop);
                 } finally {
                     if (proxy != null) {
                         proxy.destroyForcibly();
@@ -221,7 +226,7 @@ public final class SecureHadoopFixture {
         kmsConf.set("hadoop.kms.authentication.kerberos.keytab", keytab.getAbsolutePath());
         kmsConf.set("hadoop.kms.authentication.kerberos.principal", "HTTP/localhost");
         kmsConf.set("hadoop.kms.authentication.kerberos.name.rules", "DEFAULT");
-        for (String operation : List.of(
+        for (String operation : Arrays.asList(
                 "CREATE", "DELETE", "ROLLOVER", "GET", "GET_KEYS", "GET_METADATA",
                 "SET_KEY_MATERIAL", "GENERATE_EEK", "DECRYPT_EEK")) {
             kmsConf.set("hadoop.kms.acl." + operation, "hdfs");
@@ -239,7 +244,7 @@ public final class SecureHadoopFixture {
     private static Process startHmsServer(MiniKdc kdc, File keytab, String namenode, String qop)
             throws Exception {
         String classpath = System.getenv("HMS_SERVER_CLASSPATH");
-        if (classpath == null || classpath.isBlank()) {
+        if (classpath == null || classpath.trim().isEmpty()) {
             throw new IllegalStateException(
                     "HMS_SERVER_CLASSPATH must point at the hms-server module's jars");
         }
@@ -255,7 +260,7 @@ public final class SecureHadoopFixture {
                 // JVM skips verification of application classes.
                 "-XX:+UnlockDiagnosticVMOptions", "-XX:-BytecodeVerificationRemote",
                 "-Djava.security.krb5.conf=" + kdc.getKrb5conf().getAbsolutePath(),
-                "-cp", classpath, "com.xogtatech.artio.acceptance.KerberizedHmsServer",
+                "-cp", classpath, hmsMain(),
                 kdc.getRealm(),
                 keytab.getAbsolutePath(),
                 String.valueOf(HMS_PORT),
@@ -351,7 +356,52 @@ public final class SecureHadoopFixture {
      */
     private static String hmsJava() {
         String java = System.getenv("HMS_JAVA");
-        return java == null || java.isBlank() ? "java" : java;
+        return java == null || java.trim().isEmpty() ? "java" : java;
+    }
+
+    /**
+     * The metastore's main class: HMS_SERVER_MAIN when set (the CDP-floor
+     * image runs Hive 3.1's), else the Hive 4 server.
+     */
+    private static String hmsMain() {
+        String main = System.getenv("HMS_SERVER_MAIN");
+        return main == null || main.trim().isEmpty()
+                ? "com.xogtatech.artio.acceptance.KerberizedHmsServer" : main;
+    }
+
+    /**
+     * Artio DR's own Java client, in its own JVM: the daemon JAR's Hadoop
+     * client and Hive metastore client on the daemon's Java, against this
+     * cluster. Runs when DR_JAVA and DR_CLIENT_CLASSPATH are set (the
+     * CDP-floor image, where the servers are older releases than the client).
+     */
+    private static void runDrJavaClient(MiniDFSCluster cluster, MiniKMS kms, MiniKdc kdc, File keytab,
+            String qop, String dataQop) throws Exception {
+        String java = System.getenv("DR_JAVA");
+        String classpath = System.getenv("DR_CLIENT_CLASSPATH");
+        if (java == null || java.trim().isEmpty() || classpath == null || classpath.trim().isEmpty()) {
+            return;
+        }
+        String namenode = cluster.getNameNode().getNameNodeAddress().getHostString()
+                + ":" + cluster.getNameNode().getNameNodeAddress().getPort();
+        Process process = new ProcessBuilder(
+                java,
+                "-Djava.security.krb5.conf=" + kdc.getKrb5conf().getAbsolutePath(),
+                "-cp", classpath, "com.xogtatech.artio.dr.acceptance.DrClientCheck",
+                namenode, kms.getKMSUrl().toExternalForm(), keytab.getAbsolutePath(), kdc.getRealm(),
+                "127.0.0.1:" + HMS_PORT, qop, dataQop)
+                .redirectErrorStream(true)
+                .start();
+        BufferedReader reader = new BufferedReader(
+                new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+        String line;
+        while ((line = reader.readLine()) != null) {
+            System.out.println("[dr-java] " + line);
+        }
+        int exitCode = process.waitFor();
+        if (exitCode != 0) {
+            throw new IllegalStateException("DR Java client check exited " + exitCode);
+        }
     }
 
     private static Process startWireDumpProxy() throws Exception {
@@ -469,7 +519,10 @@ public final class SecureHadoopFixture {
 
     private static byte[] readAll(InputStream input) throws Exception {
         try (InputStream stream = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            stream.transferTo(output);
+            byte[] buffer = new byte[8192];
+            for (int n; (n = stream.read(buffer)) > 0; ) {
+                output.write(buffer, 0, n);
+            }
             return output.toByteArray();
         }
     }

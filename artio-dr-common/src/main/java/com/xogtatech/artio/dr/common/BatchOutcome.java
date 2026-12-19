@@ -67,9 +67,9 @@ public final class BatchOutcome {
         this.completedAt   = Objects.requireNonNull(completedAt);
         this.durationMs    = Math.max(0, completedAt.toEpochMilli() - dispatchedAt.toEpochMilli());
         this.status        = Objects.requireNonNull(status);
-        this.sinkNames     = sinkNames    == null ? List.of() : List.copyOf(sinkNames);
+        this.sinkNames     = ImmutableLists.copyOf(sinkNames);
         this.totalBytes    = totalBytes;
-        this.failedTxIds   = failedTxIds  == null ? Collections.emptyList() : List.copyOf(failedTxIds);
+        this.failedTxIds   = ImmutableLists.copyOf(failedTxIds);
         this.failureSample = failureSample;
         this.spillPath     = spillPath;
     }

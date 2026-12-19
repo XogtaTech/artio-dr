@@ -2,6 +2,50 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Changed
+- Supported platforms start at Cloudera CDP 7.1.9: Hadoop 3.1.1, Hive
+  3.1.3000, Iceberg 1.3.0, Spark 3.3.2 and 3.5, ZooKeeper 3.8.1, JDK 8, 11
+  and 17. The README's new "Supported platforms" section lists what each is
+  tested against.
+- The copy engine (`artio-dr-spark`) and the classes it shares with the
+  daemon (`artio-dr-common`) are Java 8 class files built against Java 8's
+  class library, so they load in executors on Java 8, 11 or 17. The engine
+  compiles against Spark 3.3.2 and Scala 2.12.15 (`provided`), the oldest
+  Spark it supports; it no longer needs `scala-collection-compat`. The daemon
+  stays on Java 17 in its own JVM and also compiles against Spark 3.3.2.
+- `CopyTask`, `HdfsEvent`, `BatchOutcome`, `Manifest` and `PathFilter` hold
+  their lists as `Collections.unmodifiableList` copies: `List.copyOf`'s
+  serialized form does not exist on Java 8, so a task sent from a Java 17
+  daemon could not be read by a Java 8 executor.
+- ZooKeeper's Logback no longer reaches the copy engine's Spark classpath,
+  where it displaced Spark 3.3's Log4j binding.
+
+### Added
+- `artio-dr-spark/integration/spark-compat/run.sh` (CI): the daemon, as a
+  Java 17 client-mode driver, dispatches copy tasks to Apache's Spark 3.3.2
+  and 3.5.10 standalone clusters with executors on Java 8, 11 and 17, and
+  checks every file arrives byte-identical.
+- `artio-drd/integration/secure-hadoop/run.sh cdp-7.1.9` (CI): Hadoop 3.1.4's
+  NameNode, DataNode and KMS and a kerberized Hive 3.1.3 metastore, on Java
+  8, at `privacy` RPC and data-transfer protection. The Go client and the
+  daemon JAR's Hadoop and metastore clients (Java 17) both run against it:
+  inotify, encryption-zone writes and reads, a copy between zones under
+  different keys, and metastore reads and replay onto HDFS.
+- The metastore compatibility run now writes an Iceberg 1.3.0 table through
+  HiveCatalog on Hive 3.1.3, replicates its files and metastore events to a
+  second site, and reads every row back there with Iceberg 1.3.0.
+- ZooKeeper 3.8.1 in CI for both tiers: the Go state client (leader
+  election, watermarks, digest ACLs, failover) and `zkseed`, and the Java
+  state store and leader election (`-Dartio.zk.connect` points their tests
+  at a real ensemble).
+
+### Removed
+- The prefix-string constructors of `HmsMetadataSink` and
+  `ThriftHmsReplayer`, kept for callers of earlier releases; build them from
+  a `LocationRewrite`.
+
 ## v1.3.0
 
 ### Changed

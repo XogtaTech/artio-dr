@@ -31,8 +31,7 @@ class HmsMetadataSinkTest {
         sink = new HmsMetadataSink(
                 "test-hms",
                 "thrift://dr-hms:9083",
-                "hdfs://primary-nn:8020",
-                "hdfs://dr-nn:8020",
+                LocationRewrite.prefix("hdfs://primary-nn:8020", "hdfs://dr-nn:8020"),
                 replayer);
     }
 

@@ -103,8 +103,8 @@ public final class PathFilter {
      * by default"; empty excludes means "no exclusions."
      */
     public static PathFilter of(List<String> includeGlobs, List<String> excludeGlobs) {
-        List<String> ri = includeGlobs == null ? Collections.emptyList() : List.copyOf(includeGlobs);
-        List<String> re = excludeGlobs == null ? Collections.emptyList() : List.copyOf(excludeGlobs);
+        List<String> ri = ImmutableLists.copyOf(includeGlobs);
+        List<String> re = ImmutableLists.copyOf(excludeGlobs);
         if (ri.isEmpty() && re.isEmpty()) return ALLOW_ALL;
 
         List<Pattern> inc = new ArrayList<>(ri.size());

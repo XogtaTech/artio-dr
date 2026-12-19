@@ -29,8 +29,11 @@
     </modules>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <!-- Bytecode level. The daemon runs in its own JVM on Java 17; the
+             two modules that run inside the cluster's Spark executors
+             (artio-dr-common and artio-dr-spark) set 8, Cloudera CDP
+             7.1.9's floor. -->
+        <java.release>17</java.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <!-- Platform versions. Hadoop 3.4 clients talk to 3.3.x and newer
@@ -38,11 +41,15 @@
              4.1.0 is the newest Hive release built for Java 17 (4.2 needs
              Java 21). DR pins every metastore call it makes to one that Hive
              3.1 and Hive 4 servers both serve (HmsClient), so the same JAR
-             replicates from and to either. Spark is the latest 3.5 patch
-             (Scala 2.12). -->
+             replicates from and to either. Spark is provided by the cluster,
+             so DR compiles against the oldest release it supports: 3.3.2
+             (Scala 2.12.15), what Cloudera CDP 7.1.9 ships. CI also builds and
+             tests against the newest 3.5 (-Dspark.version=3.5.10
+             -Dscala.version=2.12.18). -->
         <hadoop.version>3.4.3</hadoop.version>
         <hive.version>4.1.0</hive.version>
-        <spark.version>3.5.10</spark.version>
+        <spark.version>3.3.2</spark.version>
+        <scala.version>2.12.15</scala.version>
         <scala.binary.version>2.12</scala.binary.version>
 
         <!-- Core libs -->
@@ -462,7 +469,7 @@
                     <artifactId>maven-compiler-plugin</artifactId>
                     <version>3.11.0</version>
                     <configuration>
-                        <release>17</release>
+                        <release>${java.release}</release>
                     </configuration>
                 </plugin>
                 <plugin>

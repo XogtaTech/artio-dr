@@ -16,6 +16,12 @@
     <name>Artio DR :: Common</name>
     <description>Shared POJOs between daemon and Spark copy engine</description>
 
+    <properties>
+        <!-- Travels to Spark executors inside artio-dr-spark's JAR and by
+             Java serialization: Java 8 bytecode, Cloudera CDP 7.1.9's floor. -->
+        <java.release>8</java.release>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
