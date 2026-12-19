@@ -38,6 +38,7 @@ cleanup() {
     docker network rm "$run" >/dev/null 2>&1 || true
     docker volume rm "$run" >/dev/null 2>&1 || true
     docker image rm "$kdc_image" >/dev/null 2>&1 || true
+    for i in "${hive_images[@]}"; do docker image rm "$i" >/dev/null 2>&1 || true; done
     rm -rf "$stage"
     exit "$status"
 }
@@ -90,6 +91,30 @@ for v in $releases; do
 done
 
 docker build -q -t "$kdc_image" -f "$here/Dockerfile.kdc" "$here" >/dev/null
+
+# Every metastore runs on Java 17, as Cloudera runs Hive 3.1 and as Artio
+# supports. Apache's Hive 3.1 images ship Java 8, so for those the run
+# puts Java 17 under the same Hive install, with the module flags Hive 3.1
+# and Hadoop 3.1 need on it; Hive 4 images already run a newer Java.
+hive_image() { # release -> image
+    case "$1" in
+    3.*) echo "$run-hive$1-jdk17:local" ;;
+    *) echo "apache/hive:$1" ;;
+    esac
+}
+hive_images=()
+opens="--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/java.util.regex=ALL-UNNAMED --add-opens=java.base/java.text=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.loader=ALL-UNNAMED --add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-opens=java.sql/java.sql=ALL-UNNAMED"
+for v in $releases; do
+    case "$v" in 3.*) ;; *) continue ;; esac
+    # Apache publishes the Hive 3.1 images for amd64 only; the JDK must match.
+    docker build -q --platform linux/amd64 -t "$(hive_image "$v")" - >/dev/null <<DOCKERFILE
+FROM eclipse-temurin:17-jre AS jdk
+FROM apache/hive:$v
+COPY --from=jdk /opt/java/openjdk /opt/jdk17
+ENV JAVA_HOME=/opt/jdk17 PATH=/opt/jdk17/bin:\$PATH JDK_JAVA_OPTIONS="$opens"
+DOCKERFILE
+    hive_images+=("$(hive_image "$v")")
+done
 docker network create --label "$run" "$run" >/dev/null
 docker volume create --label "$run" "$run" >/dev/null
 
@@ -111,7 +136,7 @@ for v in $releases; do
         docker run -d --name "$run-$name" --label "$run" --network "$run" --network-alias "$name" --hostname "$name" \
             -v "$run:/shared:ro" -e SERVICE_NAME=metastore -e HIVE_CUSTOM_CONF_DIR="/shared/conf/$name" \
             -e SERVICE_OPTS="-Xmx512m -Djava.security.krb5.conf=/shared/krb5.conf" \
-            "apache/hive:$v" >/dev/null
+            "$(hive_image "$v")" >/dev/null
     done
 done
 
@@ -126,7 +151,7 @@ for v in $releases; do
             [ "$SECONDS" -lt "$deadline" ] || { echo "$name (apache/hive:$v) did not listen on 9083"; exit 1; }
             sleep 2
         done
-        echo "metastore $name (apache/hive:$v) is up"
+        echo "metastore $name (apache/hive:$v) is up on $(docker exec "$run-$name" java -version 2>&1 | grep -v JDK_JAVA_OPTIONS | sed -n 1p)"
     done
 done
 
@@ -144,11 +169,11 @@ grep -q '^HMS_COMPAT=PASS' "$stage/check.log"
 # site's filesystem, same path); DR's metastore path replays the source's
 # events into the DR metastore; Iceberg 1.3.0 then reads every row there.
 case " $releases " in *" 3.1.3 "*) ;; *) exit 0 ;; esac
-hive3="apache/hive:3.1.3"
+hive3="$(hive_image 3.1.3)"
 mkdir -p "$stage/ice/classes" "$stage/lib"
 mvn -B -ntp -q dependency:copy -Dartifact=org.apache.iceberg:iceberg-hive-runtime:1.3.0 -DoutputDirectory="$stage/ice"
 mvn -B -ntp -q dependency:copy -Dartifact=org.apache.hadoop:hadoop-common:3.1.4 -DoutputDirectory="$stage/lib"
-"${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 8 -nowarn -d "$stage/ice/classes" \
+"${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 17 -nowarn -d "$stage/ice/classes" \
     -cp "$stage/ice/iceberg-hive-runtime-1.3.0.jar:$stage/lib/hadoop-common-3.1.4.jar" "$here/iceberg/IcebergTableCheck.java"
 "${JAVA_HOME:+$JAVA_HOME/bin/}javac" --release 17 -nowarn -d "$stage/check/classes" -cp "$stage/check/dr.jar" \
     "$here/iceberg/IcebergReplay.java"

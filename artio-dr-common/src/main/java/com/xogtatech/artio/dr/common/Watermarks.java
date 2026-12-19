@@ -73,8 +73,7 @@ public final class Watermarks {
     @Override
     public boolean equals(Object o) {
         if (this == o) return true;
-        if (!(o instanceof Watermarks)) return false;
-        Watermarks w = (Watermarks) o;
+        if (!(o instanceof Watermarks w)) return false;
         return lastHdfsTxId == w.lastHdfsTxId
             && lastHmsEventId == w.lastHmsEventId
             && Objects.equals(updatedAt, w.updatedAt);

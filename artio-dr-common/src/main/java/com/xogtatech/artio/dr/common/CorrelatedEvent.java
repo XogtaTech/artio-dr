@@ -56,7 +56,10 @@ public final class CorrelatedEvent {
 
     /** Transaction ID used for ordering. HMS_ONLY events use HMS eventId as proxy. */
     public long orderingTxId() {
-        return form == Form.HMS_ONLY ? hmsEvent.getEventId() : hdfsEvent.getTxId();
+        return switch (form) {
+            case HDFS_ONLY, CORRELATED -> hdfsEvent.getTxId();
+            case HMS_ONLY              -> hmsEvent.getEventId();
+        };
     }
 
     @Override

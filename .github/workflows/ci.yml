@@ -138,28 +138,24 @@ jobs:
         run: mvn -B -ntp clean verify
 
   spark-compat:
-    name: Spark copy engine (Spark 3.3.2 and 3.5.10, executors on Java 8, 11 and 17)
+    name: Spark copy engine (Spark 3.3.2 and 3.5.10, executors on Java 17)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # Java 8 for the copy engine's tests (it runs in the cluster's
-      # executors), Java 17 last so it is the build's JAVA_HOME.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: |
-            8
-            17
+          java-version: '17'
           cache: maven
-      - name: Copy engine and shared classes, tested on Java 8 against Spark 3.3.2
-        run: mvn -B -ntp verify -pl artio-dr-spark -am -Djvm="$JAVA_HOME_8_X64/bin/java"
+      - name: Copy engine and shared classes, built and tested against Spark 3.3.2
+        run: mvn -B -ntp verify -pl artio-dr-spark -am
       - name: The same, built and tested against Spark 3.5.10
         run: mvn -B -ntp clean verify -pl artio-dr-spark -am -Dspark.version=3.5.10 -Dscala.version=2.12.18
       - name: Build the daemon and copy engine JARs (Spark 3.3.2)
         run: mvn -B -ntp clean package -DskipTests -pl artio-dr-core,artio-dr-spark -am
       # The daemon as a client-mode driver on Java 17, dispatching to Apache's
-      # Spark distributions in standalone mode, executors per Java release.
+      # Spark distributions in standalone mode, executors on Java 17.
       - name: Daemon dispatch to real Spark clusters
         run: artio-dr-spark/integration/spark-compat/run.sh
 

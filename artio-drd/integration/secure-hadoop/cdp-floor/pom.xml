@@ -2,7 +2,7 @@
 <!--
   The secure fixture at Cloudera CDP 7.1.9's floor: SecureHadoopFixture (the
   same source as ../pom.xml builds) on Hadoop 3.1's MiniDFS, MiniKMS and
-  MiniKdc, built for and run on Java 8. 3.1.4 is the newest Apache Hadoop 3.1
+  MiniKdc, built for and run on Java 17. 3.1.4 is the newest Apache Hadoop 3.1
   release; CDP 7.1.9 ships 3.1.1 with backports. The libraries stay at the
   releases Hadoop 3.1.4 was built with: this is a test fixture standing in
   for the cluster, and the point is the cluster's own stack.
@@ -16,7 +16,7 @@
   <version>0.1.0</version>
   <properties>
     <hadoop.version>3.1.4</hadoop.version>
-    <maven.compiler.release>8</maven.compiler.release>
+    <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
   </properties>
   <dependencies>
@@ -48,6 +48,19 @@
       <version>${hadoop.version}</version>
       <classifier>tests</classifier>
     </dependency>
+    <!-- The JavaBeans Activation Framework and JAXB left the JDK in Java 11;
+         Hadoop 3.1's HTTP servers (NameNode, DataNode, KMS) still load
+         them. Cloudera's Java 17 builds carry them; here they are named. -->
+    <dependency>
+      <groupId>javax.activation</groupId>
+      <artifactId>javax.activation-api</artifactId>
+      <version>1.2.0</version>
+    </dependency>
+    <dependency>
+      <groupId>javax.xml.bind</groupId>
+      <artifactId>jaxb-api</artifactId>
+      <version>2.2.11</version>
+    </dependency>
     <!-- KeyStoreTestUtil's certificates; Hadoop 3.1 declares it test-scoped. -->
     <dependency>
       <groupId>org.bouncycastle</groupId>
@@ -68,6 +81,21 @@
   <build>
     <sourceDirectory>../src/main/java</sourceDirectory>
     <plugins>
+      <!-- backport/: the Java 9+ fix Cloudera's Hadoop 3.1.1 carries and
+           Apache's 3.1.4 lacks (see the file). -->
+      <plugin>
+        <groupId>org.codehaus.mojo</groupId>
+        <artifactId>build-helper-maven-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <id>backport</id>
+            <phase>generate-sources</phase>
+            <goals><goal>add-source</goal></goals>
+            <configuration><sources><source>backport</source></sources></configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-compiler-plugin</artifactId>

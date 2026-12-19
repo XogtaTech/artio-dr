@@ -29,10 +29,8 @@
     </modules>
 
     <properties>
-        <!-- Bytecode level. The daemon runs in its own JVM on Java 17; the
-             two modules that run inside the cluster's Spark executors
-             (artio-dr-common and artio-dr-spark) set 8, Cloudera CDP
-             7.1.9's floor. -->
+        <!-- Bytecode level and class library: Java 17, for the daemon and
+             for the copy engine in the cluster's Spark executors alike. -->
         <java.release>17</java.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 

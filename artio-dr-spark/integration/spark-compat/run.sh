@@ -5,22 +5,21 @@
 # The driver is the daemon's own JVM (Java 17, the daemon JAR, the Spark
 # release's jars), as on an edge node in client mode. The master and worker
 # run that Spark release's distribution (Apache's apache/spark images) on the
-# executor Java under test, so the executors are separate JVMs on Java 8, 11
-# or 17. SparkDispatchCheck.java sends CopyTasks through the copy engine and
+# executor Java (17), so the executors are separate JVMs. SparkDispatchCheck.java sends CopyTasks through the copy engine and
 # checks every file arrived byte-identical. Everything it starts or builds is
 # removed on exit.
 #
-#   SPARK_MATRIX="3.3.2:8 3.5.10:17" artio-dr-spark/integration/spark-compat/run.sh
+#   SPARK_MATRIX="3.3.2:17" artio-dr-spark/integration/spark-compat/run.sh
 #
 # Each entry is <spark release>:<executor Java>. The default covers Cloudera
-# CDP 7.1.9's Spark 3.3.2 on each JDK CDP supports, and Spark 3.5 (CDP 7.1.9
-# SP2 CHF7 and later) on 8 and 17. Needs Docker and a JDK 17+ (javac); builds
+# CDP 7.1.9's Spark 3.3.2 and Spark 3.5 (CDP 7.1.9 SP2 CHF4 and later), both
+# on Java 17, the only Java Artio supports. Needs Docker and a JDK 17+ (javac); builds
 # the JARs if they are missing.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
-matrix=${SPARK_MATRIX:-"3.3.2:8 3.3.2:11 3.3.2:17 3.5.10:8 3.5.10:17"}
+matrix=${SPARK_MATRIX:-"3.3.2:17 3.5.10:17"}
 run="artio-dr-sparkcompat-$$"
 stage="$(mktemp -d)"
 images=()
@@ -58,17 +57,18 @@ if [ -z "$core" ] || [ -z "$engine" ]; then
     engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar | sed -n 1p)
 fi
 
-# The engine JAR must load on the oldest executor Java: class file 52 (Java 8).
-# (Whole-input readers after each pipe: under pipefail, a reader that stops
-# early, like head or od -N, can fail the run on the writer's SIGPIPE.)
+# The engine JAR's Java classes (artio-dr-common) are Java 17 class files
+# (61). Its Scala classes are compiled against Java 17's class library
+# (-release 17); Scala 2.12, the Scala of Spark 3.3 and 3.5, writes class
+# file 52 whatever the target.
 classfile_major() {
     unzip -p "$engine" "$1" > "$stage/probe.class"
     od -An -tu1 -j7 -N1 "$stage/probe.class" | tr -d ' '
 }
-major=$(classfile_major com/xogtatech/artio/dr/spark/CopyPartitionExecutor.class)
 common=$(classfile_major com/xogtatech/artio/dr/common/CopyTask.class)
-[ "$major" = 52 ] && [ "$common" = 52 ] || { echo "copy engine class files are $major/$common, not 52 (Java 8)"; exit 1; }
-echo "copy engine JAR: class file 52 (Java 8) for artio-dr-spark and artio-dr-common"
+scala=$(classfile_major com/xogtatech/artio/dr/spark/CopyPartitionExecutor.class)
+[ "$common" = 61 ] && [ "$scala" = 52 ] || { echo "copy engine class files are $common (Java)/$scala (Scala), not 61/52"; exit 1; }
+echo "copy engine JAR: artio-dr-common class file 61 (Java 17); Scala classes 52 (Scala 2.12)"
 
 docker network create --label "$run" "$run" >/dev/null
 docker volume create --label "$run" "$run" >/dev/null

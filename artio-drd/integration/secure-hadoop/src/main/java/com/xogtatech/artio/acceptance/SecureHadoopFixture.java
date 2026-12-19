@@ -79,6 +79,8 @@ public final class SecureHadoopFixture {
         try {
             String qop = System.getenv().getOrDefault("ARTIO_QOP", "authentication");
             System.out.println("QOP=" + qop);
+            System.out.println("SERVERS: Hadoop " + org.apache.hadoop.util.VersionInfo.getVersion()
+                    + " (NameNode, DataNode, KMS, KDC) on Java " + System.getProperty("java.version"));
 
             Properties kdcConf = MiniKdc.createConf();
             kdc = new MiniKdc(kdcConf, baseDir);

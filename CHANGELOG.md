@@ -6,31 +6,31 @@ Earlier releases are described on the GitHub releases page.
 
 ### Changed
 - Supported platforms start at Cloudera CDP 7.1.9: Hadoop 3.1.1, Hive
-  3.1.3000, Iceberg 1.3.0, Spark 3.3.2 and 3.5, ZooKeeper 3.8.1, JDK 8, 11
-  and 17. The README's new "Supported platforms" section lists what each is
-  tested against.
-- The copy engine (`artio-dr-spark`) and the classes it shares with the
-  daemon (`artio-dr-common`) are Java 8 class files built against Java 8's
-  class library, so they load in executors on Java 8, 11 or 17. The engine
-  compiles against Spark 3.3.2 and Scala 2.12.15 (`provided`), the oldest
-  Spark it supports; it no longer needs `scala-collection-compat`. The daemon
-  stays on Java 17 in its own JVM and also compiles against Spark 3.3.2.
-- `CopyTask`, `HdfsEvent`, `BatchOutcome`, `Manifest` and `PathFilter` hold
-  their lists as `Collections.unmodifiableList` copies: `List.copyOf`'s
-  serialized form does not exist on Java 8, so a task sent from a Java 17
-  daemon could not be read by a Java 8 executor.
+  3.1.3000, Iceberg 1.3.0, Spark 3.3.2 and 3.5, ZooKeeper 3.8.1. The README's
+  new "Supported platforms" section lists what each is tested against.
+- Java 17 only, and nothing Cloudera has deprecated or removed: no Java 8 or
+  11, Spark 2, Python below 3.11, RHEL 7.9 or PostgreSQL below 14. Every
+  check runs its daemons, clients, executors, metastores and Hadoop servers
+  on Java 17, Apache's Hive 3.1 and Hadoop 3.1 included (with the module
+  flags Cloudera adds on Java 17).
+- The copy engine (`artio-dr-spark`) compiles against Spark 3.3.2 and Scala
+  2.12.15 (`provided`), the oldest Spark it supports, and against Java 17's
+  class library; it no longer needs `scala-collection-compat`. The daemon
+  also compiles against Spark 3.3.2.
 - ZooKeeper's Logback no longer reaches the copy engine's Spark classpath,
   where it displaced Spark 3.3's Log4j binding.
 
 ### Added
 - `artio-dr-spark/integration/spark-compat/run.sh` (CI): the daemon, as a
   Java 17 client-mode driver, dispatches copy tasks to Apache's Spark 3.3.2
-  and 3.5.10 standalone clusters with executors on Java 8, 11 and 17, and
-  checks every file arrives byte-identical.
+  and 3.5.10 standalone clusters with executors on Java 17, and checks every
+  file arrives byte-identical.
 - `artio-drd/integration/secure-hadoop/run.sh cdp-7.1.9` (CI): Hadoop 3.1.4's
   NameNode, DataNode and KMS and a kerberized Hive 3.1.3 metastore, on Java
-  8, at `privacy` RPC and data-transfer protection. The Go client and the
-  daemon JAR's Hadoop and metastore clients (Java 17) both run against it:
+  17, at `privacy` RPC and data-transfer protection. The Go client and the
+  daemon JAR's Hadoop and metastore clients both run against it. Its
+  in-process Hadoop 3.1.4 client carries HADOOP-12760, the Java 9+ fix that
+  Cloudera's Hadoop 3.1.1 has and Apache's 3.1.4 lacks:
   inotify, encryption-zone writes and reads, a copy between zones under
   different keys, and metastore reads and replay onto HDFS.
 - The metastore compatibility run now writes an Iceberg 1.3.0 table through

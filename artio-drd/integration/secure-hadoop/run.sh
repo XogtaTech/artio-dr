@@ -9,7 +9,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 # No argument: Hive 4.2.1 on Hadoop 3.4.3. "cdp-7.1.9": Cloudera CDP 7.1.9's
-# floor, Hadoop 3.1.4 and Hive 3.1.3 on Java 8, at the privacy protection
+# floor, Hadoop 3.1.4 and Hive 3.1.3 on Java 17, at the privacy protection
 # CDP clusters run (hadoop.rpc.protection and dfs.data.transfer.protection),
 # with the Java daemon JAR's clients checked alongside the Go client.
 case "${1:-}" in

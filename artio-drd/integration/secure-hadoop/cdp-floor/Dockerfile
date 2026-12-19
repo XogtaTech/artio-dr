@@ -1,8 +1,8 @@
 # The secure acceptance run at Cloudera CDP 7.1.9's floor: Hadoop 3.1.4
 # (NameNode, DataNode, KMS, KDC) and a kerberized Hive 3.1.3 metastore, on
-# Java 8; against them, artio-drd's Go client and the Java daemon JAR's
-# clients (Hadoop 3.4.3, Hive 4.1 metastore client) on Java 17, the daemon's
-# own JVM. Built from the repository root by ../run.sh cdp-7.1.9.
+# Java 17 as CDP 7.1.9 runs them; against them, artio-drd's Go client and the
+# Java daemon JAR's clients (Hadoop 3.4.3, Hive 4.1 metastore client), also on
+# Java 17. Built from the repository root by ../run.sh cdp-7.1.9.
 FROM golang:1.26.11-bookworm AS go-builder
 
 WORKDIR /src/artio-drd
@@ -28,24 +28,24 @@ RUN mvn -B -ntp -q -DskipTests package -pl artio-dr-core -am \
 COPY artio-drd/integration/secure-hadoop/cdp-floor/dr-client/DrClientCheck.java /dr/check/
 RUN mkdir -p /dr/classes && javac --release 17 -nowarn -d /dr/classes -cp /dr/dr.jar /dr/check/DrClientCheck.java
 
-# Kerberized Hive 3.1.3 metastore on Hadoop 3.1.4, its own classpath, Java 8.
-FROM maven:3.9.9-eclipse-temurin-8 AS hms-server
+# Kerberized Hive 3.1.3 metastore on Hadoop 3.1.4, its own classpath.
+FROM maven:3.9.9-eclipse-temurin-17 AS hms-server
 
 WORKDIR /hms-server
 COPY artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml ./pom.xml
 COPY artio-drd/integration/secure-hadoop/cdp-floor/hms-server/src ./src
 RUN mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
 
-# MiniKdc, MiniKMS and MiniDFS from Hadoop 3.1.4, Java 8.
-FROM maven:3.9.9-eclipse-temurin-8 AS fixture
+# MiniKdc, MiniKMS and MiniDFS from Hadoop 3.1.4.
+FROM maven:3.9.9-eclipse-temurin-17 AS fixture
 
 WORKDIR /fixture
 COPY artio-drd/integration/secure-hadoop/src ./src
 COPY artio-drd/integration/secure-hadoop/cdp-floor/pom.xml ./cdp-floor/pom.xml
+COPY artio-drd/integration/secure-hadoop/cdp-floor/backport ./cdp-floor/backport
 RUN cd cdp-floor && mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
 
 COPY --from=hms-server /hms-server/target /hms-server/target
-COPY --from=daemon /opt/java/openjdk /opt/jdk17
 COPY --from=daemon /dr/dr.jar /opt/dr/dr.jar
 COPY --from=daemon /dr/classes /opt/dr/classes
 RUN mkdir -p /opt/dr/conf
@@ -55,6 +55,10 @@ COPY artio-drd/integration/secure-hadoop/entrypoint.sh /opt/artio/entrypoint.sh
 ENV FIXTURE_CP=/fixture/cdp-floor/target/classes:/fixture/cdp-floor/target/dependency/*
 ENV HMS_SERVER_CLASSPATH=/hms-server/target/classes:/hms-server/target/dependency/*
 ENV HMS_SERVER_MAIN=com.xogtatech.artio.acceptance.KerberizedHms3Server
-ENV DR_JAVA=/opt/jdk17/bin/java
+ENV DR_JAVA=/opt/java/openjdk/bin/java
 ENV DR_CLIENT_CLASSPATH=/opt/dr/conf:/opt/dr/classes:/opt/dr/dr.jar
+# Hadoop 3.1 and Hive 3.1 reach into the JDK's internals; on Java 17 they
+# need what Cloudera's Java 17 support adds to every daemon's JVM. Every JVM
+# in the container picks these up (the fixture and the metastore it forks).
+ENV JDK_JAVA_OPTIONS="--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/java.util.regex=ALL-UNNAMED --add-opens=java.base/java.text=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.loader=ALL-UNNAMED --add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-opens=java.sql/java.sql=ALL-UNNAMED"
 ENTRYPOINT ["/bin/bash", "/opt/artio/entrypoint.sh"]

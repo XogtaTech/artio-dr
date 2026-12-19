@@ -4,7 +4,11 @@
 # this builds and runs natively on arm64 (Apple Silicon) as well as amd64.
 # Hadoop's bundled native libs are x86-only and simply stay unused — HDFS
 # logs one "unable to load native-hadoop library" warning and proceeds.
-FROM eclipse-temurin:11-jdk-jammy
+FROM eclipse-temurin:17-jdk-jammy
+
+# Java 17, the only Java Artio supports; Hadoop needs these module flags on it
+# (as Cloudera adds them on its Java 17 clusters). Every JVM here reads them.
+ENV JDK_JAVA_OPTIONS="--add-opens=java.base/java.lang=ALL-UNNAMED --add-opens=java.base/java.lang.reflect=ALL-UNNAMED --add-opens=java.base/java.lang.invoke=ALL-UNNAMED --add-opens=java.base/java.io=ALL-UNNAMED --add-opens=java.base/java.net=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED --add-opens=java.base/java.util=ALL-UNNAMED --add-opens=java.base/java.util.concurrent=ALL-UNNAMED --add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED --add-opens=java.base/java.util.regex=ALL-UNNAMED --add-opens=java.base/java.text=ALL-UNNAMED --add-opens=java.base/sun.nio.ch=ALL-UNNAMED --add-opens=java.base/sun.nio.cs=ALL-UNNAMED --add-opens=java.base/sun.security.action=ALL-UNNAMED --add-opens=java.base/sun.util.calendar=ALL-UNNAMED --add-opens=java.base/jdk.internal.loader=ALL-UNNAMED --add-opens=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-exports=java.security.jgss/sun.security.krb5=ALL-UNNAMED --add-opens=java.sql/java.sql=ALL-UNNAMED"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     HADOOP_VERSION=3.3.6 \
@@ -16,10 +20,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 ENV PATH=$PATH:$HADOOP_HOME/bin:$HADOOP_HOME/sbin
 
+# Python 3.11, the only Python Artio supports (jammy's python3 is 3.10).
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-        curl netcat-openbsd procps less vim-tiny python3 && \
-    rm -rf /var/lib/apt/lists/*
+        curl netcat-openbsd procps less vim-tiny python3.11 && \
+    rm -rf /var/lib/apt/lists/* && \
+    ln -sf /usr/bin/python3.11 /usr/local/bin/python3
 
 # The distribution comes from a mirror, and its checksum from Apache.
 #

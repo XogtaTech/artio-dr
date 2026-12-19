@@ -14,10 +14,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SPARK_HOME=/opt/spark \
     ARTIO_HOME=/opt/artio-dr
 
+# Python 3.11, the only Python Artio supports (jammy's python3 is 3.10).
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
-        curl netcat-openbsd procps python3 && \
-    rm -rf /var/lib/apt/lists/*
+        curl netcat-openbsd procps python3.11 && \
+    rm -rf /var/lib/apt/lists/* && \
+    ln -sf /usr/bin/python3.11 /usr/local/bin/python3
 
 # Spark arrives via COPY instead of archive.apache.org: that host serves
 # 100-500 KB/s at best and has stalled harness builds for half an hour. The
