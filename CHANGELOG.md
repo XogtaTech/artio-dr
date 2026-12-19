@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.3.0
 
 ### Changed
 - The daemon's metastore client is Hive 4.1.0's standalone client
