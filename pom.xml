@@ -34,11 +34,14 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 
         <!-- Platform versions. Hadoop 3.4 clients talk to 3.3.x and newer
-             clusters; Hive stays on 3.1.x because the metastore client must
-             speak the Hive 3.1 Thrift API; Spark is the latest 3.5 patch
+             clusters. The metastore client is Hive 4.1's standalone one:
+             4.1.0 is the newest Hive release built for Java 17 (4.2 needs
+             Java 21). DR pins every metastore call it makes to one that Hive
+             3.1 and Hive 4 servers both serve (HmsClient), so the same JAR
+             replicates from and to either. Spark is the latest 3.5 patch
              (Scala 2.12). -->
         <hadoop.version>3.4.3</hadoop.version>
-        <hive.version>3.1.3</hive.version>
+        <hive.version>4.1.0</hive.version>
         <spark.version>3.5.10</spark.version>
         <scala.binary.version>2.12</scala.binary.version>
 
@@ -60,12 +63,15 @@
         <netty.version>4.1.142.Final</netty.version>
         <jetty.version>9.4.58.v20250814</jetty.version>
         <guava.version>33.8.0-jre</guava.version>
-        <!-- 0.13.0 is the newest libthrift Hive 3.1.3's compiled metastore
-             client runs on: 0.14 moved TFramedTransport and added abstract
-             TTransport methods its SASL transport (TUGIAssumingTransport)
-             does not implement. The wire protocol is unchanged, so 0.13 talks
-             to a metastore on 0.9.3. -->
-        <libthrift.version>0.13.0</libthrift.version>
+        <!-- Hive 4.1 is built against libthrift 0.16; the binary protocol
+             and the SASL transport are unchanged since, so it runs on the
+             current release. -->
+        <libthrift.version>0.25.0</libthrift.version>
+        <!-- Hive's metastore client builds its HTTP transport on HttpClient 4,
+             which libthrift no longer brings; DR connects over the binary
+             transport, but the class links against it. -->
+        <httpclient.version>4.5.14</httpclient.version>
+        <httpcore.version>4.4.16</httpcore.version>
         <reload4j.version>1.2.27</reload4j.version>
         <log4j2.version>2.25.6</log4j2.version>
         <snappy.version>1.1.10.12</snappy.version>
@@ -109,9 +115,7 @@
                 <artifactId>hadoop-hdfs-client</artifactId>
                 <version>${hadoop.version}</version>
             </dependency>
-            <!-- Server jar: edit-log parser (FSEditLogOp, TruncateOp). Pinned
-                 so hive-standalone-metastore's transitive hadoop-hdfs:2.2.0
-                 cannot shadow it. -->
+            <!-- Server jar: edit-log parser (FSEditLogOp, TruncateOp). -->
             <dependency>
                 <groupId>org.apache.hadoop</groupId>
                 <artifactId>hadoop-hdfs</artifactId>
@@ -137,108 +141,99 @@
                 </exclusions>
             </dependency>
 
-            <!-- Hive Metastore client. The daemon is a metastore CLIENT
-                 (HiveMetaStoreClient, RetryingMetaStoreClient and the
-                 Thrift metadata objects). hive-metastore 3.1.3
-                 also declares what a metastore SERVER needs; the exclusions
-                 drop what no client path loads, and with it old releases:
-                 HBase 2.0.0-alpha4 (Hadoop 2.7.1, log4j 1.2.17,
-                 commons-beanutils 1.7), Hadoop 2.6.0 (jets3t,
-                 java-xmlbuilder), Tephra (gson 2.2.4), the YARN
-                 ResourceManager behind hive-shims (dnsjava, jettison,
-                 jackson-jaxrs 1.9), ORC 1.5.1 (aircompressor 0.10), the
-                 HiveServer2 web UI's Jetty 9.3, Ant, and Derby, the
-                 embedded metastore database. -->
+            <!-- Hive Metastore client. The daemon is a metastore CLIENT:
+                 HiveMetaStoreClient, RetryingMetaStoreClient, the SASL
+                 transport and the Thrift metadata objects, all in Hive 4.1's
+                 standalone-metastore-common. That artifact also declares what
+                 a metastore SERVER needs; the exclusions drop what no client
+                 path loads: the gRPC transport and its Netty, the server's
+                 connection pool (HikariCP), Derby, ORC, its LDAP and
+                 templating libraries, and the dropwizard metrics reporters
+                 (metrics-json would also shadow Spark's copy, see below). -->
             <dependency>
                 <groupId>org.apache.hive</groupId>
-                <artifactId>hive-metastore</artifactId>
+                <artifactId>hive-standalone-metastore-common</artifactId>
                 <version>${hive.version}</version>
                 <exclusions>
                     <exclusion>
-                        <groupId>org.apache.hbase</groupId>
+                        <groupId>io.grpc</groupId>
                         <artifactId>*</artifactId>
                     </exclusion>
-                    <exclusion>
-                        <groupId>co.cask.tephra</groupId>
-                        <artifactId>*</artifactId>
-                    </exclusion>
-                    <exclusion>
-                        <groupId>org.apache.hadoop</groupId>
-                        <artifactId>hadoop-yarn-server-resourcemanager</artifactId>
-                    </exclusion>
-                    <!-- Hadoop 2.6.0 through a metrics reporter; the Hadoop
-                         classes come from hadoop-client-api above. -->
-                    <exclusion>
-                        <groupId>org.apache.hadoop</groupId>
-                        <artifactId>hadoop-common</artifactId>
-                    </exclusion>
-                    <exclusion>
-                        <groupId>org.apache.hadoop</groupId>
-                        <artifactId>hadoop-auth</artifactId>
-                    </exclusion>
-                    <!-- protobuf 2.5.0: the metastore server's file-metadata
-                         cache; no client call uses it. -->
                     <exclusion>
                         <groupId>com.google.protobuf</groupId>
                         <artifactId>protobuf-java</artifactId>
                     </exclusion>
                     <exclusion>
-                        <groupId>org.apache.orc</groupId>
-                        <artifactId>orc-core</artifactId>
-                    </exclusion>
-                    <exclusion>
-                        <groupId>org.eclipse.jetty</groupId>
-                        <artifactId>*</artifactId>
-                    </exclusion>
-                    <exclusion>
-                        <groupId>org.apache.ant</groupId>
-                        <artifactId>*</artifactId>
+                        <groupId>com.zaxxer</groupId>
+                        <artifactId>HikariCP</artifactId>
                     </exclusion>
                     <exclusion>
                         <groupId>org.apache.derby</groupId>
                         <artifactId>derby</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.orc</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.springframework.ldap</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.antlr</groupId>
+                        <artifactId>ST4</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.commons</groupId>
+                        <artifactId>commons-jexl3</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>javolution</groupId>
+                        <artifactId>javolution</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.github.ben-manes.caffeine</groupId>
+                        <artifactId>caffeine</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.github.joshelser</groupId>
+                        <artifactId>dropwizard-metrics-hadoop-metrics2-reporter</artifactId>
                     </exclusion>
                     <!-- Libraries Spark also ships, which call Jackson. The
                          daemon JAR relocates Jackson, so a copy of these in
                          it would shadow Spark's and hand Spark a relocated
                          Jackson type when Spark dispatch runs in-process
                          (Spark's MetricsServlet fails verification on
-                         metrics-json). The metastore client needs none of
-                         them: Avro and Arrow serve Hive's SerDes, metrics-json
-                         its JSON metrics reporter. -->
-                    <exclusion>
-                        <groupId>org.apache.avro</groupId>
-                        <artifactId>*</artifactId>
-                    </exclusion>
-                    <exclusion>
-                        <groupId>org.apache.arrow</groupId>
-                        <artifactId>*</artifactId>
-                    </exclusion>
+                         metrics-json). -->
                     <exclusion>
                         <groupId>io.dropwizard.metrics</groupId>
-                        <artifactId>metrics-json</artifactId>
+                        <artifactId>*</artifactId>
                     </exclusion>
                     <exclusion>
-                        <groupId>log4j</groupId>
-                        <artifactId>log4j</artifactId>
-                    </exclusion>
-                    <!-- SLF4J 1.x binding and servlet glue for Log4j 2; the
-                         daemon logs through SLF4J 2 and Logback. -->
-                    <exclusion>
-                        <groupId>org.apache.logging.log4j</groupId>
-                        <artifactId>log4j-slf4j-impl</artifactId>
+                        <groupId>javax.annotation</groupId>
+                        <artifactId>javax.annotation-api</artifactId>
                     </exclusion>
                     <exclusion>
-                        <groupId>org.apache.logging.log4j</groupId>
-                        <artifactId>log4j-web</artifactId>
-                    </exclusion>
-                    <!-- Second copy of the org.apache.log4j API; Hadoop's
-                         reload4j already provides it. -->
-                    <exclusion>
-                        <groupId>org.apache.logging.log4j</groupId>
-                        <artifactId>log4j-1.2-api</artifactId>
+                        <groupId>commons-logging</groupId>
+                        <artifactId>commons-logging</artifactId>
                     </exclusion>
                 </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents</groupId>
+                <artifactId>httpclient</artifactId>
+                <version>${httpclient.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>commons-logging</groupId>
+                        <artifactId>commons-logging</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents</groupId>
+                <artifactId>httpcore</artifactId>
+                <version>${httpcore.version}</version>
             </dependency>
 
             <!-- ZooKeeper via Curator -->
@@ -339,6 +334,22 @@
                 <groupId>org.apache.thrift</groupId>
                 <artifactId>libthrift</artifactId>
                 <version>${libthrift.version}</version>
+                <exclusions>
+                    <!-- TServlet and THttpClient only: DR serves nothing over
+                         Thrift and connects over the binary transport. -->
+                    <exclusion>
+                        <groupId>jakarta.servlet</groupId>
+                        <artifactId>jakarta.servlet-api</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.httpcomponents.client5</groupId>
+                        <artifactId>httpclient5</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.httpcomponents.core5</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
             <dependency>
                 <groupId>org.apache.thrift</groupId>

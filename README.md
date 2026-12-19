@@ -467,16 +467,20 @@ reader assumes is how a guarantee turns back into a habit.
 ### What CI runs
 
 Every push and pull request (`.github/workflows/ci.yml`): `ci/check.sh`, the
-Maven build, and a check that the vendored modules match `go.mod`. The Go
-job starts three object-store emulators first — Azurite, fake-gcs-server
-and an S3 server (versitygw, with the credentials `s3_minio_test.go` uses)
-— and then re-runs the object-store packages verbosely, failing if any of
-their tests skipped because an emulator did not answer.
+Maven build, a check that the vendored modules match `go.mod`, and the
+metastore compatibility run (see
+[Hive metastore versions](#hive-metastore-versions)). The Go job starts three
+object-store emulators first — Azurite, fake-gcs-server and an S3 server
+(versitygw, with the credentials `s3_minio_test.go` uses) — and then re-runs
+the object-store packages verbosely, failing if any of their tests skipped
+because an emulator did not answer.
 
-Not run in CI: a Hive Metastore (`ARTIO_HMS_ADDR`), the Parquet and Avro
-fixture tests that read a file named by `ARTIO_TEST_PARQUET` or
-`ARTIO_TEST_AVRO`, and real cloud accounts (S3, GCS, Azure); the emulators
-stand in for the last.
+Not run in CI: the Go daemon's Kerberized HMS and HDFS acceptance
+(`artio-drd/integration/secure-hadoop/run.sh`; `ci/hms-acceptance.sh` runs it
+together with the compatibility run), a Hive Metastore for the Go tests
+(`ARTIO_HMS_ADDR`), the Parquet and Avro fixture tests that read a file named
+by `ARTIO_TEST_PARQUET` or `ARTIO_TEST_AVRO`, and real cloud accounts (S3,
+GCS, Azure); the emulators stand in for the last.
 
 ## Build
 
@@ -558,8 +562,10 @@ artio-drd verify \
 ## Requirements
 
 - Java 17, Go 1.26 or newer (to build)
-- Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.1)
-- Hive Metastore 3.1.x, notification log retention ≥ 72 hours
+- Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.3)
+- Hive Metastore 3.1.x or 4.x, plain Thrift or Kerberos (SASL/GSSAPI), with
+  notification log retention ≥ 72 hours. Source and target may run different
+  releases; see [Hive metastore versions](#hive-metastore-versions)
 - ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)
 - YARN with a dedicated `artio_dr` queue, for the Spark tier
 - Cross-site link — 10 Gbps recommended above ~200 nodes
@@ -570,23 +576,54 @@ Versions are pinned once, in the parent POM's `dependencyManagement`.
 
 | Artifact | Carries | Supplied by the cluster (`provided`) |
 |---|---|---|
-| `artio-dr-core-*-all.jar`, the daemon | Hadoop 3.4 client and the edit-log reader (`hadoop-hdfs`), the Hive 3.1 metastore client, Curator/ZooKeeper, Jackson, Logback | Spark, added to the classpath only when Spark dispatch is on |
+| `artio-dr-core-*-all.jar`, the daemon | Hadoop 3.4 client and the edit-log reader (`hadoop-hdfs`), the Hive 4.1 metastore client, Curator/ZooKeeper, Jackson, Logback | Spark, added to the classpath only when Spark dispatch is on |
 | `artio-dr-spark-*-all.jar`, the copy engine | artio-dr-common, Jackson, SnakeYAML | Spark, Scala, Hadoop and the S3A/ABFS connectors |
 
 Both JARs relocate Jackson to `com.xogtatech.artio.dr.shaded.jackson`, so
 their release never meets the older one Spark puts on the classpath.
-`hive-metastore` declares what a metastore server and Hive's SerDes need;
-the daemon is a client, and the parent POM excludes those jars (HBase,
-Tephra, Derby, the YARN ResourceManager, Jetty, ORC, Avro, Arrow) along with
-the Hadoop 2 and log4j 1.2 copies they brought. Hadoop's `reload4j` provides the
-log4j 1 API. `libthrift` is held at 0.13.0, the newest release Hive 3.1's
-compiled metastore client (including its Kerberos SASL transport) runs on.
-Notification bodies are read by the daemon's own `HiveNotificationMessages`
-(Jackson 2 and Thrift's JSON protocol), so Hive's Jackson 1 deserializer and
-Jackson 1 itself are not shipped.
+The metastore client is Hive 4.1's `hive-standalone-metastore-common`, which
+also declares what a metastore server needs; the daemon is a client, and the
+parent POM excludes those jars (the gRPC transport, HikariCP, Derby, ORC, its
+LDAP and templating libraries, the dropwizard metrics reporters). Hadoop's
+`reload4j` provides the log4j 1 API. `libthrift` is the current release
+(0.25.0); Hive 4.1 is built against 0.16 and its binary protocol and Kerberos
+SASL transport run unchanged on it. Notification bodies are read by the
+daemon's own `HiveNotificationMessages` (Jackson 2 and Thrift's JSON
+protocol), so neither Hive's Jackson 1 deserializer nor Jackson 1 is shipped.
 
 `mvn dependency:tree -Dscope=runtime -pl artio-dr-core` lists what the
 daemon JAR carries; the shade plugin prints the same set as it builds.
+
+## Hive metastore versions
+
+Artio DR replicates from and to Hive 3.1 and Hive 4 metastores, in any
+combination: a Hive 3.1 source can feed a Hive 4 target and the other way
+round, over plain Thrift or Kerberos (SASL/GSSAPI), and either can feed AWS
+Glue.
+
+- **Calls.** The daemon's client is Hive 4.1.0's. Every metastore call DR
+  makes goes through `HmsClient`, which issues only Thrift RPCs that Hive 3.1
+  and Hive 4 both serve (`create_table`, `get_table_req`,
+  `alter_table_with_environment_context`, `add_partitions_req`,
+  `get_next_notification` and the rest), on the connection Hive's client
+  opens, so Kerberos, delegation tokens, SSL and reconnects are Hive's own.
+  `HmsClientTest` holds each call to the RPC list of Hive 3.1.3's metastore.
+- **Notifications.** Hive 3.1 writes JSON (`json-0.2`); Hive 4 writes the same
+  JSON gzipped and Base64-encoded by default (`gzip(json-2.0)`), or plain
+  with `JSONMessageEncoder`. The event stream inflates each body once, so the
+  location rewrite, the ACID guard and both replayers read JSON from either
+  release.
+- **Proof.** `artio-dr-core/integration/hms-compat/run.sh` runs Apache's own
+  `apache/hive:3.1.3` and `apache/hive:4.2.1` images, each as a plain source,
+  a plain target and a kerberized target, plus an MIT KDC and moto for Glue.
+  Notifications written by each release's `DbNotificationListener` are
+  replayed into every target: all eight event kinds (database, table and
+  partition create, alter and drop), a second pass that must change nothing,
+  and the drops; then each kerberized metastore's own log is read back over
+  SASL. CI runs it on every pull request (`HIVE_RELEASES` picks other
+  releases). `artio-drd/integration/secure-hadoop/run.sh` runs the Go
+  daemon's SASL transport against a kerberized Hive 4.2.1 metastore.
+  `ci/hms-acceptance.sh` runs both.
 
 ## Forked dependencies
 

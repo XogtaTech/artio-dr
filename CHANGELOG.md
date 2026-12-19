@@ -2,6 +2,43 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Changed
+- The daemon's metastore client is Hive 4.1.0's standalone client
+  (`hive-standalone-metastore-common`), from Hive 3.1.3's `hive-metastore`.
+  It replicates from and to Hive 3.1 and Hive 4 metastores alike: every call
+  DR makes goes through `HmsClient`, which issues only Thrift RPCs that both
+  serve (Hive 4's client otherwise sends `create_table_req`,
+  `get_database_req`, `drop_partition_req` and other calls a Hive 3.1
+  metastore does not have). `HmsClientTest` holds each call to the RPC list of
+  Hive 3.1.3's metastore.
+- Hive 4 notification bodies are read: Hive 4's default `gzip(json-2.0)`
+  format (Base64 gzip) is inflated as the event stream reads each event, so
+  location rewriting, the ACID guard and both replayers see JSON from either
+  release. `HiveNotificationMessagesTest` now also runs on bodies written by
+  Hive 4.1.0's `JSONMessageEncoder` and `GzipJSONMessageEncoder`.
+- `libthrift` 0.25.0 (from 0.13.0), clearing CVE-2020-13949,
+  CVE-2026-43869, CVE-2026-43871 and CVE-2026-48586. `commons-lang` 2.6
+  (CVE-2025-48924) is no longer a dependency or in the daemon JAR. The daemon
+  still runs on Java 17; Hive 4.1.0 is the newest Hive release built for it.
+- Metastore compatibility run (`artio-dr-core/integration/hms-compat/run.sh`,
+  in CI): Apache's own `apache/hive:3.1.3` and `apache/hive:4.2.1` images,
+  plain and Kerberos, and Glue (moto). Notifications from each release are
+  replayed into every target, all eight event kinds, with an idempotent
+  second pass and the drops; then the kerberized metastores' own logs are
+  read back over SASL. No manifest of this repository depends on Hive 3.1.
+- Kerberized HMS harness (`artio-drd/integration/secure-hadoop`): its test
+  metastore is Hive 4.2.1 on Hadoop 3.4.3 and Java 21 (Derby 10.17,
+  libthrift 0.25), and the MiniDFS/KMS fixture is Hadoop 3.4.3 with its
+  libraries pinned to maintained releases.
+
+### Fixed
+- A purged range in the metastore notification log now stops HMS replication
+  with the operator-facing gap error and bootstrap instructions, as designed.
+  Hive's client threw on a gap before DR's own check could see it, so the
+  stream retried the same poll indefinitely.
+
 ## v1.2.2
 
 ### Changed

@@ -26,8 +26,8 @@ Source and license: https://github.com/apache/hadoop
 
 `artio-drd/integration/secure-hadoop/hms-server/.../KerberizedHmsServer.java`,
 an acceptance-test fixture that is not part of any shipped artefact, follows
-the secure-mode start-up sequence of `HiveMetaStore.startMetaStore` in Apache
-Hive 3.1.3. Apache Hive is Copyright 2008-2019 The Apache Software Foundation
+the secure-mode start-up sequence of `HiveMetaStore.startBinaryMetastore` in
+Apache Hive 4.2.1. Apache Hive is Copyright 2008-2026 The Apache Software Foundation
 and is distributed under the Apache License 2.0 (`licenses/Apache-2.0.txt`).
 The file's header says what differs from upstream.
 

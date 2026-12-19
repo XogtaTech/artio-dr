@@ -19,24 +19,36 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * The metastore objects behind the notification bodies in
  * {@code src/test/resources/hive-notifications}.
  *
- * <p>Those bodies were written by Hive 3.1.3's own {@code JSONMessageFactory}
- * (the class {@code DbNotificationListener} uses) from exactly these objects:
+ * <p>Each directory there holds the bodies one Hive release's
+ * {@code DbNotificationListener} encoder wrote from exactly these objects,
+ * and a {@code FORMAT} file with the {@code messageFormat} it stamps:
  * <ul>
- *   <li>{@code create-database.json}: {@code buildCreateDatabaseMessage(database())}</li>
- *   <li>{@code drop-database.json}: {@code buildDropDatabaseMessage(database())}</li>
- *   <li>{@code create-table.json}: {@code buildCreateTableMessage(table(), files)}</li>
- *   <li>{@code alter-table.json}: {@code buildAlterTableMessage(table(), tableAfter(), false)}</li>
- *   <li>{@code drop-table.json}: {@code buildDropTableMessage(table())}</li>
- *   <li>{@code add-partition.json}: {@code buildAddPartitionMessage(table(), partitions(), files)}</li>
- *   <li>{@code alter-partition.json}: {@code buildAlterPartitionMessage(table(), partitions()[0], partitionAfter(), false)}</li>
- *   <li>{@code drop-partition.json}: {@code buildDropPartitionMessage(table(), partitions())}</li>
+ *   <li>{@code hive-3.1.3}: Hive 3.1.3's {@code JSONMessageFactory}
+ *       ({@code json-0.2})</li>
+ *   <li>{@code hive-4.1.0-json}: Hive 4.1.0's {@code MessageBuilder} through
+ *       {@code JSONMessageEncoder} ({@code json-0.2})</li>
+ *   <li>{@code hive-4.1.0-gzip}: the same messages through
+ *       {@code GzipJSONMessageEncoder}, Hive 4's default ({@code gzip(json-2.0)}:
+ *       Base64 of gzipped JSON)</li>
  * </ul>
- * Hive's own {@code JSONMessageDeserializer} read every one of them back to
+ * The messages are:
+ * <ul>
+ *   <li>{@code create-database}: {@code buildCreateDatabaseMessage(database())}</li>
+ *   <li>{@code drop-database}: {@code buildDropDatabaseMessage(database())}</li>
+ *   <li>{@code create-table}: {@code buildCreateTableMessage(table(), files)}</li>
+ *   <li>{@code alter-table}: {@code buildAlterTableMessage(table(), tableAfter(), false[, null])}</li>
+ *   <li>{@code drop-table}: {@code buildDropTableMessage(table())}</li>
+ *   <li>{@code add-partition}: {@code buildAddPartitionMessage(table(), partitions(), files)}</li>
+ *   <li>{@code alter-partition}: {@code buildAlterPartitionMessage(table(), partitions()[0], partitionAfter(), false[, null])}</li>
+ *   <li>{@code drop-partition}: {@code buildDropPartitionMessage(table(), partitions())}</li>
+ * </ul>
+ * Each release's own message deserializer read every one of them back to
  * objects equal to these; {@code HiveNotificationMessagesTest} holds
  * {@link HiveNotificationMessages} to the same result.
  */
@@ -46,10 +58,25 @@ final class HiveMessageFixtures {
 
     static final String PRIMARY = "hdfs://primary-nn:8020";
 
-    static String body(String name) {
-        try (InputStream in = HiveMessageFixtures.class.getResourceAsStream("/hive-notifications/" + name)) {
-            if (in == null) throw new IllegalStateException("missing fixture " + name);
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
+    /** The fixture directories: one per Hive release and encoder. */
+    static final List<String> SOURCES = List.of("hive-3.1.3", "hive-4.1.0-json", "hive-4.1.0-gzip");
+
+    /** The body {@code source} wrote for {@code message}, exactly as stored in the notification log. */
+    static String body(String source, String message) {
+        String dir = "/hive-notifications/" + source + "/";
+        String b64 = resource(dir + message + ".b64");
+        return b64 != null ? b64 : Objects.requireNonNull(resource(dir + message + ".json"),
+                () -> "missing fixture " + source + "/" + message);
+    }
+
+    /** The {@code messageFormat} {@code source} stamps on its notifications. */
+    static String format(String source) {
+        return Objects.requireNonNull(resource("/hive-notifications/" + source + "/FORMAT"));
+    }
+
+    private static String resource(String path) {
+        try (InputStream in = HiveMessageFixtures.class.getResourceAsStream(path)) {
+            return in == null ? null : new String(in.readAllBytes(), StandardCharsets.UTF_8).strip();
         } catch (IOException e) {
             throw new IllegalStateException(e);
         }

@@ -8,7 +8,7 @@ set -euo pipefail
 # with a COPY error that reads like a missing source file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-image="artio-dr-secure-hadoop:3.4.1"
+image="artio-dr-secure-hadoop:hive4.2-hadoop3.4.3"
 
 docker build \
   --file "$root/artio-drd/integration/secure-hadoop/Dockerfile" \

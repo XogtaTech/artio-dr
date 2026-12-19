@@ -4,9 +4,7 @@
 package com.xogtatech.artio.dr.catchup;
 
 import com.xogtatech.artio.dr.common.PathFilter;
-import org.apache.hadoop.hive.conf.HiveConf;
-import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
-import org.apache.hadoop.hive.metastore.IMetaStoreClient;
+import com.xogtatech.artio.dr.hms.HmsClient;
 import org.apache.hadoop.hive.metastore.api.CurrentNotificationEventId;
 import org.apache.hadoop.hive.metastore.api.Database;
 import org.apache.hadoop.hive.metastore.api.Partition;
@@ -105,8 +103,8 @@ public final class HmsBootstrapper {
     }
 
     public Result run() throws Exception {
-        IMetaStoreClient src = client(sourceHmsUri);
-        IMetaStoreClient dst = client(targetHmsUri);
+        HmsClient src = HmsClient.connect(sourceHmsUri);
+        HmsClient dst = HmsClient.connect(targetHmsUri);
         try {
             // Step 1: pin the resume point BEFORE walking, so DDL racing the
             // walk is re-delivered by the notification log afterwards.
@@ -168,7 +166,7 @@ public final class HmsBootstrapper {
                             rewritten.add(p);
                         }
                         if (!rewritten.isEmpty()) {
-                            dst.add_partitions(rewritten, /*ifNotExists*/ true, /*needResult*/ false);
+                            dst.addPartitions(rewritten, /*ifNotExists*/ true);
                             nPart += rewritten.size();
                         }
                     }
@@ -188,12 +186,6 @@ public final class HmsBootstrapper {
 
     // ── helpers ────────────────────────────────────────────────────────────
 
-    private IMetaStoreClient client(String uri) throws Exception {
-        HiveConf conf = new HiveConf();
-        conf.setVar(HiveConf.ConfVars.METASTOREURIS, uri);
-        return new HiveMetaStoreClient(conf);
-    }
-
     /** Hive 3 managed transactional detection via table properties. */
     private static boolean isAcid(Table t) {
         if (t.getParameters() == null) return false;
@@ -207,32 +199,8 @@ public final class HmsBootstrapper {
 
     private void rewriteDb(Database db) {
         if (db.isSetLocationUri()) db.setLocationUri(rw(db.getLocationUri()));
-        rewriteManagedLocationReflectively(db);
-    }
-
-    /**
-     * managedLocationUri exists only in Hive 4+; Hive 3.1.3 (our compile-time
-     * dependency) has no such field. Rewrite it reflectively so the same
-     * binary works on both — absent on Hive 3 is a silent no-op.
-     */
-    private void rewriteManagedLocationReflectively(Database db) {
-        try {
-            java.lang.reflect.Method isSet = db.getClass().getMethod("isSetManagedLocationUri");
-            if ((Boolean) isSet.invoke(db)) {
-                java.lang.reflect.Method get = db.getClass().getMethod("getManagedLocationUri");
-                String uri = (String) get.invoke(db);
-                if (uri != null) {
-                    java.lang.reflect.Method set = db.getClass().getMethod(
-                            "setManagedLocationUri", String.class);
-                    set.invoke(db, rw(uri));
-                }
-            }
-        } catch (NoSuchMethodException ignored) {
-            // Hive 3 — no managed location concept
-        } catch (ReflectiveOperationException e) {
-            org.slf4j.LoggerFactory.getLogger(HmsBootstrapper.class)
-                    .warn("Failed to rewrite managedLocationUri for database {}", db.getName(), e);
-        }
+        // managedLocationUri: Hive 4 only; a Hive 3.1 metastore never sets it.
+        if (db.isSetManagedLocationUri()) db.setManagedLocationUri(rw(db.getManagedLocationUri()));
     }
 
     private void rewriteTable(Table t) {

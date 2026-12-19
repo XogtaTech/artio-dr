@@ -2,8 +2,8 @@
  * Copyright 2026 Xogta Technologies Limited
  *
  * main() follows the secure-mode start-up sequence of
- * org.apache.hadoop.hive.metastore.HiveMetaStore.startMetaStore in
- * Apache Hive 3.1.3 (standalone-metastore), Copyright 2008-2019 The Apache
+ * org.apache.hadoop.hive.metastore.HiveMetaStore.startBinaryMetastore in
+ * Apache Hive 4.2.1 (standalone-metastore), Copyright 2008-2026 The Apache
  * Software Foundation, licensed under the Apache License, Version 2.0
  * (http://www.apache.org/licenses/LICENSE-2.0; a copy is in
  * licenses/Apache-2.0.txt at the repository root).
@@ -11,9 +11,10 @@
  * Changes from that sequence: the SASL bridge is obtained through
  * HadoopThriftAuthBridge.getBridge(); the transport factory and processor are
  * wrapped to log each connection, SASL outcome and message; SSL, framed
- * transport, the compact protocol, the non-SASL paths, worker-thread limits
- * and connection metrics are omitted; and the metastore schema, a database
- * and a delegation token are set up for the acceptance run. See NOTICE.
+ * transport, the compact protocol, the non-SASL paths, the HTTP transport,
+ * worker-thread limits and connection metrics are omitted; and the metastore
+ * schema, a database and a delegation token are set up for the acceptance
+ * run. See NOTICE.
  */
 package com.xogtatech.artio.acceptance;
 
@@ -26,12 +27,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.hadoop.conf.Configuration;
-import org.apache.hadoop.hive.conf.HiveConf;
-import org.apache.hadoop.hive.metastore.HiveMetaStore;
+import org.apache.hadoop.hive.metastore.AuthFactory;
+import org.apache.hadoop.hive.metastore.HMSHandler;
+import org.apache.hadoop.hive.metastore.HMSHandlerProxyFactory;
 import org.apache.hadoop.hive.metastore.HiveMetaStoreClient;
+import org.apache.hadoop.hive.metastore.IHMSHandler;
 import org.apache.hadoop.hive.metastore.IMetaStoreClient;
-import org.apache.hadoop.hive.metastore.RetryingHMSHandler;
 import org.apache.hadoop.hive.metastore.api.Database;
+import org.apache.hadoop.hive.metastore.conf.MetastoreConf;
+import org.apache.hadoop.hive.metastore.conf.MetastoreConf.ConfVars;
 import org.apache.hadoop.hive.metastore.api.ThriftHiveMetastore;
 import org.apache.hadoop.hive.metastore.security.HadoopThriftAuthBridge;
 import org.apache.hadoop.security.UserGroupInformation;
@@ -48,7 +52,7 @@ import org.apache.thrift.transport.TTransportFactory;
 /**
  * A kerberized Hive Metastore in a box, for the Go SASL acceptance run.
  *
- * <p>This is HiveMetaStore.startMetaStore's secure-mode path replicated
+ * <p>This is HiveMetaStore.startBinaryMetastore's secure-mode path replicated
  * line-for-line — same bridge, same processor, same TThreadPoolServer args —
  * with one difference: every connection boundary announces itself on stderr.
  * A client whose handshake vanishes into an unlogged worker exception is
@@ -117,10 +121,10 @@ public final class KerberizedHmsServer {
         String hivePrincipal = "hive/localhost@" + realm;
         String hdfsPrincipal = "hdfs/localhost@" + realm;
 
-        HiveConf conf = new HiveConf(KerberizedHmsServer.class);
-        conf.setBoolVar(HiveConf.ConfVars.METASTORE_USE_THRIFT_SASL, true);
-        conf.setVar(HiveConf.ConfVars.METASTORE_KERBEROS_PRINCIPAL, hivePrincipal);
-        conf.setVar(HiveConf.ConfVars.METASTORE_KERBEROS_KEYTAB_FILE, keytab);
+        Configuration conf = MetastoreConf.newMetastoreConf();
+        MetastoreConf.setBoolVar(conf, ConfVars.USE_THRIFT_SASL, true);
+        MetastoreConf.setVar(conf, ConfVars.KERBEROS_PRINCIPAL, hivePrincipal);
+        MetastoreConf.setVar(conf, ConfVars.KERBEROS_KEYTAB_FILE, keytab);
         conf.set("hadoop.security.authentication", "kerberos");
         conf.set("fs.defaultFS", namenodeUri);
         conf.set("dfs.namenode.kerberos.principal", hdfsPrincipal);
@@ -131,12 +135,11 @@ public final class KerberizedHmsServer {
         // run answers.
         conf.set("hadoop.rpc.protection", qop);
 
-        conf.setVar(HiveConf.ConfVars.METASTORECONNECTURLKEY,
-                "jdbc:derby:" + derbyDir + ";create=true");
-        conf.setBoolVar(HiveConf.ConfVars.METASTORE_AUTO_CREATE_ALL, true);
-        conf.setBoolVar(HiveConf.ConfVars.METASTORE_SCHEMA_VERIFICATION, false);
-        conf.setVar(HiveConf.ConfVars.METASTOREWAREHOUSE, warehouseDir);
-        conf.setVar(HiveConf.ConfVars.METASTORE_TRANSACTIONAL_EVENT_LISTENERS,
+        MetastoreConf.setVar(conf, ConfVars.CONNECT_URL_KEY, "jdbc:derby:" + derbyDir + ";create=true");
+        MetastoreConf.setBoolVar(conf, ConfVars.AUTO_CREATE_ALL, true);
+        MetastoreConf.setBoolVar(conf, ConfVars.SCHEMA_VERIFICATION, false);
+        MetastoreConf.setVar(conf, ConfVars.WAREHOUSE, warehouseDir);
+        MetastoreConf.setVar(conf, ConfVars.TRANSACTIONAL_EVENT_LISTENERS,
                 "org.apache.hive.hcatalog.listener.DbNotificationListener");
 
         ensureNotificationSequence(derbyDir);
@@ -144,35 +147,20 @@ public final class KerberizedHmsServer {
         UserGroupInformation.setConfiguration(conf);
         UserGroupInformation.loginUserFromKeytab(hivePrincipal, keytab);
 
-        // ── HiveMetaStore.startMetaStore, secure-mode path, instrumented ────
-        // getBridge() is the public factory HiveMetaStore.main itself uses;
-        // the concrete HadoopThriftAuthBridge23 ctor is protected.
-        HadoopThriftAuthBridge.Server saslServer =
-                HadoopThriftAuthBridge.getBridge()
-                        .createServer(keytab, hivePrincipal, null);
+        // ── HiveMetaStore.startBinaryMetastore, secure-mode path, instrumented ─
+        // AuthFactory builds the SASL server from the keytab and principal
+        // above and starts the delegation-token secret manager on it.
+        HMSHandler baseHandler = new HMSHandler("new db based metaserver", conf);
+        AuthFactory authFactory = new AuthFactory(HadoopThriftAuthBridge.getBridge(), conf, baseHandler);
+        HadoopThriftAuthBridge.Server saslServer = authFactory.getSaslServer();
+        TOKEN_MANAGER = authFactory.getDelegationTokenManager();
+        System.out.println("[hms-init] delegation token secret manager started");
 
-        var handler = (org.apache.hadoop.hive.metastore.IHMSHandler)
-                RetryingHMSHandler.getProxy(conf,
-                        new HiveMetaStore.HMSHandler("new db based metaserver", conf, false), false);
-
-        // HiveMetaStore.startMetaStore starts the delegation-token secret
-        // manager on the SASL server before building the transport factory.
-        // Our clone omitted it, so get_delegation_token answered with a
-        // MetaException wrapping a NullPointerException — there was no manager
-        // to mint from. Without this the token path cannot be exercised at all.
-        try {
-            TOKEN_MANAGER = new org.apache.hadoop.hive.metastore.security.MetastoreDelegationTokenManager();
-            TOKEN_MANAGER.startDelegationTokenSecretManager(conf, handler.getMS(),
-                    HadoopThriftAuthBridge.Server.ServerMode.METASTORE);
-            saslServer.setSecretManager(TOKEN_MANAGER.getSecretManager());
-            System.out.println("[hms-init] delegation token secret manager started");
-        } catch (Exception e) {
-            TOKEN_MANAGER = null;
-            System.out.println("[hms-init] WARNING: delegation tokens unavailable: " + e);
-        }
-
-        TTransportFactory transportFactory = saslServer.createTransportFactory(
-                org.apache.hadoop.hive.metastore.utils.MetaStoreUtils.getMetaStoreSaslProperties(conf, false));
+        IHMSHandler handler = HMSHandlerProxyFactory.getProxy(conf, baseHandler, false);
+        // AuthFactory.getAuthTransFactory's Kerberos branch (package-private).
+        TTransportFactory transportFactory = saslServer.wrapTransportFactoryInClientUGI(
+                saslServer.createSaslServerTransportFactory(
+                        org.apache.hadoop.hive.metastore.utils.MetaStoreUtils.getMetaStoreSaslProperties(conf, false)));
         TProcessor processor = saslServer.wrapProcessor(
                 new ThriftHiveMetastore.Processor<>(handler));
 
@@ -216,32 +204,6 @@ public final class KerberizedHmsServer {
     }
 
 
-/**
- * Hex-dumps every read/write that crosses the post-SASL transport, so a hung
- * RPC shows exactly which side stopped speaking and with what bytes.
- */
-static final class LoggingTransport extends org.apache.thrift.transport.TTransport {
-    private final TTransport inner;
-    LoggingTransport(TTransport inner) { this.inner = inner; }
-    @Override public boolean isOpen() { return inner.isOpen(); }
-    @Override public void open() throws org.apache.thrift.transport.TTransportException { inner.open(); }
-    @Override public void close() { System.err.println("[wire] CLOSE"); inner.close(); }
-    @Override public int read(byte[] buf, int off, int len) throws org.apache.thrift.transport.TTransportException {
-        int n = inner.read(buf, off, len);
-        System.err.println("[wire] READ  " + n + "B " + hex(buf, off, Math.min(n, 24)));
-        return n;
-    }
-    @Override public void write(byte[] buf, int off, int len) throws org.apache.thrift.transport.TTransportException {
-        System.err.println("[wire] WRITE " + len + "B " + hex(buf, off, Math.min(len, 24)));
-        inner.write(buf, off, len);
-    }
-    private static String hex(byte[] b, int off, int count) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < count; i++) sb.append(String.format("%02x", b[off + i]));
-        return sb.toString();
-    }
-}
-
     private static TTransportFactory logWraps(TTransportFactory inner) {
         return new TTransportFactory() {
             @Override public TTransport getTransport(TTransport base) {
@@ -271,9 +233,8 @@ static final class LoggingTransport extends org.apache.thrift.transport.TTranspo
         return (in, out) -> {
             System.err.println("[hms-proc] message arriving");
             try {
-                boolean more = inner.process(in, out);
-                System.err.println("[hms-proc] message processed ok=" + more);
-                return more;
+                inner.process(in, out);
+                System.err.println("[hms-proc] message processed");
             } catch (Throwable failure) {
                 System.err.println("[hms-proc] message FAILED: " + failure);
                 failure.printStackTrace();
@@ -311,11 +272,12 @@ static final class LoggingTransport extends org.apache.thrift.transport.TTranspo
      * speaks GSSAPI cannot be used from any of them — and testing only the
      * Kerberos path leaves that entire population unproven.
      */
-    private static void issueDelegationToken(HiveConf conf, int port) throws Exception {
+    private static void issueDelegationToken(Configuration conf, int port) throws Exception {
         // Minted from the secret manager rather than through
         // get_delegation_token: that RPC routes into HiveMetaStore's static
-        // saslServer field, which only the real startMetaStore assigns, so on
-        // this clone it throws. The server validates against this same manager.
+        // delegation-token manager, which only the real startMetaStore
+        // assigns, so on this clone it throws. The server validates against
+        // this same manager.
         if (TOKEN_MANAGER == null) {
             System.out.println("HMS_DELEGATION_TOKEN_ERROR=no secret manager");
             return;
@@ -332,16 +294,16 @@ static final class LoggingTransport extends org.apache.thrift.transport.TTranspo
         }
     }
 
-    private static void createEventDatabase(HiveConf conf, int port) throws Exception {
-        HiveConf clientConf = new HiveConf(conf);
-        clientConf.setVar(HiveConf.ConfVars.METASTOREURIS, "thrift://localhost:" + port);
+    private static void createEventDatabase(Configuration conf, int port) throws Exception {
+        Configuration clientConf = new Configuration(conf);
+        MetastoreConf.setVar(clientConf, ConfVars.THRIFT_URIS, "thrift://localhost:" + port);
         IMetaStoreClient client = new HiveMetaStoreClient(clientConf);
         try {
             Database database = new Database();
             database.setName("sales");
             database.setDescription("acceptance event source");
             database.setLocationUri(
-                    conf.get("hive.metastore.warehouse.dir") + "/sales.db");
+                    MetastoreConf.getVar(conf, ConfVars.WAREHOUSE) + "/sales.db");
             client.createDatabase(database);
         } finally {
             client.close();
