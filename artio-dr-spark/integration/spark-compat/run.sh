@@ -50,17 +50,23 @@ spark_image() {
     esac
 }
 
-core=$(ls "$root"/artio-dr-core/target/artio-dr-core-*-all.jar 2>/dev/null | head -1 || true)
-engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar 2>/dev/null | head -1 || true)
+core=$(ls "$root"/artio-dr-core/target/artio-dr-core-*-all.jar 2>/dev/null | sed -n 1p || true)
+engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar 2>/dev/null | sed -n 1p || true)
 if [ -z "$core" ] || [ -z "$engine" ]; then
     (cd "$root" && mvn -B -ntp -q -DskipTests package -pl artio-dr-core,artio-dr-spark -am)
-    core=$(ls "$root"/artio-dr-core/target/artio-dr-core-*-all.jar | head -1)
-    engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar | head -1)
+    core=$(ls "$root"/artio-dr-core/target/artio-dr-core-*-all.jar | sed -n 1p)
+    engine=$(ls "$root"/artio-dr-spark/target/artio-dr-spark-*-all.jar | sed -n 1p)
 fi
 
 # The engine JAR must load on the oldest executor Java: class file 52 (Java 8).
-major=$(unzip -p "$engine" com/xogtatech/artio/dr/spark/CopyPartitionExecutor.class | od -An -tu1 -j7 -N1 | tr -d ' ')
-common=$(unzip -p "$engine" com/xogtatech/artio/dr/common/CopyTask.class | od -An -tu1 -j7 -N1 | tr -d ' ')
+# (Whole-input readers after each pipe: under pipefail, a reader that stops
+# early, like head or od -N, can fail the run on the writer's SIGPIPE.)
+classfile_major() {
+    unzip -p "$engine" "$1" > "$stage/probe.class"
+    od -An -tu1 -j7 -N1 "$stage/probe.class" | tr -d ' '
+}
+major=$(classfile_major com/xogtatech/artio/dr/spark/CopyPartitionExecutor.class)
+common=$(classfile_major com/xogtatech/artio/dr/common/CopyTask.class)
 [ "$major" = 52 ] && [ "$common" = 52 ] || { echo "copy engine class files are $major/$common, not 52 (Java 8)"; exit 1; }
 echo "copy engine JAR: class file 52 (Java 8) for artio-dr-spark and artio-dr-common"
 
@@ -119,11 +125,11 @@ DOCKERFILE
     docker run -d --name "$run-$tag-worker" --label "$run" --network "$run" --network-alias worker \
         --hostname worker -v "$run:/data" "$cluster_image" /opt/spark/bin/spark-class \
         org.apache.spark.deploy.worker.Worker --cores 2 --memory 2g spark://master:7077 >/dev/null
-    until docker logs "$run-$tag-worker" 2>&1 | grep -q 'Successfully registered with master'; do
-        docker ps -q --filter "name=^$run-$tag-worker$" | grep -q . || { echo "worker exited"; exit 1; }
+    until docker logs "$run-$tag-worker" 2>&1 | grep 'Successfully registered with master' >/dev/null; do
+        docker ps -q --filter "name=^$run-$tag-worker$" | grep . >/dev/null || { echo "worker exited"; exit 1; }
         sleep 1
     done
-    executor_java=$(docker exec "$run-$tag-worker" java -version 2>&1 | head -1)
+    executor_java=$(docker exec "$run-$tag-worker" java -version 2>&1 | sed -n 1p)
 
     docker create --name "$run-$tag-driver" --label "$run" --network "$run" --network-alias driver \
         --hostname driver -v "$run:/data" "$driver_image" \
@@ -136,7 +142,7 @@ DOCKERFILE
         echo "SPARK_COMPAT=FAIL spark=$spark executor-java=$jdk"
         exit 1
     fi
-    launch=$(docker logs "$run-$tag-worker" 2>&1 | grep -m1 'Launch command' | grep -oE '"[^"]*/bin/java"' || true)
+    launch=$(docker logs "$run-$tag-worker" 2>&1 | grep 'Launch command' | sed -n 1p | grep -oE '"[^"]*/bin/java"' || true)
     line=$(grep '^SPARK_COMPAT=PASS' "$stage/$tag.log")
     echo "$line executor: $executor_java via $launch"
     passes=$((passes + 1))
