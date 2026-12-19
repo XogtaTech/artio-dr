@@ -6,7 +6,7 @@ package com.xogtatech.artio.dr.spark
 import com.xogtatech.artio.dr.common.{CopyCompletion, CopyTask}
 import org.apache.spark.api.java.function.FlatMapFunction
 
-import scala.jdk.CollectionConverters._
+import scala.collection.JavaConverters._
 
 /**
  * Java-callable entry point into the Scala copy engine.

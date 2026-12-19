@@ -59,18 +59,6 @@ public final class HmsMetadataSink implements MetadataSink {
     private final AtomicLong eventsReplayed     = new AtomicLong();
     private final AtomicLong eventsSwallowedIdempotent = new AtomicLong();
 
-    /** Original prefix-mode constructor (backward compatible). */
-    public HmsMetadataSink(String name,
-                            String drHmsUri,
-                            String sourcePrefix,
-                            String targetPrefix,
-                            HmsReplayer replayer) {
-        this(name, drHmsUri,
-             LocationRewrite.prefix(Objects.requireNonNull(sourcePrefix),
-                                    Objects.requireNonNull(targetPrefix)),
-             replayer);
-    }
-
     public HmsMetadataSink(String name,
                             String drHmsUri,
                             LocationRewrite locationRewrite,

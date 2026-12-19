@@ -231,7 +231,7 @@ public final class DaemonConfig {
         Map<String, Object> hms      = requireSection(dr, "hms");
         Map<String, Object> admin    = requireSection(dr, "admin");
         Map<String, Object> metrics  = requireSection(dr, "metrics");
-        // filter: is optional — absent means allow-all (the legacy "exact mirror" behavior)
+        // filter: is optional — absent means allow-all (an exact mirror)
         Object filterRaw             = dr.get("filter");
 
         Builder b = new Builder();
@@ -305,7 +305,7 @@ public final class DaemonConfig {
         b.catchupConfig = parseCatchup(dr.get("catchup"));
         b.auditConfig = parseAudit(dr.get("audit"));
 
-        // Parse optional path filter. Absent/empty = allow-all (backward compat).
+        // Parse optional path filter. Absent/empty = allow-all.
         if (filterRaw instanceof Map<?, ?> filterMap) {
             Object incRaw = filterMap.get("includeGlobs");
             Object excRaw = filterMap.get("excludeGlobs");

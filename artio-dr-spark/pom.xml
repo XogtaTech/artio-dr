@@ -17,9 +17,11 @@
     <description>Bounded-window Spark Structured Streaming copy engine (Scala)</description>
 
     <properties>
-        <scala.version>2.12.18</scala.version>
+        <!-- Runs inside the customer's Spark executors: Java 8 bytecode and
+             Java 8's class library (-release 8), Cloudera CDP 7.1.9's floor.
+             scala.version (the parent's) is the Scala that Spark 3.3.2 ships. -->
+        <java.release>8</java.release>
         <scala.plugin.version>4.8.1</scala.plugin.version>
-        <scala.collection.compat.version>2.11.0</scala.collection.compat.version>
     </properties>
 
     <dependencies>
@@ -37,14 +39,6 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- Backports scala.jdk.CollectionConverters to Scala 2.12 -->
-        <dependency>
-            <groupId>org.scala-lang.modules</groupId>
-            <artifactId>scala-collection-compat_${scala.binary.version}</artifactId>
-            <version>${scala.collection.compat.version}</version>
-            <scope>provided</scope>
-        </dependency>
-
         <!-- YAML config parsing (SparkJobConfig) -->
         <dependency>
             <groupId>org.yaml</groupId>
@@ -57,6 +51,15 @@
             <artifactId>spark-core_${scala.binary.version}</artifactId>
             <version>${spark.version}</version>
             <scope>provided</scope>
+            <exclusions>
+                <!-- ZooKeeper, held at the parent's 3.8 release, brings
+                     Logback; Spark logs through Log4j 2, and Spark 3.3's
+                     SLF4J 1 binding would lose to Logback's SLF4J 2 one. -->
+                <exclusion>
+                    <groupId>ch.qos.logback</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.spark</groupId>
@@ -179,7 +182,14 @@
                         <arg>-deprecation</arg>
                         <arg>-feature</arg>
                         <arg>-unchecked</arg>
+                        <arg>-release</arg>
+                        <arg>${java.release}</arg>
                     </args>
+                    <!-- Java sources in the module (none today) at the same level. -->
+                    <javacArgs>
+                        <javacArg>--release</javacArg>
+                        <javacArg>${java.release}</javacArg>
+                    </javacArgs>
                 </configuration>
             </plugin>
 

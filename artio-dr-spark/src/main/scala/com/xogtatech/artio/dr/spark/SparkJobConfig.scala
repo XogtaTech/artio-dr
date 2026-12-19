@@ -6,7 +6,7 @@ package com.xogtatech.artio.dr.spark
 import org.yaml.snakeyaml.Yaml
 
 import java.io.{FileInputStream, InputStream}
-import scala.jdk.CollectionConverters._
+import scala.collection.JavaConverters._
 
 /**
  * Configuration for the Artio DR Spark Structured Streaming job.

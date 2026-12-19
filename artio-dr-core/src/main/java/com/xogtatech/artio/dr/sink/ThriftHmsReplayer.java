@@ -42,12 +42,6 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
         this(hmsUri, (LocationRewrite) null);
     }
 
-    /** Backward-compatible prefix-mode constructor. */
-    public ThriftHmsReplayer(String hmsUri, String sourcePrefix, String targetPrefix) {
-        this(hmsUri, sourcePrefix == null || targetPrefix == null
-                ? null : LocationRewrite.prefix(sourcePrefix, targetPrefix));
-    }
-
     /**
      * @param locationRewrite object-level rewrite applied after
      *                        deserialization (genuine defense in depth behind

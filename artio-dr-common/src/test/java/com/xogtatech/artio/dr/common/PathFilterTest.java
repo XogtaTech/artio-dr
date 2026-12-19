@@ -5,6 +5,7 @@ package com.xogtatech.artio.dr.common;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,20 +22,20 @@ class PathFilterTest {
 
     @Test
     void nullPathAlwaysRejected() {
-        PathFilter f = PathFilter.of(List.of("/warehouse/**"), null);
+        PathFilter f = PathFilter.of(Arrays.asList("/warehouse/**"), null);
         assertThat(f.shouldReplicate(null)).isFalse();
     }
 
     @Test
     void singleStarDoesNotCrossSlash() {
-        PathFilter f = PathFilter.of(List.of("/warehouse/*"), null);
+        PathFilter f = PathFilter.of(Arrays.asList("/warehouse/*"), null);
         assertThat(f.shouldReplicate("/warehouse/orders")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/orders/data.parq")).isFalse();  // * doesn't cross /
     }
 
     @Test
     void doubleStarCrossesSlash() {
-        PathFilter f = PathFilter.of(List.of("/warehouse/**"), null);
+        PathFilter f = PathFilter.of(Arrays.asList("/warehouse/**"), null);
         assertThat(f.shouldReplicate("/warehouse/orders")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/orders/dt=2026/a.parq")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/sales.db/orders/dt=2026/a.parq")).isTrue();
@@ -43,15 +44,15 @@ class PathFilterTest {
     @Test
     void excludeOverridesInclude() {
         PathFilter f = PathFilter.of(
-                List.of("/warehouse/**"),
-                List.of("/warehouse/**/_temporary/**"));
+                Arrays.asList("/warehouse/**"),
+                Arrays.asList("/warehouse/**/_temporary/**"));
         assertThat(f.shouldReplicate("/warehouse/sales.db/orders/a.parq")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/sales.db/orders/_temporary/0/a.parq")).isFalse();
     }
 
     @Test
     void questionMarkMatchesSingleNonSlashChar() {
-        PathFilter f = PathFilter.of(List.of("/warehouse/orders_?"), null);
+        PathFilter f = PathFilter.of(Arrays.asList("/warehouse/orders_?"), null);
         assertThat(f.shouldReplicate("/warehouse/orders_a")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/orders_1")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/orders_")).isFalse();       // ? requires exactly one char
@@ -62,14 +63,14 @@ class PathFilterTest {
     @Test
     void metacharactersAreEscaped() {
         // Dots in the path are literal, not regex any-char
-        PathFilter f = PathFilter.of(List.of("/warehouse/sales.db/**"), null);
+        PathFilter f = PathFilter.of(Arrays.asList("/warehouse/sales.db/**"), null);
         assertThat(f.shouldReplicate("/warehouse/sales.db/orders")).isTrue();
         assertThat(f.shouldReplicate("/warehouse/salesXdb/orders")).isFalse();   // dot is literal
     }
 
     @Test
     void noIncludeMeansAllowAllButExcludesStillApply() {
-        PathFilter f = PathFilter.of(null, List.of("/tmp/**", "/user/*/trash/**"));
+        PathFilter f = PathFilter.of(null, Arrays.asList("/tmp/**", "/user/*/trash/**"));
         assertThat(f.shouldReplicate("/warehouse/orders")).isTrue();
         assertThat(f.shouldReplicate("/tmp/anything")).isFalse();
         assertThat(f.shouldReplicate("/user/alice/trash/deleted.txt")).isFalse();
@@ -79,7 +80,7 @@ class PathFilterTest {
     @Test
     void multipleIncludesAreUnioned() {
         PathFilter f = PathFilter.of(
-                List.of("/warehouse/**", "/user/hive/warehouse/**"),
+                Arrays.asList("/warehouse/**", "/user/hive/warehouse/**"),
                 null);
         assertThat(f.shouldReplicate("/warehouse/x")).isTrue();
         assertThat(f.shouldReplicate("/user/hive/warehouse/y")).isTrue();
@@ -90,8 +91,8 @@ class PathFilterTest {
     void realisticHivePatterns() {
         // A typical production config: include hive warehouses, exclude staging and temporary
         PathFilter f = PathFilter.of(
-                List.of("/warehouse/**", "/user/hive/warehouse/**"),
-                List.of(
+                Arrays.asList("/warehouse/**", "/user/hive/warehouse/**"),
+                Arrays.asList(
                         "/warehouse/**/_temporary/**",
                         "/warehouse/**/.hive-staging_*/**",
                         "/warehouse/**/staging_*",

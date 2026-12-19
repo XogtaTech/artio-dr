@@ -467,15 +467,20 @@ reader assumes is how a guarantee turns back into a habit.
 ### What CI runs
 
 Every push and pull request (`.github/workflows/ci.yml`): `ci/check.sh`, the
-Maven build, a check that the vendored modules match `go.mod`, and the
+Maven build, a check that the vendored modules match `go.mod`, the
 metastore compatibility run (see
-[Hive metastore versions](#hive-metastore-versions)). The Go job starts three
+[Hive metastore versions](#hive-metastore-versions)), and the platform runs
+in [Supported platforms](#supported-platforms): the copy engine on Spark
+3.3.2 and 3.5.10 (its tests on Java 8, then the daemon dispatching to real
+Spark clusters), ZooKeeper 3.8.1 for both tiers, and the secure cluster at
+CDP 7.1.9's floor (`secure-hadoop/run.sh cdp-7.1.9`). The Go job starts three
 object-store emulators first — Azurite, fake-gcs-server and an S3 server
 (versitygw, with the credentials `s3_minio_test.go` uses) — and then re-runs
 the object-store packages verbosely, failing if any of their tests skipped
 because an emulator did not answer.
 
-Not run in CI: the Go daemon's Kerberized HMS and HDFS acceptance
+Not run in CI: the Go daemon's Kerberized HMS and HDFS acceptance on Hive
+4.2.1 and Hadoop 3.4.3
 (`artio-drd/integration/secure-hadoop/run.sh`; `ci/hms-acceptance.sh` runs it
 together with the compatibility run), a Hive Metastore for the Go tests
 (`ARTIO_HMS_ADDR`), the Parquet and Avro fixture tests that read a file named
@@ -484,7 +489,8 @@ GCS, Azure); the emulators stand in for the last.
 
 ## Build
 
-Requires **JDK 17**. Hadoop's `UserGroupInformation` calls
+Requires **JDK 17** (the copy engine and `artio-dr-common` are still built as
+Java 8 class files). Hadoop's `UserGroupInformation` calls
 `Subject.getSubject`, which throws on JDK 24+ since JEP 486 removed the
 Security Manager.
 
@@ -559,15 +565,64 @@ artio-drd verify \
   --health-url http://artio-dr-2.internal:8080/health
 ```
 
+## Supported platforms
+
+The floor is what Cloudera CDP 7.1.9 (Private Cloud Base, GA build
+7.1.9.0-387, through SP2) ships; anything newer is supported too. Cloudera's
+binaries are not public, so each component is tested against the Apache
+release CDP's is built from, in Docker, by the checks named below; all of
+them run in CI.
+
+| Component | CDP 7.1.9 | Tested against | Check |
+|---|---|---|---|
+| HDFS, KMS | Hadoop 3.1.1 | Hadoop 3.1.4 (the newest 3.1) and 3.4.3; Kerberos, encryption zones, `hadoop.rpc.protection` and `dfs.data.transfer.protection` at `privacy` | `secure-hadoop/run.sh cdp-7.1.9` |
+| Hive Metastore | Hive 3.1.3000 | Hive 3.1.3 (and 4.2.1), plain and Kerberos; on kerberized Hadoop 3.1.4 | `hms-compat/run.sh`, `secure-hadoop/run.sh cdp-7.1.9` |
+| Iceberg on the metastore | Iceberg 1.3.0 | Iceberg 1.3.0 tables in Hive 3.1.3, replicated and read back with Iceberg 1.3.0 | `hms-compat/run.sh` |
+| Spark | 3.3.2; 3.5 from SP2 CHF4 | Spark 3.3.2 with executors on Java 8, 11 and 17; Spark 3.5.10 on Java 8 and 17 | `spark-compat/run.sh` |
+| ZooKeeper | 3.8.1 | ZooKeeper 3.8.1, both tiers | CI `zk-compat` |
+| JDK | 8 (8u232+), 11, 17 | as below | |
+
+Where each part runs, and on which Java:
+
+- **The Java daemon** (`artio-dr-core-*-all.jar`) runs in its own JVM on an
+  edge node, on Java 17, which CDP 7.1.9 supports; nothing loads it into a
+  cluster service's JVM. With Spark dispatch on it is the client-mode driver
+  and puts the cluster's Spark jars on its classpath; Spark 3.3 and 3.5 both
+  run on Java 17, with the `--add-opens` flags `spark-submit` adds (listed in
+  `docker/test/Dockerfile.daemon`).
+- **The copy engine** (`artio-dr-spark-*-all.jar`, with `artio-dr-common`) runs
+  inside the cluster's Spark executors, on whatever Java the NodeManagers
+  run. It is compiled against Spark 3.3.2 and Scala 2.12.15 as `provided`, to
+  Java 8 class files and Java 8's class library, and the tasks it receives
+  serialize to forms Java 8 reads. Name it in the daemon's Spark conf
+  (`spark.jars`) so the executors load it.
+- **The Go daemon** (`artio-drd`) is a static binary with its own HDFS, KMS
+  and metastore clients; it needs no Java.
+- **The Hadoop and metastore clients in the daemon JAR** are Hadoop 3.4.3's
+  and Hive 4.1.0's. Against Hadoop 3.1 NameNodes, DataNodes and KMS and a
+  Hive 3.1 metastore they are tested at `privacy`, with inotify, encryption
+  zones keyed per site, and metastore replay onto HDFS.
+
+Iceberg tables in the metastore replicate as external tables: DR copies
+their data and metadata files and replays the metastore's events (the
+`metadata_location` parameter included). Iceberg's metadata files hold
+absolute paths, so the replica reads at the DR site when the table's paths
+resolve there to the DR copy: the same paths and nameservice ID on both
+clusters (Cloudera Manager names every HA nameservice `nameservice1` by
+default), with the metastore sink's `sourcePrefix` and `targetPrefix` set to
+the same value.
+
 ## Requirements
 
 - Java 17, Go 1.26 or newer (to build)
-- Hadoop 3.3.x or newer with HDFS inotify enabled (fixtures run 3.4.3)
+- Hadoop 3.1.1 or newer with HDFS inotify enabled; see
+  [Supported platforms](#supported-platforms)
 - Hive Metastore 3.1.x or 4.x, plain Thrift or Kerberos (SASL/GSSAPI), with
   notification log retention ≥ 72 hours. Source and target may run different
   releases; see [Hive metastore versions](#hive-metastore-versions)
-- ZooKeeper 3.8.x (an existing Hadoop ensemble is fine)
-- YARN with a dedicated `artio_dr` queue, for the Spark tier
+- ZooKeeper 3.8.1 or newer (an existing Hadoop ensemble is fine)
+- Spark 3.3.2 or 3.5 on YARN, with a dedicated `artio_dr` queue, for the
+  Spark tier; executors on Java 8, 11 or 17
 - Cross-site link — 10 Gbps recommended above ~200 nodes
 
 ## Java dependencies
@@ -621,9 +676,13 @@ Glue.
   partition create, alter and drop), a second pass that must change nothing,
   and the drops; then each kerberized metastore's own log is read back over
   SASL. CI runs it on every pull request (`HIVE_RELEASES` picks other
-  releases). `artio-drd/integration/secure-hadoop/run.sh` runs the Go
-  daemon's SASL transport against a kerberized Hive 4.2.1 metastore.
-  `ci/hms-acceptance.sh` runs both.
+  releases). The same run writes an Iceberg 1.3.0 table through HiveCatalog
+  on Hive 3.1.3 and reads it back at a second site after replication.
+  `artio-drd/integration/secure-hadoop/run.sh` runs the Go daemon's SASL
+  transport against a kerberized Hive 4.2.1 metastore; with `cdp-7.1.9` it
+  runs both tiers' clients against a kerberized Hive 3.1.3 metastore on
+  Hadoop 3.1.4 at `privacy` (in CI). `ci/hms-acceptance.sh` runs the first
+  two.
 
 ## Forked dependencies
 

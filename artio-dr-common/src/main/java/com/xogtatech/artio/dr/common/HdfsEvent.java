@@ -64,7 +64,7 @@ public final class HdfsEvent {
         this.path       = path;
         this.destPath   = destPath;
         this.fileSize   = fileSize;
-        this.blockHosts = blockHosts == null ? List.of() : List.copyOf(blockHosts);
+        this.blockHosts = ImmutableLists.copyOf(blockHosts);
         this.timestamp  = timestamp == null ? Instant.now() : timestamp;
     }
 
@@ -82,10 +82,12 @@ public final class HdfsEvent {
      * replicable — it maps to a re-copy of the shortened file.
      */
     public boolean isReplicable() {
-        return switch (type) {
-            case CREATE, CLOSE, RENAME, UNLINK, METADATA, TRUNCATE -> true;
-            case APPEND, UNKNOWN                                   -> false;
-        };
+        switch (type) {
+            case CREATE: case CLOSE: case RENAME: case UNLINK: case METADATA: case TRUNCATE:
+                return true;
+            default: // APPEND, UNKNOWN
+                return false;
+        }
     }
 
     @Override

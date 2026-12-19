@@ -4,10 +4,10 @@
 package com.xogtatech.artio.dr.ha;
 
 import com.xogtatech.artio.dr.common.HaRole;
+import com.xogtatech.artio.dr.state.ZkTestEnsemble;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.retry.RetryOneTime;
-import org.apache.curator.test.TestingServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,13 +27,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class LeaderElectorTest {
 
-    private TestingServer zk;
+    private ZkTestEnsemble zk;
     private CuratorFramework cA;
     private CuratorFramework cB;
 
     @BeforeEach
     void setUp() throws Exception {
-        zk = new TestingServer();
+        zk = new ZkTestEnsemble();
         cA = newClient("nodeA");
         cB = newClient("nodeB");
     }
@@ -134,7 +134,7 @@ class LeaderElectorTest {
     private CuratorFramework newClient(String who) throws Exception {
         CuratorFramework c = CuratorFrameworkFactory.builder()
                 .connectString(zk.getConnectString())
-                .namespace("artio/dr/test")
+                .namespace(zk.namespace())
                 .retryPolicy(new RetryOneTime(100))
                 .sessionTimeoutMs(5000)
                 .connectionTimeoutMs(3000)

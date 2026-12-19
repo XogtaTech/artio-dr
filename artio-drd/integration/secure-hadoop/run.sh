@@ -8,12 +8,35 @@ set -euo pipefail
 # with a COPY error that reads like a missing source file.
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
-image="artio-dr-secure-hadoop:hive4.2-hadoop3.4.3"
+# No argument: Hive 4.2.1 on Hadoop 3.4.3. "cdp-7.1.9": Cloudera CDP 7.1.9's
+# floor, Hadoop 3.1.4 and Hive 3.1.3 on Java 8, at the privacy protection
+# CDP clusters run (hadoop.rpc.protection and dfs.data.transfer.protection),
+# with the Java daemon JAR's clients checked alongside the Go client.
+case "${1:-}" in
+  "")
+    image="artio-dr-secure-hadoop:hive4.2-hadoop3.4.3"
+    dockerfile="$root/artio-drd/integration/secure-hadoop/Dockerfile"
+    ;;
+  cdp-7.1.9)
+    image="artio-dr-secure-hadoop:cdp-7.1.9-hive3.1.3-hadoop3.1.4"
+    dockerfile="$root/artio-drd/integration/secure-hadoop/cdp-floor/Dockerfile"
+    ARTIO_QOP=${ARTIO_QOP:-privacy}
+    ;;
+  *)
+    echo "usage: $0 [cdp-7.1.9]" >&2
+    exit 2
+    ;;
+esac
 
 docker build \
-  --file "$root/artio-drd/integration/secure-hadoop/Dockerfile" \
+  --file "$dockerfile" \
   --tag "$image" \
   "$root"
+
+# ARTIO_KEEP_IMAGE=1 keeps the image for another run; by default it goes.
+if [ -z "${ARTIO_KEEP_IMAGE:-}" ]; then
+  trap 'docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+fi
 
 # ARTIO_WIRE_DUMP interposes the wire-dump proxy between the Go client and the
 # metastore; off by default so the acceptance path holds no debugging process.

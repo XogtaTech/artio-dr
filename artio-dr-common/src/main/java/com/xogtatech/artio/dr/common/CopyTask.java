@@ -86,7 +86,7 @@ public final class CopyTask implements java.io.Serializable {
         this.srcPath           = srcPath;
         this.dstPath           = dstPath;
         this.fileSize          = fileSize;
-        this.blockHosts        = blockHosts == null ? List.of() : List.copyOf(blockHosts);
+        this.blockHosts        = ImmutableLists.copyOf(blockHosts);
         this.canonicalTablePath= canonicalTablePath;
         this.databaseName      = databaseName;
         this.tableName         = tableName;
