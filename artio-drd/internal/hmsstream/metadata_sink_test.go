@@ -284,3 +284,41 @@ func TestMetadataSinkWithholdsACIDTables(t *testing.T) {
 		t.Fatal("file stream would still copy the converted table")
 	}
 }
+
+type scopeFunc func(string) bool
+
+func (scope scopeFunc) ShouldReplicate(path string) bool { return scope(path) }
+
+// Every event the sink passes over reaches OnSkip with its reason; events it
+// applies, or that carry nothing to replay, do not.
+func TestMetadataSinkReportsEverySkipWithItsReason(t *testing.T) {
+	type skip struct {
+		id     int64
+		reason SkipReason
+	}
+	var skips []skip
+	sink := &MetadataSink{
+		Replayer: &recordingReplayer{deny: EventCreateFunction},
+		Scope:    scopeFunc(func(path string) bool { return !strings.HasPrefix(path, "/tmp") }),
+		ACID:     &acid.Guard{},
+		Logf:     func(string, ...any) {},
+		OnSkip:   func(event Event, reason SkipReason) { skips = append(skips, skip{event.EventID, reason}) },
+	}
+	acidBody := `{"tableObjJson":"{\"1\":{\"str\":\"t\"},\"2\":{\"str\":\"sales\"},\"9\":{\"map\":[\"str\",\"str\",1,{\"transactional\":\"true\"}]}}"}`
+	for _, notification := range []Notification{
+		{EventID: 1, EventType: "CREATE_TABLE", Database: "sales", Table: "orders"},
+		{EventID: 2, EventType: "CREATE_FUNCTION", Database: "sales"},
+		{EventID: 3, EventType: "CREATE_TABLE", Database: "tmp", Table: "scratch"},
+		{EventID: 4, EventType: "INSERT", Database: "sales", Table: "orders"},
+		{EventID: 5, EventType: "CREATE_TABLE", Database: "sales", Table: "t", MessageBody: acidBody},
+		{EventID: 6, EventType: "VENDOR_THING", Database: "sales"},
+	} {
+		if err := sink.Handle(context.Background(), Normalize(notification)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []skip{{2, SkipUnsupported}, {3, SkipOutOfScope}, {5, SkipACID}, {6, SkipUnsupported}}
+	if fmt.Sprint(skips) != fmt.Sprint(want) {
+		t.Fatalf("skips = %v, want %v", skips, want)
+	}
+}

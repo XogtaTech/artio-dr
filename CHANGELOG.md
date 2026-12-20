@@ -2,6 +2,30 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+### Added
+- Per-dataset recovery readiness on the Go daemon. A caught-up stream no
+  longer reads as "safe to promote": datasets declared under
+  `artio.dr.readiness.datasets` are reported "not ready", with an actionable
+  reason, while the DR site lacks something they need — a metastore event
+  the stream skipped (by type, with its last occurrence), a table excluded as
+  Hive ACID or by the filter, a failed, missing or stale reconciliation, or a
+  missing operator attestation that authorization (Ranger) was restored.
+  Waivers record who and why, may expire, and never hide the blocker; a
+  waiver of skipped events or excluded tables covers only what was on record
+  when it was given. Skips are persisted in ZooKeeper before the HMS
+  checkpoint passes them. Streaming is unchanged.
+- `GET /admin/readiness` (200 ready, 503 not), the `artio-drd readiness`
+  command (`check` gates promotion on the active daemon's report;
+  `reconcile`, `attest`, `waive`, `unwaive` record), and the metrics
+  `artio_dr_recovery_ready`, `artio_dr_dataset_ready`,
+  `artio_dr_dataset_blockers` and `artio_dr_dataset_waived_blockers`.
+- Reconciliation of a dataset on DR against the primary: tables, partition
+  counts, file counts under HDFS locations and Iceberg current snapshot IDs,
+  re-checked once after a settle delay. Run on demand, or by the active
+  daemon every `readiness.reconcileIntervalMs`.
+
 ## v1.4.0
 
 ### Changed

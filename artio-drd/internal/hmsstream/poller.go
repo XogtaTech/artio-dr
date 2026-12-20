@@ -79,6 +79,12 @@ type Poller struct {
 	// that has nothing left to apply, and would climb through any alert
 	// threshold while DR was perfectly current.
 	OnPollResult func(oldestPending time.Time, pending int)
+
+	// BeforeCheckpoint, when set, runs after a batch is handled and before its
+	// watermark is written; an error fails the batch, which is read again.
+	// Anything the sink noted about the batch must be durable by then: once
+	// the watermark moves past an event, it is never read again.
+	BeforeCheckpoint func() error
 }
 
 func (poller Poller) Run(ctx context.Context) error {
@@ -181,6 +187,11 @@ func (poller Poller) pollOnce(ctx context.Context, watermarks *zkstate.Watermark
 	}
 	if !poller.active() {
 		return ErrLeadershipLost
+	}
+	if poller.BeforeCheckpoint != nil {
+		if err := poller.BeforeCheckpoint(); err != nil {
+			return fmt.Errorf("record HMS batch ending at event %d before checkpoint: %w", lastEventID, err)
+		}
 	}
 	now := poller.Now
 	if now == nil {

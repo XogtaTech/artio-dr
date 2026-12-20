@@ -263,3 +263,27 @@ func TestRunDoesNotRequireGate(t *testing.T) {
 type sinkFunc func(context.Context, Event) error
 
 func (fn sinkFunc) Handle(ctx context.Context, event Event) error { return fn(ctx, event) }
+
+// The readiness record of a batch must be durable before the watermark moves
+// past it: a failed write fails the batch, which is read again.
+func TestPollOnceDoesNotCheckpointWhenBeforeCheckpointFails(t *testing.T) {
+	source := &memorySource{notifications: []Notification{{EventID: 10, EventType: "CREATE_FUNCTION", Database: "sales"}}}
+	state := activeState(9, 42)
+	calls := 0
+	poller := Poller{Source: source, State: state, Sink: &memorySink{}, PollInterval: time.Millisecond,
+		BeforeCheckpoint: func() error { calls++; return errors.New("ZooKeeper unavailable") }}
+	watermarks := state.watermarks
+	if err := poller.pollOnce(context.Background(), &watermarks); err == nil {
+		t.Fatal("pollOnce succeeded with an unrecorded batch")
+	}
+	if calls != 1 || state.writes != 0 || state.watermarks.LastHMSEventID != 9 {
+		t.Fatalf("calls %d, writes %d, watermark %d", calls, state.writes, state.watermarks.LastHMSEventID)
+	}
+	poller.BeforeCheckpoint = func() error { calls++; return nil }
+	if err := poller.pollOnce(context.Background(), &watermarks); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || state.watermarks.LastHMSEventID != 10 {
+		t.Fatalf("calls %d, watermark %d", calls, state.watermarks.LastHMSEventID)
+	}
+}

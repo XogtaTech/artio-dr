@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -32,6 +33,54 @@ type DRConfig struct {
 	Filter      FilterConfig      `yaml:"filter"`
 	ZK          ZKConfig          `yaml:"zk"`
 	Admin       AdminConfig       `yaml:"admin"`
+	Readiness   ReadinessConfig   `yaml:"readiness"`
+}
+
+// ReadinessConfig declares the datasets whose recovery readiness the daemon
+// reports, and what each needs before DR can serve it. A caught-up stream is
+// necessary for promotion, not sufficient: these are the rest.
+type ReadinessConfig struct {
+	// MaxMetadataLagMS is the metadata lag beyond which the stream no longer
+	// counts as caught up. Zero defaults to 60 seconds.
+	MaxMetadataLagMS int           `yaml:"maxMetadataLagMs"`
+	MaxMetadataLag   time.Duration `yaml:"-"`
+	// ReconcileIntervalMS, when positive, has the active daemon reconcile
+	// every declared dataset on this interval and record the result. Zero
+	// leaves reconciliation to `artio-drd readiness reconcile`.
+	ReconcileIntervalMS int             `yaml:"reconcileIntervalMs"`
+	ReconcileInterval   time.Duration   `yaml:"-"`
+	Datasets            []DatasetConfig `yaml:"datasets"`
+}
+
+// DatasetConfig is one declared dataset.
+type DatasetConfig struct {
+	// Name identifies the dataset on the command line and in metrics:
+	// letters, digits, '.', '_' and '-'.
+	Name     string `yaml:"name"`
+	Database string `yaml:"database"`
+	// Tables are globs on table names; empty means the whole database.
+	Tables []string `yaml:"tables"`
+	// Critical datasets gate `artio-drd readiness check` and the overall
+	// verdict on /admin/readiness.
+	Critical bool                `yaml:"critical"`
+	Require  DatasetRequirements `yaml:"require"`
+}
+
+// DatasetRequirements are a dataset's recovery requirements. Skipped and
+// excluded metastore changes always block; these add to that.
+type DatasetRequirements struct {
+	// Reconciliation requires a passing reconciliation of DR against the
+	// primary, no older than ReconciliationMaxAgeMS when that is set.
+	Reconciliation         bool  `yaml:"reconciliation"`
+	ReconciliationMaxAgeMS int64 `yaml:"reconciliationMaxAgeMs"`
+	// AuthorizationAttestation requires an operator's attestation that the
+	// dataset's Ranger (or Sentry) policies are restored on the DR site, no
+	// older than AuthorizationMaxAgeMS when that is set.
+	AuthorizationAttestation bool  `yaml:"authorizationAttestation"`
+	AuthorizationMaxAgeMS    int64 `yaml:"authorizationMaxAgeMs"`
+	// ToleratedEventTypes are metastore event types whose skips this dataset
+	// accepts (UPDATE_TABLE_COLUMN_STAT, say). Reported, never blocking.
+	ToleratedEventTypes []string `yaml:"toleratedEventTypes"`
 }
 
 type PrimaryConfig struct {
@@ -539,6 +588,20 @@ func (config *Config) applyDefaults() {
 			dr.Admin.BindAddress = "127.0.0.1"
 		}
 	}
+	dr.Readiness.MaxMetadataLag = time.Minute
+	if dr.Readiness.MaxMetadataLagMS > 0 {
+		dr.Readiness.MaxMetadataLag = time.Duration(dr.Readiness.MaxMetadataLagMS) * time.Millisecond
+	}
+	if dr.Readiness.ReconcileIntervalMS > 0 {
+		dr.Readiness.ReconcileInterval = time.Duration(dr.Readiness.ReconcileIntervalMS) * time.Millisecond
+	}
+	for index := range dr.Readiness.Datasets {
+		dataset := &dr.Readiness.Datasets[index]
+		dataset.Database = strings.ToLower(strings.TrimSpace(dataset.Database))
+		for typeIndex, eventType := range dataset.Require.ToleratedEventTypes {
+			dataset.Require.ToleratedEventTypes[typeIndex] = strings.ToUpper(strings.TrimSpace(eventType))
+		}
+	}
 	zk := &dr.ZK
 	zk.SessionTimeout = defaultSessionTimeout
 	if zk.SessionTimeoutMS > 0 {
@@ -599,6 +662,9 @@ func (config Config) Validate() error {
 		// Disabled deliberately; nothing to check.
 	} else if dr.EventSource.MetadataGate <= 0 {
 		return errors.New("artio.dr.eventSource.metadataGateMs must be positive, or negative to disable")
+	}
+	if err := validateReadiness(dr); err != nil {
+		return err
 	}
 	for index, sink := range dr.Sinks {
 		prefix := fmt.Sprintf("artio.dr.sinks[%d]", index)
@@ -662,4 +728,81 @@ func hostOfEndpoint(endpoint string) string {
 		return strings.ToLower(host)
 	}
 	return strings.ToLower(value)
+}
+
+// validateReadiness checks the declared datasets. Readiness reads the metadata
+// stream's record and the DR metastore, so declaring a dataset without an HMS
+// metadata sink would report on nothing.
+func validateReadiness(dr DRConfig) error {
+	readiness := dr.Readiness
+	if readiness.MaxMetadataLagMS < 0 {
+		return errors.New("artio.dr.readiness.maxMetadataLagMs must not be negative")
+	}
+	if readiness.ReconcileIntervalMS < 0 {
+		return errors.New("artio.dr.readiness.reconcileIntervalMs must not be negative")
+	}
+	if len(readiness.Datasets) == 0 {
+		return nil
+	}
+	hasHMS := false
+	for _, sink := range dr.Sinks {
+		if strings.EqualFold(strings.TrimSpace(sink.Metadata.Kind), "HMS") && strings.TrimSpace(sink.Metadata.HMS) != "" {
+			hasHMS = true
+		}
+	}
+	if !hasHMS {
+		return errors.New("artio.dr.readiness.datasets needs a sink with metadata.kind HMS: " +
+			"readiness is judged from the metadata stream and the DR metastore")
+	}
+	seen := map[string]bool{}
+	for index, dataset := range readiness.Datasets {
+		prefix := fmt.Sprintf("artio.dr.readiness.datasets[%d]", index)
+		if !validDatasetName(dataset.Name) {
+			return fmt.Errorf("%s.name must be letters, digits, '.', '_' or '-' (got %q)", prefix, dataset.Name)
+		}
+		if seen[dataset.Name] {
+			return fmt.Errorf("%s.name %q is declared twice", prefix, dataset.Name)
+		}
+		seen[dataset.Name] = true
+		if dataset.Database == "" {
+			return fmt.Errorf("%s.database is required", prefix)
+		}
+		for _, glob := range dataset.Tables {
+			if strings.TrimSpace(glob) == "" {
+				return fmt.Errorf("%s.tables has an empty entry", prefix)
+			}
+			if _, err := path.Match(glob, ""); err != nil {
+				return fmt.Errorf("%s.tables entry %q is not a valid glob: %v", prefix, glob, err)
+			}
+		}
+		if dataset.Require.ReconciliationMaxAgeMS < 0 || dataset.Require.AuthorizationMaxAgeMS < 0 {
+			return fmt.Errorf("%s.require max ages must not be negative", prefix)
+		}
+		if dataset.Require.ReconciliationMaxAgeMS > 0 && !dataset.Require.Reconciliation {
+			return fmt.Errorf("%s.require.reconciliationMaxAgeMs requires reconciliation: true", prefix)
+		}
+		if dataset.Require.AuthorizationMaxAgeMS > 0 && !dataset.Require.AuthorizationAttestation {
+			return fmt.Errorf("%s.require.authorizationMaxAgeMs requires authorizationAttestation: true", prefix)
+		}
+		for _, eventType := range dataset.Require.ToleratedEventTypes {
+			if eventType == "" {
+				return fmt.Errorf("%s.require.toleratedEventTypes has an empty entry", prefix)
+			}
+		}
+	}
+	return nil
+}
+
+func validDatasetName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
