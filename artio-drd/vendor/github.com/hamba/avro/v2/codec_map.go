@@ -57,6 +57,7 @@ type mapDecoder struct {
 }
 
 func (d *mapDecoder) Decode(ptr unsafe.Pointer, r *Reader) {
+	var size int
 	if d.mapType.UnsafeIsNil(ptr) {
 		d.mapType.UnsafeSet(ptr, d.mapType.UnsafeMakeMap(0))
 	}
@@ -66,6 +67,12 @@ func (d *mapDecoder) Decode(ptr unsafe.Pointer, r *Reader) {
 		if l == 0 {
 			break
 		}
+
+		if l > r.cfg.getMaxMapAllocSize()-size {
+			r.ReportError("decode map", "size is greater than `Config.MaxMapAllocSize`")
+			return
+		}
+		size += l
 
 		for range l {
 			keyPtr := reflect2.PtrOf(r.ReadString())
@@ -105,6 +112,7 @@ type mapDecoderUnmarshaler struct {
 }
 
 func (d *mapDecoderUnmarshaler) Decode(ptr unsafe.Pointer, r *Reader) {
+	var size int
 	if d.mapType.UnsafeIsNil(ptr) {
 		d.mapType.UnsafeSet(ptr, d.mapType.UnsafeMakeMap(0))
 	}
@@ -114,6 +122,12 @@ func (d *mapDecoderUnmarshaler) Decode(ptr unsafe.Pointer, r *Reader) {
 		if l == 0 {
 			break
 		}
+
+		if l > r.cfg.getMaxMapAllocSize()-size {
+			r.ReportError("decode map", "size is greater than `Config.MaxMapAllocSize`")
+			return
+		}
+		size += l
 
 		for range l {
 			keyPtr := d.keyType.UnsafeNew()
@@ -133,6 +147,9 @@ func (d *mapDecoderUnmarshaler) Decode(ptr unsafe.Pointer, r *Reader) {
 
 			elemPtr := d.elemType.UnsafeNew()
 			d.decoder.Decode(elemPtr, r)
+			if r.Error != nil {
+				return
+			}
 
 			d.mapType.UnsafeSetIndex(ptr, keyPtr, elemPtr)
 		}

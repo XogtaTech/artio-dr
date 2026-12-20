@@ -14,8 +14,6 @@ github.com/gorilla/securecookie v1.1.1 h1:miw7JPhV+b/lAHSXz4qd/nN9jRiAFV5FwjeKyC
 github.com/gorilla/securecookie v1.1.1/go.mod h1:ra0sb63/xPlUeL+yeDciTfxMRAA+MP+HVt/4epWDjd4=
 github.com/gorilla/sessions v1.2.1 h1:DHd3rPN5lE3Ts3D8rKkQ8x/0kqfeNmBAaiSi+o7FsgI=
 github.com/gorilla/sessions v1.2.1/go.mod h1:dk2InVEVJ0sfLlnXv9EAgkf6ecYs/i80K/zI+bUmuGM=
-github.com/hamba/avro/v2 v2.31.0 h1:wv3nmua7lCEIwWsb6vqsTS3pXktTxcKg5eoyNu0VhrU=
-github.com/hamba/avro/v2 v2.31.0/go.mod h1:t6lJYAGE5Mswfn17zjtyQsssRQgnqO6TXLBCHHWRqrw=
 github.com/hashicorp/go-uuid v1.0.2/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
 github.com/hashicorp/go-uuid v1.0.3/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
 github.com/hashicorp/go-uuid v1.0.4 h1:ZrN80XjMzpRYk+2FxMDy2A2zz0d5QjJ7GMFSkZLj12A=
@@ -57,6 +55,8 @@ github.com/stretchr/testify v1.9.0 h1:HtqpIVDClZ4nwg75+f6Lvsy/wHu+3BoSGCbBAcpTsT
 github.com/stretchr/testify v1.9.0/go.mod h1:r2ic/lqez/lEtzL7wO/rwa5dbSLXVDPFyf8C91i36aY=
 github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1 h1:hIQltfyG9zT0Z/wF51Ge6tvLDf7IcIIW48l701I9T5g=
 github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1/go.mod h1:20d2KPTTLFwGNULCFscxOexswSKyl7wXqCnSzANNzbs=
+github.com/xogtatech/avro/v2 v2.31.0-artio.1 h1:U6aZEsypIaoJN49BaZZeOEPJkqTlTdkYV06RFGHtDog=
+github.com/xogtatech/avro/v2 v2.31.0-artio.1/go.mod h1:t6lJYAGE5Mswfn17zjtyQsssRQgnqO6TXLBCHHWRqrw=
 github.com/xogtatech/avroguard v0.1.0 h1:6xxY6ezlejlJD80O5CGHEYaRr/gKs4nlQin7KviagCU=
 github.com/xogtatech/avroguard v0.1.0/go.mod h1:sl8T2N+QajkJPI5wOVpASjA8EIJQpUTu+V24rpC52rs=
 github.com/xogtatech/thriftsasl v1.0.1 h1:v7geXog3gMo7FNM/5MYnZ4zuSYzEFAQ2yNx1Ns8LWC4=

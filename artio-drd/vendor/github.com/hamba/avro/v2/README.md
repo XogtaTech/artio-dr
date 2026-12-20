@@ -13,6 +13,22 @@
 
 A fast Go avro codec
 
+> **XogtaTech fork.** This branch is upstream `hamba/avro` v2.31.0 plus backported
+> decoder hardening for GO-2026-5046 (CVE-2026-46385, CPU exhaustion),
+> GO-2026-5047 (CVE-2026-46384, integer overflow and panic) and GO-2026-5048
+> (GHSA-mx64-mj3q-7prj, unbounded map allocation). Upstream is archived and has no
+> fixed release. The fixes are taken from `iskorotkov/avro` v2.33.0 (commits
+> b124caa, 2ce4242, 5192df9, 534c751, bed99b3, e1a570f), reviewed line by line,
+> with nothing else from that fork. The module path stays `github.com/hamba/avro/v2`;
+> Artio consumes it with
+> `replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.1`.
+> `Config.MaxMapAllocSize` is new and, like `MaxSliceAllocSize`, defaults to the
+> platform allocation limit; set it when decoding untrusted input.
+>
+> **Drop this fork** when `github.com/hamba/avro/v2` publishes a release that the Go
+> vulnerability database lists as fixing all three advisories, or when Artio moves to
+> a maintained module that does.
+
 ## Overview
 
 Install with:
