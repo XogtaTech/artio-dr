@@ -72,7 +72,7 @@ public final class JdbcDriverLoader {
         if (driverJarPaths == null || driverJarPaths.isEmpty()) {
             // SHARED mode — driver already on classpath
             log.info("Loading JDBC driver {} from system classpath (SHARED_WITH_HMS mode)", driverClassName);
-            Class<?> clazz = Class.forName(driverClassName);
+            Class<?> clazz = Class.forName(driverClassName); // nosemgrep: java.lang.security.audit.unsafe-reflection.unsafe-reflection -- the JDBC driver class is operator configuration, loaded the way the Hive metastore loads its driver
             this.driver = (Driver) clazz.getDeclaredConstructor().newInstance();
             // Already registered via Driver's static initializer; no shim needed.
         } else {
@@ -88,7 +88,7 @@ public final class JdbcDriverLoader {
             URLClassLoader cl = new URLClassLoader(urls, getClass().getClassLoader());
             log.info("Loading JDBC driver {} from operator-supplied classpath: {}",
                      driverClassName, driverJarPaths);
-            Class<?> clazz = Class.forName(driverClassName, true, cl);
+            Class<?> clazz = Class.forName(driverClassName, true, cl); // nosemgrep: java.lang.security.audit.unsafe-reflection.unsafe-reflection -- the JDBC driver class is operator configuration, loaded the way the Hive metastore loads its driver
             Driver inner = (Driver) clazz.getDeclaredConstructor().newInstance();
             this.driver = new DriverShim(inner);
             DriverManager.registerDriver(this.driver);

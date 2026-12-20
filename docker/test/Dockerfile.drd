@@ -3,15 +3,25 @@
 # This is the primary replication path: a static binary polling the NameNode's
 # getEditsFromTxid RPC and writing straight to the DR cluster. No JVM, no Spark.
 # The Java daemon in Dockerfile.daemon is the fallback tier.
-FROM golang:1.26.11-bookworm AS build
+FROM golang:1.26.12-bookworm AS build
 WORKDIR /src
 COPY artio-drd/ ./artio-drd/
-RUN cd artio-drd && CGO_ENABLED=0 go build -mod=vendor -o /out/artio-drd ./cmd/artio-drd
+WORKDIR /src/artio-drd
+RUN CGO_ENABLED=0 go build -mod=vendor -o /out/artio-drd ./cmd/artio-drd
 
 FROM debian:bookworm-slim
+# checkov:skip=CKV_DOCKER_3: test harness only (docker/test); the daemon runs as root here to read the root-owned keytabs and state the harness bind-mounts. The shipped image (artio-drd/Dockerfile) runs as nonroot.
+# Unpinned on purpose: the image takes the distribution's current security
+# updates at each build rather than freezing package versions.
+# hadolint ignore=DL3008
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
         ca-certificates curl netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/artio-drd /usr/local/bin/artio-drd
+# Liveness: the admin server answers. /health itself returns 503 until the
+# daemon is LIVE (catch-up included), so the probe asks only for an answer,
+# not a 200; readiness is /health's status and /admin/readiness.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["curl", "-s", "-o", "/dev/null", "-m", "4", "http://127.0.0.1:8080/health"]
 ENTRYPOINT ["artio-drd"]
 CMD ["run", "/etc/artio-dr/artio-drd.yaml"]

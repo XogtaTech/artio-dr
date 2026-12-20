@@ -104,7 +104,7 @@ func transcodeStructJSON(w *writer, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		w.writeFieldBegin(fieldType, int16(id))
+		w.writeFieldBegin(fieldType, int16(id)) // #nosec G115 -- field ids come from the generated Thrift schema table, all within int16
 		if err := transcodeValue(w, fieldType, value); err != nil {
 			return err
 		}
@@ -154,7 +154,7 @@ func transcodeValue(w *writer, fieldType byte, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &n); err != nil {
 			return fmt.Errorf("hmsthrift: bad i8: %w", err)
 		}
-		w.writeByte(byte(n))
+		w.writeByte(byte(n)) // #nosec G115 -- Thrift i8 on the wire: the same 8 bits, signed to unsigned
 		return nil
 
 	case typeI16:
@@ -186,7 +186,7 @@ func transcodeValue(w *writer, fieldType byte, raw json.RawMessage) error {
 		if err := json.Unmarshal(raw, &f); err != nil {
 			return fmt.Errorf("hmsthrift: bad double: %w", err)
 		}
-		w.writeI64(int64(mathFloat64bits(f)))
+		w.writeI64(int64(mathFloat64bits(f))) // #nosec G115 -- Thrift double on the wire: the IEEE-754 bits, reinterpreted
 		return nil
 
 	case typeString:
@@ -238,7 +238,7 @@ func transcodeListJSON(w *writer, raw json.RawMessage) error {
 	}
 
 	w.writeByte(elemType)
-	w.writeI32(int32(count))
+	w.writeI32(int32(count)) // #nosec G115 -- the element count of a decoded JSON event, checked against the elements carried
 	for _, element := range elements {
 		if err := transcodeValue(w, elemType, element); err != nil {
 			return err
@@ -293,7 +293,7 @@ func transcodeMapJSON(w *writer, raw json.RawMessage) error {
 
 	w.writeByte(keyType)
 	w.writeByte(valType)
-	w.writeI32(int32(count))
+	w.writeI32(int32(count)) // #nosec G115 -- the element count of a decoded JSON event, checked against the elements carried
 	for _, key := range keys {
 		if err := transcodeMapKey(w, keyType, key); err != nil {
 			return err
@@ -311,17 +311,20 @@ func transcodeMapKey(w *writer, keyType byte, key string) error {
 		w.writeString(key)
 		return nil
 	case typeI16, typeI32, typeI64, typeByte:
-		n, err := strconv.ParseInt(key, 10, 64)
+		// Parsed at the key type's width, so an out-of-range key is an error
+		// rather than silently truncated.
+		bits := map[byte]int{typeByte: 8, typeI16: 16, typeI32: 32, typeI64: 64}[keyType]
+		n, err := strconv.ParseInt(key, 10, bits) // nosemgrep: trailofbits.go.string-to-int-signedness-cast.string-to-int-signedness-cast -- parsed at the key type's width, so each conversion below is in range
 		if err != nil {
 			return fmt.Errorf("hmsthrift: map key %q is not an integer: %w", key, err)
 		}
 		switch keyType {
 		case typeByte:
-			w.writeByte(byte(n))
+			w.writeByte(byte(n)) // #nosec G115 -- Thrift i8 on the wire: the same 8 bits, signed to unsigned
 		case typeI16:
-			w.writeI16(int16(n))
+			w.writeI16(int16(n)) // #nosec G115 -- parsed with strconv.ParseInt at 16 bits above
 		case typeI32:
-			w.writeI32(int32(n))
+			w.writeI32(int32(n)) // #nosec G115 -- parsed with strconv.ParseInt at 32 bits above
 		default:
 			w.writeI64(n)
 		}

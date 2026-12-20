@@ -46,7 +46,7 @@ func AWSCredentialsFromEnvironment(ctx context.Context) (AWSCredentials, error) 
 	if uri == "" {
 		return AWSCredentials{}, errors.New("cloud: no AWS credentials: set AWS_ACCESS_KEY_ID or run where a pod identity is attached")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil) // #nosec G704 -- the container-credentials endpoint the platform sets in the environment (ECS/EKS Pod Identity)
 	if err != nil {
 		return AWSCredentials{}, err
 	}
@@ -60,7 +60,7 @@ func AWSCredentialsFromEnvironment(ctx context.Context) (AWSCredentials, error) 
 	if tok != "" {
 		req.Header.Set("Authorization", strings.TrimSpace(tok))
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req) // #nosec G704 -- the container-credentials endpoint the platform sets in the environment (ECS/EKS Pod Identity)
 	if err != nil {
 		return AWSCredentials{}, fmt.Errorf("cloud: container credentials: %w", err)
 	}

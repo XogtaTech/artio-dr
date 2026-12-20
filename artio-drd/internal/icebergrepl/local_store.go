@@ -57,7 +57,7 @@ func (s *localStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(path) // #nosec G304 -- s.key confines the key under the configured lake root
 	if os.IsNotExist(err) {
 		return nil, fmt.Errorf("%w: %s", errKeyNotFound, key)
 	}
@@ -69,7 +69,7 @@ func (s *localStore) GetStream(ctx context.Context, key string) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- s.key confines the key under the configured lake root
 	if os.IsNotExist(err) {
 		return nil, fmt.Errorf("%w: %s", errKeyNotFound, key)
 	}
@@ -108,10 +108,10 @@ func (s *localStore) Put(ctx context.Context, key string, body []byte, contentTy
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- an on-premises lake directory: the query engines' users read the replicated tables, as on the source lake
 		return err
 	}
-	return os.WriteFile(path, body, 0o644)
+	return os.WriteFile(path, body, 0o644) // #nosec G306 -- an on-premises lake file: the query engines' users read the replicated tables, as on the source lake
 }
 
 func (s *localStore) PutStream(ctx context.Context, key string, body io.Reader, contentType string) (cloud.UploadResult, error) {
@@ -119,7 +119,7 @@ func (s *localStore) PutStream(ctx context.Context, key string, body io.Reader, 
 	if err != nil {
 		return cloud.UploadResult{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { // #nosec G301 -- an on-premises lake directory: the query engines' users read the replicated tables, as on the source lake
 		return cloud.UploadResult{}, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".repl-*")

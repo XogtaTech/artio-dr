@@ -251,7 +251,7 @@ public final class SecureHadoopFixture {
                     "HMS_SERVER_CLASSPATH must point at the hms-server module's jars");
         }
         File derbyDir = new File(keytab.getParentFile(), "hms-metastore-db");
-        Process server = new ProcessBuilder(
+        Process server = new ProcessBuilder( // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder -- test fixture only; an argv list (no shell) starting the fixture's own JVMs
                 hmsJava(),
                 // Hive 4.2's HiveMetaStore class carries its HTTP transport,
                 // compiled against libthrift 0.16, whose TServlet was a javax
@@ -386,7 +386,7 @@ public final class SecureHadoopFixture {
         }
         String namenode = cluster.getNameNode().getNameNodeAddress().getHostString()
                 + ":" + cluster.getNameNode().getNameNodeAddress().getPort();
-        Process process = new ProcessBuilder(
+        Process process = new ProcessBuilder( // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder -- test fixture only; an argv list (no shell) starting the fixture's own JVMs
                 java,
                 "-Djava.security.krb5.conf=" + kdc.getKrb5conf().getAbsolutePath(),
                 "-cp", classpath, "com.xogtatech.artio.dr.acceptance.DrClientCheck",
@@ -408,7 +408,7 @@ public final class SecureHadoopFixture {
 
     private static Process startWireDumpProxy() throws Exception {
         String classpath = System.getenv("HMS_SERVER_CLASSPATH");
-        Process proxy = new ProcessBuilder(
+        Process proxy = new ProcessBuilder( // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder -- test fixture only; an argv list (no shell) starting the fixture's own JVMs
                 hmsJava(), "-cp", classpath,
                 "com.xogtatech.artio.acceptance.WireDumpProxy",
                 String.valueOf(WIRE_DUMP_PORT), String.valueOf(HMS_PORT))

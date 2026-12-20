@@ -214,7 +214,7 @@ func TestPlacesFollowsTheAdvertisedEndpoints(t *testing.T) {
 					t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(tc.config))
+				_, _ = w.Write([]byte(tc.config)) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test only; a fake server in httptest
 			}))
 			defer srv.Close()
 			side := &restSide{cat: &iceberg.RESTCatalog{URI: srv.URL}}

@@ -6,7 +6,10 @@
 #   CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o build/artio-drd-linux-amd64 ./cmd/artio-drd
 #   docker buildx build --platform linux/amd64 -f artio-drd/Dockerfile -t artio-drd:demo artio-drd
 FROM gcr.io/distroless/static-debian12:nonroot
+# checkov:skip=CKV_DOCKER_2: distroless static has no shell or HTTP client to run a probe with; the orchestrator probes the daemon's admin /health endpoint (artio-dr-deploy) instead.
 ARG BIN=build/artio-drd-linux-amd64
 COPY ${BIN} /artio-drd
-USER nonroot
+# 65532 is distroless's nonroot user, given numerically so the runtime can
+# verify it is not root without reading /etc/passwd.
+USER 65532:65532
 ENTRYPOINT ["/artio-drd"]

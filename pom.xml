@@ -85,13 +85,23 @@
         <commons-lang3.version>3.22.0</commons-lang3.version>
         <commons-codec.version>1.23.0</commons-codec.version>
         <commons-collections.version>3.2.2</commons-collections.version>
+        <!-- Libraries Hadoop's common and auth modules bring to the daemon,
+             held above the releases Hadoop 3.4.3 pins so the daemon JAR
+             carries none with a published fix outstanding (see
+             "Java dependencies" in the README). -->
+        <commons-configuration2.version>2.15.1</commons-configuration2.version>
+        <kerby.version>2.1.2</kerby.version>
+        <!-- Hadoop's relocated Guava and protobuf (org.apache.hadoop.thirdparty).
+             3.4.3 is built on 1.5.0, whose Guava is 33.4.8; 1.6.0 carries
+             Guava 33.7.2 under the same package. -->
+        <hadoop-thirdparty.version>1.6.0</hadoop-thirdparty.version>
         <prometheus.version>0.16.0</prometheus.version>
         <aws.sdk.version>2.25.70</aws.sdk.version>
 
         <!-- Test libs -->
         <junit.version>5.10.1</junit.version>
         <mockito.version>5.7.0</mockito.version>
-        <assertj.version>3.24.2</assertj.version>
+        <assertj.version>3.27.7</assertj.version>
         <curator.test.version>5.5.0</curator.test.version>
     </properties>
 
@@ -115,10 +125,162 @@
                 <artifactId>hadoop-client-runtime</artifactId>
                 <version>${hadoop.version}</version>
             </dependency>
+            <!-- The daemon's Hadoop client: unshaded hadoop-common and
+                 hadoop-hdfs-client, not the hadoop-client-api/-runtime pair.
+                 The shaded runtime fixes the libraries Hadoop depends on at
+                 the releases Hadoop was built with (Jackson 2.12, Jetty
+                 9.4.57, Guava 33.4, jline 3.9, ...) where no pin here can
+                 reach them. Unshaded, they resolve under this POM's
+                 dependency management, and the exclusions drop what only a
+                 Hadoop SERVER loads: its HTTP server stack (Jetty server,
+                 Jersey servlet and JSON, JSP), the reload4j binding (the
+                 daemon logs through Logback), Bouncy Castle, the SFTP
+                 filesystem and protobuf 2.5. hadoop-client-runtime ships
+                 none of those either. -->
+            <dependency>
+                <groupId>org.apache.hadoop</groupId>
+                <artifactId>hadoop-common</artifactId>
+                <version>${hadoop.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.eclipse.jetty</groupId>
+                        <artifactId>jetty-server</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.eclipse.jetty</groupId>
+                        <artifactId>jetty-servlet</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.eclipse.jetty</groupId>
+                        <artifactId>jetty-webapp</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>javax.servlet.jsp</groupId>
+                        <artifactId>jsp-api</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.sun.jersey</groupId>
+                        <artifactId>jersey-servlet</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.github.pjfanning</groupId>
+                        <artifactId>jersey-json</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.codehaus.jettison</groupId>
+                        <artifactId>jettison</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.slf4j</groupId>
+                        <artifactId>slf4j-reload4j</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.bouncycastle</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.jcraft</groupId>
+                        <artifactId>jsch</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.google.protobuf</groupId>
+                        <artifactId>protobuf-java</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>io.dropwizard.metrics</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.hadoop</groupId>
+                <artifactId>hadoop-auth</artifactId>
+                <version>${hadoop.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.slf4j</groupId>
+                        <artifactId>slf4j-reload4j</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>io.dropwizard.metrics</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
             <dependency>
                 <groupId>org.apache.hadoop</groupId>
                 <artifactId>hadoop-hdfs-client</artifactId>
                 <version>${hadoop.version}</version>
+            </dependency>
+            <!-- The MapReduce API (org.apache.hadoop.mapred, .mapreduce):
+                 Spark's driver links against it (SparkContext, JobConf) when
+                 the daemon dispatches to Spark, and hadoop-client-api used to
+                 carry it. The YARN client and its common module, which it
+                 declares for job submission to YARN, are dropped: the daemon
+                 submits no MapReduce job, and they would bring the YARN web
+                 stack (Jetty's WebSocket client, jline, Guice, Jersey).
+                 YARN's API classes stay, for the MapReduce classes that name
+                 them. -->
+            <dependency>
+                <groupId>org.apache.hadoop</groupId>
+                <artifactId>hadoop-mapreduce-client-core</artifactId>
+                <version>${hadoop.version}</version>
+                <exclusions>
+                    <exclusion>
+                        <groupId>org.apache.hadoop</groupId>
+                        <artifactId>hadoop-yarn-client</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>org.apache.hadoop</groupId>
+                        <artifactId>hadoop-yarn-common</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.google.protobuf</groupId>
+                        <artifactId>protobuf-java</artifactId>
+                    </exclusion>
+                    <!-- Declared by the MapReduce parent POM for the job
+                         runtime: the reload4j binding (the daemon logs
+                         through Logback), Guice's servlet module and Netty's
+                         all-in-one JAR. -->
+                    <exclusion>
+                        <groupId>org.slf4j</groupId>
+                        <artifactId>slf4j-reload4j</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.google.inject.extensions</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>com.google.inject</groupId>
+                        <artifactId>*</artifactId>
+                    </exclusion>
+                    <exclusion>
+                        <groupId>io.netty</groupId>
+                        <artifactId>netty-all</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.hadoop</groupId>
+                <artifactId>hadoop-yarn-api</artifactId>
+                <version>${hadoop.version}</version>
+                <exclusions>
+                    <!-- JAXB annotations on YARN's REST records only. -->
+                    <exclusion>
+                        <groupId>javax.xml.bind</groupId>
+                        <artifactId>jaxb-api</artifactId>
+                    </exclusion>
+                </exclusions>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.hadoop.thirdparty</groupId>
+                <artifactId>hadoop-shaded-guava</artifactId>
+                <version>${hadoop-thirdparty.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.hadoop.thirdparty</groupId>
+                <artifactId>hadoop-shaded-protobuf_3_25</artifactId>
+                <version>${hadoop-thirdparty.version}</version>
             </dependency>
             <!-- Server jar: edit-log parser (FSEditLogOp, TruncateOp). -->
             <dependency>
@@ -250,6 +412,13 @@
             <dependency>
                 <groupId>org.apache.curator</groupId>
                 <artifactId>curator-recipes</artifactId>
+                <version>${curator.version}</version>
+            </dependency>
+            <!-- hadoop-common declares curator-client directly (at 5.2.0);
+                 held at the framework's release. -->
+            <dependency>
+                <groupId>org.apache.curator</groupId>
+                <artifactId>curator-client</artifactId>
                 <version>${curator.version}</version>
             </dependency>
             <dependency>
@@ -390,6 +559,46 @@
                 <groupId>commons-codec</groupId>
                 <artifactId>commons-codec</artifactId>
                 <version>${commons-codec.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-configuration2</artifactId>
+                <version>${commons-configuration2.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerb-core</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerb-util</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerb-crypto</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerby-asn1</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerby-config</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerby-pkix</artifactId>
+                <version>${kerby.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.kerby</groupId>
+                <artifactId>kerby-util</artifactId>
+                <version>${kerby.version}</version>
             </dependency>
             <dependency>
                 <groupId>commons-collections</groupId>

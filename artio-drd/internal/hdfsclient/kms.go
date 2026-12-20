@@ -62,7 +62,7 @@ func (client *KMSClient) DecryptEDEK(info hdfs.FileEncryptionInfo) ([]byte, erro
 	if strings.TrimSpace(info.KeyName) == "" || strings.TrimSpace(info.KeyVersionName) == "" {
 		return nil, errors.New("KMS key name and version are required")
 	}
-	endpoint, err := url.JoinPath(client.baseURL.String(), "v1", "keyversion", info.KeyVersionName, "_eek")
+	endpoint, err := url.JoinPath(client.baseURL.String(), "v1", "keyversion", url.PathEscape(info.KeyVersionName), "_eek") // #nosec G125 -- the key version name is escaped as one path segment
 	if err != nil {
 		return nil, fmt.Errorf("build KMS URL: %w", err)
 	}

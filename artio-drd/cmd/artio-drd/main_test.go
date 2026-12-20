@@ -96,7 +96,7 @@ func healthServer(t *testing.T, role string) *httptest.Server {
 			t.Fatalf("method = %s, want GET", request.Method)
 		}
 		response.Header().Set("Content-Type", "application/json")
-		_, _ = response.Write([]byte(`{"haRole":"` + role +
+		_, _ = response.Write([]byte(`{"haRole":"` + role + // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test only; a fake server in httptest
 			`","phase":"LIVE","zkConnected":true}`))
 	}))
 }

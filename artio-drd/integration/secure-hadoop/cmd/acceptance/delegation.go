@@ -126,7 +126,7 @@ func currentNotificationEventID(conn *thriftsasl.Conn) (int64, error) {
 			if _, err := io.ReadFull(conn, raw); err != nil {
 				return 0, err
 			}
-			eventID = int64(binary.BigEndian.Uint64(raw))
+			eventID = int64(binary.BigEndian.Uint64(raw)) // #nosec G115 -- test fixture only; a ZooKeeper counter the acceptance run wrote
 		default:
 			return 0, fmt.Errorf("unexpected field type %#x in the reply", kind[0])
 		}
@@ -135,7 +135,7 @@ func currentNotificationEventID(conn *thriftsasl.Conn) (int64, error) {
 
 func appendI32(dst []byte, value int32) []byte {
 	var raw [4]byte
-	binary.BigEndian.PutUint32(raw[:], uint32(value))
+	binary.BigEndian.PutUint32(raw[:], uint32(value)) // #nosec G115 -- test fixture only; int32 to its wire bits
 	return append(dst, raw[:]...)
 }
 
@@ -144,5 +144,5 @@ func readI32(r io.Reader) (int32, error) {
 	if _, err := io.ReadFull(r, raw); err != nil {
 		return 0, err
 	}
-	return int32(binary.BigEndian.Uint32(raw)), nil
+	return int32(binary.BigEndian.Uint32(raw)), nil // #nosec G115 -- test fixture only; wire bits back to int32
 }

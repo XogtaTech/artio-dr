@@ -662,7 +662,7 @@ func (sink *ObjectSink) flushFromSpoolLocked(ctx context.Context) (string, error
 	if err := file.Close(); err != nil {
 		return "", err
 	}
-	payload, err := os.ReadFile(name)
+	payload, err := os.ReadFile(name) // #nosec G304 -- the daemon's own spill file under its configured work directory
 	if err != nil {
 		return "", err
 	}
@@ -674,7 +674,7 @@ func (sink *ObjectSink) flushFromSpoolLocked(ctx context.Context) (string, error
 		// in-memory buffer still carries the same entries, so nothing is
 		// re-added here. Reopen so later records append after these and a
 		// retry flushes both together.
-		reopened, reopenErr := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		reopened, reopenErr := os.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- the daemon's own spill file under its configured work directory
 		if reopenErr == nil {
 			sink.spool = reopened
 		}

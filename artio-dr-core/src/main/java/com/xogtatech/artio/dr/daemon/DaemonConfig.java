@@ -186,7 +186,7 @@ public final class DaemonConfig {
 
     @SuppressWarnings("unchecked")
     public static DaemonConfig loadFromYaml(InputStream in) {
-        Yaml yaml = new Yaml();
+        Yaml yaml = new Yaml(); // nosemgrep: java.lang.security.use-snakeyaml-constructor.use-snakeyaml-constructor -- SnakeYAML 2.x: the default LoaderOptions refuse global tags, and the file is the operator's own config
         Map<String, Object> root = yaml.load(in);
 
         // Vault credential resolution — FIRST, before any section is read,

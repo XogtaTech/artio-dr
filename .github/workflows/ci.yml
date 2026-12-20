@@ -59,7 +59,7 @@ jobs:
           docker run -d --name s3 -p 127.0.0.1:9000:9000 --entrypoint /bin/sh \
             versity/versitygw:v1.11.0 -c 'mkdir -p /data && exec versitygw --access minioadmin --secret minioadmin --port :9000 posix /data'
           for port in 10000 4443 9000; do
-            for i in $(seq 1 60); do nc -z 127.0.0.1 $port && break; sleep 1; done
+            for _ in $(seq 1 60); do nc -z 127.0.0.1 $port && break; sleep 1; done
             nc -z 127.0.0.1 $port || { echo "::error::nothing listening on $port"; docker ps -a; exit 1; }
           done
       - name: ci/check.sh
@@ -140,6 +140,10 @@ jobs:
       # fixtures' libraries (they emulate Cloudera's floor and are test-only).
       - name: The daemon JAR has no test-fixture dependency
         run: sh ci/daemon-jar.sh artio-dr-core/target/artio-dr-core-*-all.jar
+      # The libraries inside the daemon JAR, as shipped, carry no advisory
+      # that has a fixed release (ci/jar-advisories.sh).
+      - name: The daemon JAR has no fixable advisory
+        run: sh ci/jar-advisories.sh artio-dr-core/target/artio-dr-core-*-all.jar
 
   spark-compat:
     name: Spark copy engine (Spark 3.5.4 and 3.5.8, executors on Java 17)
@@ -185,8 +189,16 @@ jobs:
       - name: ZooKeeper 3.8.1
         run: |
           docker run -d --name zk -p 127.0.0.1:2181:2181 zookeeper:3.8.1
-          for i in $(seq 1 60); do echo srvr | nc 127.0.0.1 2181 | grep -q Mode && break; sleep 1; done
-          echo srvr | nc 127.0.0.1 2181 | head -1
+          # zkServer.sh status, inside the container, reports the Mode once
+          # the server answers.
+          out=
+          for _ in $(seq 1 60); do
+            out=$(docker exec zk zkServer.sh status 2>&1 || true)
+            case $out in *Mode:*) break ;; esac
+            sleep 1
+          done
+          case $out in *Mode:*) ;; *) echo "::error::ZooKeeper did not report a Mode"; printf '%s\n' "$out"; docker logs zk; exit 1 ;; esac
+          printf '%s\n' "$out"
       - name: Go tier (zkstate, zkseed)
         working-directory: artio-drd
         run: |

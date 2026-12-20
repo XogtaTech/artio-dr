@@ -39,7 +39,7 @@ func newETagDouble(t *testing.T) *etagDouble {
 		case r.Method == http.MethodPost && query.Has("uploads"):
 			fmt.Fprint(w, `<InitiateMultipartUploadResult><UploadId>u1</UploadId></InitiateMultipartUploadResult>`)
 		case r.Method == http.MethodPut && query.Get("uploadId") != "":
-			sum := md5.Sum(body)
+			sum := md5.Sum(body) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
 			double.parts = append(double.parts, sum)
 			etag := hex.EncodeToString(sum[:])
 			if double.corruptPart == len(double.parts) {
@@ -51,11 +51,11 @@ func newETagDouble(t *testing.T) *etagDouble {
 			if double.corruptPart == -2 {
 				etag = strings.Repeat("f", 32) + "-" + fmt.Sprint(len(double.parts))
 			}
-			fmt.Fprintf(w, `<CompleteMultipartUploadResult><ETag>"%s"</ETag></CompleteMultipartUploadResult>`, etag)
+			fmt.Fprintf(w, `<CompleteMultipartUploadResult><ETag>"%s"</ETag></CompleteMultipartUploadResult>`, etag) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 		case r.Method == http.MethodDelete:
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPut:
-			sum := md5.Sum(body)
+			sum := md5.Sum(body) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
 			etag := hex.EncodeToString(sum[:])
 			if double.corruptPart == -1 {
 				etag = strings.Repeat("a", 32)
@@ -139,8 +139,8 @@ func TestS3MultipartPartAndObjectETagsAreCompared(t *testing.T) {
 }
 
 func TestS3MultipartETagMatchesTheDocumentedForm(t *testing.T) {
-	a, b := md5.Sum([]byte("a")), md5.Sum([]byte("b"))
-	joined := md5.Sum(append(a[:], b[:]...))
+	a, b := md5.Sum([]byte("a")), md5.Sum([]byte("b")) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
+	joined := md5.Sum(append(a[:], b[:]...))           // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
 	if got, want := s3MultipartETag([][md5.Size]byte{a, b}), hex.EncodeToString(joined[:])+"-2"; got != want {
 		t.Fatalf("multipart ETag %s, want %s", got, want)
 	}
@@ -148,7 +148,7 @@ func TestS3MultipartETagMatchesTheDocumentedForm(t *testing.T) {
 
 func TestGCSPutComparesTheStoredChecksums(t *testing.T) {
 	body := []byte("gcs body")
-	sum := md5.Sum(body)
+	sum := md5.Sum(body) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
 	for _, tc := range []struct {
 		name     string
 		response string
@@ -162,7 +162,7 @@ func TestGCSPutComparesTheStoredChecksums(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
-				fmt.Fprint(w, tc.response)
+				fmt.Fprint(w, tc.response) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 			}))
 			defer server.Close()
 			_, err := gcsClient(t, server.URL, "b").PutStream(context.Background(), "k", bytes.NewReader(body), "")
@@ -175,7 +175,7 @@ func TestGCSPutComparesTheStoredChecksums(t *testing.T) {
 
 func TestAzurePutComparesTheReturnedContentMD5(t *testing.T) {
 	body := []byte("azure body")
-	sum := md5.Sum(body)
+	sum := md5.Sum(body) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- test only; computes the Content-MD5 the object store API expects
 	for _, tc := range []struct {
 		name     string
 		returned string

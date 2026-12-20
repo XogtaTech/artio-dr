@@ -200,3 +200,25 @@ func TestTranscodeEmptyContainers(t *testing.T) {
 		t.Fatalf("empty map encoded %d entries", n)
 	}
 }
+
+// An integer map key is parsed at its Thrift width: a value that does not fit
+// is refused instead of being written truncated.
+func TestTranscodeMapKeyRejectsOutOfRangeKeys(t *testing.T) {
+	for _, tc := range []struct {
+		keyType byte
+		key     string
+	}{
+		{typeByte, "128"},
+		{typeI16, "32768"},
+		{typeI32, "2147483648"},
+		{typeI32, "-2147483649"},
+	} {
+		if err := transcodeMapKey(&writer{}, tc.keyType, tc.key); err == nil {
+			t.Errorf("type %d key %s: accepted, want an out-of-range error", tc.keyType, tc.key)
+		}
+	}
+	w := &writer{}
+	if err := transcodeMapKey(w, typeI32, "-2147483648"); err != nil {
+		t.Fatalf("in-range i32 key: %v", err)
+	}
+}

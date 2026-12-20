@@ -32,7 +32,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- for Content-MD5, the object store's required integrity checksum
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -282,7 +282,7 @@ func (c *GCSClient) Put(ctx context.Context, key string, body []byte, contentTyp
 		return &ChecksumMismatchError{Key: key, What: "crc32c", Sent: sent, Reported: object.CRC32C}
 	}
 	if object.MD5 != "" {
-		sum := md5.Sum(body)
+		sum := md5.Sum(body) // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 		if expected := base64.StdEncoding.EncodeToString(sum[:]); object.MD5 != expected {
 			return &ChecksumMismatchError{Key: key, What: "md5Hash", Sent: expected, Reported: object.MD5}
 		}

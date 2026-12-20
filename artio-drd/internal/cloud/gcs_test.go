@@ -15,7 +15,7 @@ import (
 	"hash/crc32"
 	"io"
 
-	mathrand "math/rand"
+	mathrand "math/rand" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test only; random names for emulator buckets and containers, not secrets
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,7 +87,7 @@ func TestGCSServiceAccountSignsAValidAssertion(t *testing.T) {
 		gotAssertion = r.Form.Get("assertion")
 		gotGrant = r.Form.Get("grant_type")
 		n := atomic.AddInt32(&tokenRequests, 1)
-		fmt.Fprintf(w, `{"access_token":"tok-%d","expires_in":3600}`, n)
+		fmt.Fprintf(w, `{"access_token":"tok-%d","expires_in":3600}`, n) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 	}))
 	defer tokenServer.Close()
 
@@ -304,7 +304,7 @@ func TestGCSResumableSendsCorrectContentRanges(t *testing.T) {
 			return
 		}
 		sum := crc32.Checksum(received, gcsCRCTable)
-		fmt.Fprintf(w, `{"name":"big.dat","size":"%d","crc32c":"%s"}`,
+		fmt.Fprintf(w, `{"name":"big.dat","size":"%d","crc32c":"%s"}`, // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 			len(received), gcsEncodeCRC(sum))
 	}))
 	defer server.Close()
@@ -572,7 +572,7 @@ func emulatorClient(t *testing.T, bucket string) *GCSClient {
 // signing path is exercised end to end rather than stubbed.
 func testServiceAccount(t *testing.T) (*rsa.PrivateKey, []byte) {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := rsa.GenerateKey(rand.Reader, 2048) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_rsa_key.use-of-weak-rsa-key -- test only; a throwaway key for a fake service-account signer
 	if err != nil {
 		t.Fatal(err)
 	}

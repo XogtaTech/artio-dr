@@ -77,7 +77,7 @@ func StartWithMetrics(address string, provider SnapshotProvider, metrics Metrics
 			metrics.Write(&body)
 			writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 			writer.WriteHeader(http.StatusOK)
-			_, _ = io.WriteString(writer, body.String())
+			_, _ = io.WriteString(writer, body.String()) // nosemgrep: go.lang.security.audit.xss.no-io-writestring-to-responsewriter.no-io-writestring-to-responsewriter -- Prometheus text exposition served as text/plain, not HTML
 		})
 	}
 

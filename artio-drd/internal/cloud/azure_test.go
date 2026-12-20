@@ -9,7 +9,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"math/rand"
+	"math/rand" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test only; random names for emulator buckets and containers, not secrets
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -173,7 +173,7 @@ func TestAzureOAuthFetchesCachesAndRefreshes(t *testing.T) {
 	var tokenRequests int32
 	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := atomic.AddInt32(&tokenRequests, 1)
-		fmt.Fprintf(w, `{"access_token":"token-%d","expires_in":3600}`, n)
+		fmt.Fprintf(w, `{"access_token":"token-%d","expires_in":3600}`, n) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 	}))
 	defer tokenServer.Close()
 

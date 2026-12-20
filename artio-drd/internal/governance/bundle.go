@@ -89,7 +89,7 @@ func WriteBundle(path string, context Context, runID string, result Result) erro
 		return err
 	}
 	snapshotPayload = append(snapshotPayload, '\n')
-	if err := os.WriteFile(snapshotPath, snapshotPayload, 0o640); err != nil {
+	if err := os.WriteFile(snapshotPath, snapshotPayload, 0o640); err != nil { // #nosec G306 -- run evidence, group-readable on purpose so the orchestration agent that collects it can; it holds no secret
 		return err
 	}
 	absoluteSnapshot, err := filepath.Abs(snapshotPath)
@@ -135,7 +135,7 @@ func WriteBundle(path string, context Context, runID string, result Result) erro
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(payload, '\n'), 0o640)
+	return os.WriteFile(path, append(payload, '\n'), 0o640) // #nosec G306 -- run evidence, group-readable on purpose so the orchestration agent that collects it can; it holds no secret
 }
 
 func NewRunID() (string, error) {

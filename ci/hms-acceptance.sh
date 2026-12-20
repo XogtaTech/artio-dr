@@ -13,7 +13,7 @@
 # volumes it starts; the compatibility run also removes its KDC image.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 
 echo "== metastore compatibility (Java daemon)"
 "$root/artio-dr-core/integration/hms-compat/run.sh"

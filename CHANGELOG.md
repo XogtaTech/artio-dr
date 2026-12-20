@@ -25,6 +25,44 @@ Earlier releases are described on the GitHub releases page.
   counts, file counts under HDFS locations and Iceberg current snapshot IDs,
   re-checked once after a settle delay. Run on demand, or by the active
   daemon every `readiness.reconcileIntervalMs`.
+- `ci/jar-advisories.sh`: CI scans the daemon JAR with Trivy and fails on any
+  advisory that has a fixed release.
+
+### Changed
+- The daemon JAR's Hadoop client is unshaded (`hadoop-common`,
+  `hadoop-hdfs-client`, the MapReduce and YARN APIs) instead of
+  `hadoop-client-api`/`-runtime`. The libraries Hadoop's shaded runtime
+  bundled at Hadoop's own releases (Jackson 2.12, Jetty 9.4.57, Guava 33.4,
+  jline 3.9, Kerby 2.0.3, Commons Configuration 2.10) now resolve under the
+  parent POM: Jackson 2.21, Guava 33.8 (33.7.2 in hadoop-thirdparty 1.6.0),
+  Kerby 2.1.2 and Commons Configuration 2.15. What only a Hadoop server or
+  job runtime loads (Jetty server and HTTP, Jersey's servlet and JSON
+  modules, the YARN client, jline, the reload4j binding) is no longer
+  shipped. The 27 advisories in the v1.4.0 daemon JAR are gone; Trivy
+  reports none.
+- The Go daemon's images build with Go 1.26.12 (from 1.26.11), which fixes
+  GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http`.
+- Test dependency AssertJ 3.27.7 (from 3.24.2).
+- The KMS key version name is escaped as one URL path segment when
+  `artio-drd` decrypts an EDEK.
+- Images declare a HEALTHCHECK (the daemon images probe the admin `/health`
+  endpoint for liveness) and run as numeric non-root users (10001; the
+  distroless image 65532). The compose test cluster sets `no-new-privileges`,
+  and the CI ZooKeeper probe uses `zkServer.sh status` instead of netcat.
+- Scanner findings that are not real are suppressed one at a time, each with
+  its reason: inline for code, `.gitleaksignore` for the Azurite development
+  key fixtures, and `osv-scanner.toml` / `.trivyignore.yaml` for the
+  advisories in the secure-cluster test fixtures' POMs (the CDP-floor
+  releases they emulate, and Jetty 9.4 with no fixed 9.4 release).
+
+### Fixed
+- `artio-drd` no longer starts with a nil metastore replayer when the
+  Kerberos replayer cannot be built: startup stops with the error instead of
+  panicking on the first metadata event.
+- `artio-drd` no longer panics on a Parquet footer whose binary length is near
+  the integer limit; it reports the footer as truncated.
+- An integer map key in a replayed metastore event that does not fit its
+  Thrift type is an error instead of being silently truncated.
 
 ## v1.4.0
 

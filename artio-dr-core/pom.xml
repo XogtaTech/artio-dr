@@ -23,17 +23,28 @@
         </dependency>
 
         <!-- Hadoop -->
+        <!-- Unshaded, so the libraries Hadoop brings resolve under the
+             parent's dependency management (see the parent POM). -->
         <dependency>
             <groupId>org.apache.hadoop</groupId>
-            <artifactId>hadoop-client-api</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.hadoop</groupId>
-            <artifactId>hadoop-client-runtime</artifactId>
+            <artifactId>hadoop-common</artifactId>
         </dependency>
         <dependency>
             <groupId>org.apache.hadoop</groupId>
             <artifactId>hadoop-hdfs-client</artifactId>
+        </dependency>
+        <!-- Not called by the daemon itself: Spark's driver needs the
+             MapReduce API when the daemon dispatches to Spark (see the
+             parent POM). -->
+        <dependency>
+            <groupId>org.apache.hadoop</groupId>
+            <artifactId>hadoop-mapreduce-client-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.hadoop</groupId>
+            <artifactId>hadoop-yarn-api</artifactId>
+            <scope>runtime</scope>
         </dependency>
         <!--
             hadoop-hdfs (server jar) — needed for the edit-log parser

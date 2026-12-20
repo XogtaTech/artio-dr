@@ -347,7 +347,7 @@ func Flags(args []string) ([]string, error) {
 // are followed, because that is how Kubernetes mounts a secret; the mode
 // checked is the target's.
 func ReadFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the path is operator configuration (CLI argument, config file or environment), read with the daemon's own permissions
 	if err != nil {
 		return nil, err
 	}

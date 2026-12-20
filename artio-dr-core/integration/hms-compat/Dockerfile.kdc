@@ -1,7 +1,13 @@
 # A throwaway MIT Kerberos KDC for the metastore compatibility run (run.sh).
 FROM debian:bookworm-slim
+# checkov:skip=CKV_DOCKER_3: test fixture only. An MIT KDC binds the privileged Kerberos ports and owns its database, so it runs as root; it is never shipped.
+# Unpinned on purpose: the image takes the distribution's current security
+# updates at each build rather than freezing package versions.
+# hadolint ignore=DL3008
 RUN apt-get update -qq \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends krb5-kdc krb5-admin-server \
  && rm -rf /var/lib/apt/lists/*
 COPY kdc.sh /kdc.sh
+# kdc.sh writes /shared/kdc.ready once the realm and keytabs are complete.
+HEALTHCHECK --interval=5s --timeout=3s --retries=60 CMD ["test", "-f", "/shared/kdc.ready"]
 ENTRYPOINT ["/bin/sh", "/kdc.sh"]

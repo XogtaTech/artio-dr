@@ -188,7 +188,7 @@ func buildGCSClient(copyCfg daemonconfig.HDFSCopyConfig) (*cloud.GCSClient, erro
 		config.Auth = cloud.GCSAuthNone
 	default:
 		keyPath := orEnv(copyCfg.ServiceAccountKey, "GOOGLE_APPLICATION_CREDENTIALS")
-		key, err := os.ReadFile(keyPath)
+		key, err := os.ReadFile(keyPath) // #nosec G304 -- the path is operator configuration (CLI argument, config file or environment), read with the daemon's own permissions
 		if err != nil {
 			return nil, fmt.Errorf("read GCS service account key %s: %w", keyPath, err)
 		}

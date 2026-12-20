@@ -255,7 +255,7 @@ func TestOAuthTokenSourceMintsAndCaches(t *testing.T) {
 			t.Errorf("client_secret = %q", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"access_token":"tok-%d","expires_in":3600,"token_type":"Bearer"}`, calls)
+		fmt.Fprintf(w, `{"access_token":"tok-%d","expires_in":3600,"token_type":"Bearer"}`, calls) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 	}))
 	defer srv.Close()
 
