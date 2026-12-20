@@ -3,6 +3,7 @@
 package crc64
 
 import (
+	"encoding/binary"
 	"hash"
 )
 
@@ -92,6 +93,7 @@ func (d *digest) Reset() {
 // Write accumulatively adds the given data to the checksum.
 func (d *digest) Write(p []byte) (n int, err error) {
 	for i := range p {
+		// #nosec G115 -- table-driven CRC-64 indexes by the low 8 bits of the running CRC; the truncation is the algorithm
 		d.crc = (d.crc >> 8) ^ d.tab[(int)(byte(d.crc)^p[i])&0xff]
 	}
 
@@ -113,29 +115,14 @@ func (d *digest) Sum(in []byte) []byte {
 func (d *digest) sumBytes() [Size]byte {
 	s := d.Sum64()
 
+	var b [Size]byte
 	switch d.byteOrder {
 	case LittleEndian:
-		return [Size]byte{
-			byte(s),
-			byte(s >> 8),
-			byte(s >> 16),
-			byte(s >> 24),
-			byte(s >> 32),
-			byte(s >> 40),
-			byte(s >> 48),
-			byte(s >> 56),
-		}
+		binary.LittleEndian.PutUint64(b[:], s)
+		return b
 	case BigEndian:
-		return [Size]byte{
-			byte(s >> 56),
-			byte(s >> 48),
-			byte(s >> 40),
-			byte(s >> 32),
-			byte(s >> 24),
-			byte(s >> 16),
-			byte(s >> 8),
-			byte(s),
-		}
+		binary.BigEndian.PutUint64(b[:], s)
+		return b
 	}
 	panic("unknown byte order")
 }

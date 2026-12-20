@@ -102,12 +102,14 @@ func (w *Writer) WriteBool(b bool) {
 
 // WriteInt writes an Int to the Writer.
 func (w *Writer) WriteInt(i int32) {
+	// #nosec G115 -- zigzag encode: reinterpreting the int32 bits as uint32 is the Avro int encoding and loses nothing
 	e := uint64((uint32(i) << 1) ^ uint32(i>>31))
 	w.encodeInt(e)
 }
 
 // WriteLong writes a Long to the Writer.
 func (w *Writer) WriteLong(i int64) {
+	// #nosec G115 -- zigzag encode: reinterpreting the int64 bits as uint64 is the Avro long encoding and loses nothing
 	e := (uint64(i) << 1) ^ uint64(i>>63)
 	w.encodeInt(e)
 }

@@ -2,6 +2,7 @@ package avro
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"strconv"
@@ -472,7 +473,11 @@ func (c *dateCodec) Decode(ptr unsafe.Pointer, r *Reader) {
 func (c *dateCodec) Encode(ptr unsafe.Pointer, w *Writer) {
 	t := *((*time.Time)(ptr))
 	days := t.Unix() / int64(24*time.Hour/time.Second)
-	w.WriteInt(int32(days))
+	if days < math.MinInt32 || days > math.MaxInt32 {
+		w.Error = fmt.Errorf("avro: date %s is outside the int32 day range of the date logical type", t)
+		return
+	}
+	w.WriteInt(int32(days)) // #nosec G115 -- range-checked against int32 above
 }
 
 type timestampMillisCodec struct {
@@ -558,7 +563,12 @@ func (c *timeMillisCodec) Decode(ptr unsafe.Pointer, r *Reader) {
 
 func (c *timeMillisCodec) Encode(ptr unsafe.Pointer, w *Writer) {
 	d := *((*time.Duration)(ptr))
-	w.WriteInt(int32(d.Nanoseconds() / int64(time.Millisecond)))
+	ms := d.Nanoseconds() / int64(time.Millisecond)
+	if ms < math.MinInt32 || ms > math.MaxInt32 {
+		w.Error = fmt.Errorf("avro: time-millis %s is outside the int32 millisecond range", d)
+		return
+	}
+	w.WriteInt(int32(ms)) // #nosec G115 -- range-checked against int32 above
 }
 
 type timeMicrosCodec struct {

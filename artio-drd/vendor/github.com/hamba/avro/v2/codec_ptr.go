@@ -62,5 +62,6 @@ type referenceDecoder struct {
 }
 
 func (decoder *referenceDecoder) Decode(ptr unsafe.Pointer, r *Reader) {
+	// #nosec G103 -- the inner decoder gets the address of the ptr argument and uses it only within this call
 	decoder.decoder.Decode(unsafe.Pointer(&ptr), r)
 }

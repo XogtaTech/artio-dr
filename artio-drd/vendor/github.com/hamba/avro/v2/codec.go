@@ -187,6 +187,8 @@ type onePtrEncoder struct {
 }
 
 func (e *onePtrEncoder) Encode(ptr unsafe.Pointer, w *Writer) {
+	// #nosec G103 -- passes the address of the ptr argument to the element encoder, which only reads through it during
+	// this call; noescape keeps it on the stack
 	e.enc.Encode(noescape(unsafe.Pointer(&ptr)), w)
 }
 

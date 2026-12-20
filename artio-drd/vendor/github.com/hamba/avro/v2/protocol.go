@@ -1,7 +1,7 @@
 package avro
 
 import (
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- MD5 is required by the Avro specification for the protocol hash, not used for security
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -77,6 +77,9 @@ func NewProtocol(
 		doc:        cfg.doc,
 	}
 
+	// #nosec G401 -- the Avro specification defines the protocol hash sent in the RPC handshake as MD5; it identifies
+	// the protocol and protects nothing
+	// nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 	b := md5.Sum([]byte(p.String()))
 	p.hash = hex.EncodeToString(b[:])
 
@@ -204,6 +207,8 @@ func (m *Message) String() string {
 
 // ParseProtocolFile parses an Avro protocol from a file.
 func ParseProtocolFile(path string) (*Protocol, error) {
+	// #nosec G304 -- ParseProtocolFile is a library API that reads the file its caller names; the path is the caller's
+	// input by contract
 	s, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
