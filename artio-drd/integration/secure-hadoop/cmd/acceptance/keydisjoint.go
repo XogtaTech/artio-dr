@@ -36,7 +36,7 @@ func verifyKeyDisjointCopy(options hdfs.ClientOptions, kerberos *krb.Client,
 		return fmt.Errorf("open source zone file %s: %w", sourcePath, err)
 	}
 	plaintext, err := io.ReadAll(source)
-	source.Close()
+	_ = source.Close()
 	if err != nil {
 		return fmt.Errorf("read source zone file: %w", err)
 	}
@@ -57,7 +57,7 @@ func verifyKeyDisjointCopy(options hdfs.ClientOptions, kerberos *krb.Client,
 		return fmt.Errorf("reopen target zone file: %w", err)
 	}
 	landed, err := io.ReadAll(reader)
-	reader.Close()
+	_ = reader.Close()
 	if err != nil {
 		return fmt.Errorf("read back from the target zone: %w", err)
 	}

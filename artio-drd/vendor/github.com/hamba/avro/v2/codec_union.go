@@ -169,6 +169,8 @@ func (e *mapUnionEncoder) Encode(ptr unsafe.Pointer, w *Writer) {
 		return
 	}
 
+	// #nosec G115 -- pos is an index into this union's parsed Types slice; Avro writes the branch index as an int and no
+	// parsed schema holds 2^31 branches
 	w.WriteInt(int32(pos))
 
 	if schema.Type() == Null && val == nil {
@@ -372,8 +374,8 @@ func encoderOfNullableUnion(e *encoderContext, schema Schema, typ reflect2.Type)
 		schema:  union,
 		encoder: encoder,
 		isPtr:   isPtr,
-		nullIdx: int32(nullIdx),
-		typeIdx: int32(typeIdx),
+		nullIdx: int32(nullIdx), // #nosec G115 -- union.Indices() returns 0 or 1 for the null branch
+		typeIdx: int32(typeIdx), // #nosec G115 -- union.Indices() returns 0 or 1 for the value branch
 	}
 }
 
@@ -616,6 +618,7 @@ type unionResolverEncoder struct {
 }
 
 func (e *unionResolverEncoder) Encode(ptr unsafe.Pointer, w *Writer) {
+	// #nosec G115 -- e.pos is a branch index of the resolved union schema; no parsed schema holds 2^31 branches
 	w.WriteInt(int32(e.pos))
 
 	e.encoder.Encode(ptr, w)

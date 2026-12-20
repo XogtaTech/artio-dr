@@ -29,7 +29,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/md5" // #nosec G501 -- for Content-MD5, the object store's required integrity checksum
+	"crypto/md5" // #nosec G501 -- for Content-MD5 / md5Hash, the integrity checksum the object store's API defines and verifies
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -250,7 +250,7 @@ func (c *AzureClient) Put(ctx context.Context, key string, body []byte, contentT
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
+	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 / md5Hash is the transfer-integrity checksum the object store's API defines and checks; it detects corruption and protects nothing; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 	req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
 	if err := c.sign(req, body); err != nil {
 		return err
@@ -314,7 +314,7 @@ func (c *AzureClient) GetStream(ctx context.Context, key string) (io.ReadCloser,
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -462,7 +462,7 @@ func (c *AzureClient) putBlock(ctx context.Context, key, blockID string, body []
 	if err != nil {
 		return err
 	}
-	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
+	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 / md5Hash is the transfer-integrity checksum the object store's API defines and checks; it detects corruption and protects nothing; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 	req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
 	if err := c.sign(req, body); err != nil {
 		return err
@@ -489,7 +489,7 @@ func (c *AzureClient) putBlockList(ctx context.Context, key string, blockIDs []s
 	if contentType != "" {
 		req.Header.Set("x-ms-blob-content-type", contentType)
 	}
-	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
+	sum := md5.Sum(body) // #nosec G401 -- Content-MD5 / md5Hash is the transfer-integrity checksum the object store's API defines and checks; it detects corruption and protects nothing; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 	req.Header.Set("Content-MD5", base64.StdEncoding.EncodeToString(sum[:]))
 	if err := c.sign(req, body); err != nil {
 		return err
@@ -822,12 +822,12 @@ func (c *AzureClient) List(ctx context.Context, prefix string) ([]string, error)
 		}
 		if resp.StatusCode != http.StatusOK {
 			err := azureStatusError("GET ?comp=list", prefix, resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, err
 		}
 		var result azureListResult
 		decodeErr := xml.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if decodeErr != nil {
 			return nil, fmt.Errorf("cloud: list %s: %w", prefix, decodeErr)
 		}

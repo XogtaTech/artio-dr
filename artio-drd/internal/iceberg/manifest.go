@@ -72,7 +72,7 @@ type AvroFile struct {
 // does not control, and ReadAvro keeps every record in memory.
 //
 // The hamba/avro import resolves to the XogtaTech fork
-// (github.com/xogtatech/avro/v2 v2.31.0-artio.1, a replace in go.mod), which
+// (github.com/xogtatech/avro/v2 v2.31.0-artio.2, a replace in go.mod), which
 // fixes GO-2026-5046 (CPU exhaustion), GO-2026-5047 (integer overflow) and
 // GO-2026-5048 (unbounded map allocation). Its container reader still
 // allocates whatever block size a file declares, so it is not used here:

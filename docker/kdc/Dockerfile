@@ -5,7 +5,8 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 ENV KRB5_CONFIG=/etc/krb5.conf
 
-# Pre-seed debconf to avoid interactive prompts
+# Pre-seed debconf to avoid interactive prompts. No pipefail needed (DL4006):
+# the left side of each pipe is a constant echo, which cannot fail.
 # hadolint ignore=DL4006
 RUN echo 'krb5-config krb5-config/default_realm string EXAMPLE.COM' | debconf-set-selections && \
     echo 'krb5-config krb5-config/kerberos_servers string kdc' | debconf-set-selections && \

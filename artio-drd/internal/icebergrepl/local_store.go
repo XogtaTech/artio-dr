@@ -129,7 +129,7 @@ func (s *localStore) PutStream(ctx context.Context, key string, body io.Reader, 
 	defer os.Remove(tmp.Name())
 	n, err := io.Copy(tmp, body)
 	if err != nil {
-		tmp.Close()
+		_ = tmp.Close()
 		return cloud.UploadResult{}, fmt.Errorf("local store: write %s: %w", key, err)
 	}
 	if err := tmp.Close(); err != nil {

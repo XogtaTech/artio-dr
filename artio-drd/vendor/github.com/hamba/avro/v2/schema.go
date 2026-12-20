@@ -2,6 +2,7 @@ package avro
 
 import (
 	"bytes"
+	// #nosec G501 -- MD5 is one of the schema fingerprint types the Avro specification defines, not used for security
 	"crypto/md5"
 	"crypto/sha256"
 	"errors"
@@ -328,6 +329,9 @@ func (f *fingerprinter) FingerprintUsing(typ FingerprintType, stringer fmt.Strin
 		h := crc64.SumWithByteOrder(data, crc64.LittleEndian)
 		fingerprint = h[:]
 	case MD5:
+		// #nosec G401 -- the caller asked for the MD5 schema fingerprint, one of the types the Avro specification defines;
+		// it identifies a schema and protects nothing
+		// nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 		h := md5.Sum(data)
 		fingerprint = h[:]
 	case SHA256:

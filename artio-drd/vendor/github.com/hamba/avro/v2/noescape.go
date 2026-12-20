@@ -17,5 +17,7 @@ import (
 //go:nosplit
 func noescape(p unsafe.Pointer) unsafe.Pointer {
 	x := uintptr(p)
+	//lint:ignore SA4016 x ^ 0 is deliberate: it is the runtime's noescape idiom that hides p from escape analysis
+	// #nosec G103 -- the runtime's noescape idiom: returns p unchanged and only hides it from escape analysis
 	return unsafe.Pointer(x ^ 0)
 }

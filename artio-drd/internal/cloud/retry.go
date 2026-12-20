@@ -37,7 +37,7 @@ func sendWithRetry(client *http.Client, req *http.Request, key string,
 			lastErr = fmt.Errorf("cloud: %s %s: %w", req.Method, key, err)
 		} else {
 			lastErr = renderError(req.Method, key, resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 		if attempt == maxAttempts {
 			break

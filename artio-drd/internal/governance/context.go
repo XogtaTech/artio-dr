@@ -62,7 +62,7 @@ func (context *Context) Validate() error {
 	}
 	for name, value := range required {
 		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("Artio Orchestra context requires %s", name)
+			return fmt.Errorf("the Artio Orchestra context requires %s", name)
 		}
 	}
 	if context.RetentionClass == "" {

@@ -32,7 +32,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/md5" // #nosec G501 -- for Content-MD5, the object store's required integrity checksum
+	"crypto/md5" // #nosec G501 -- for Content-MD5 / md5Hash, the integrity checksum the object store's API defines and verifies
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -282,7 +282,7 @@ func (c *GCSClient) Put(ctx context.Context, key string, body []byte, contentTyp
 		return &ChecksumMismatchError{Key: key, What: "crc32c", Sent: sent, Reported: object.CRC32C}
 	}
 	if object.MD5 != "" {
-		sum := md5.Sum(body) // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
+		sum := md5.Sum(body) // #nosec G401 -- Content-MD5 / md5Hash is the transfer-integrity checksum the object store's API defines and checks; it detects corruption and protects nothing; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 		if expected := base64.StdEncoding.EncodeToString(sum[:]); object.MD5 != expected {
 			return &ChecksumMismatchError{Key: key, What: "md5Hash", Sent: expected, Reported: object.MD5}
 		}
@@ -409,7 +409,7 @@ func (c *GCSClient) PutStream(ctx context.Context, key string, body io.Reader, c
 	}
 	first = first[:n]
 	digest.Write(first)
-	checksum.Write(first)
+	_, _ = checksum.Write(first)
 
 	if n < gcsChunkSize {
 		if err := c.Put(ctx, key, first, contentType); err != nil {
@@ -831,7 +831,7 @@ func (c *GCSClient) List(ctx context.Context, prefix string) ([]string, error) {
 		}
 		if resp.StatusCode != http.StatusOK {
 			err := gcsStatusError("GET o?prefix", prefix, resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, err
 		}
 		var page struct {
@@ -839,7 +839,7 @@ func (c *GCSClient) List(ctx context.Context, prefix string) ([]string, error) {
 			NextPageToken string      `json:"nextPageToken"`
 		}
 		decodeErr := json.NewDecoder(resp.Body).Decode(&page)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if decodeErr != nil {
 			return nil, fmt.Errorf("cloud: list %s: %w", prefix, decodeErr)
 		}
@@ -864,7 +864,7 @@ func (c *GCSClient) GetStream(ctx context.Context, key string) (io.ReadCloser, e
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
 	if resp.StatusCode != http.StatusOK {

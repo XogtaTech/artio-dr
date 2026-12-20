@@ -18,8 +18,6 @@ import (
 type fakeMetastore struct {
 	listener net.Listener
 	reply    func(method string, req *reader) []byte
-	gotLast  int64
-	gotMax   int32
 }
 
 func startFake(t *testing.T, reply func(string, *reader) []byte) *fakeMetastore {

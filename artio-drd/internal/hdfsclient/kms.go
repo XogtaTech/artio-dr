@@ -53,7 +53,7 @@ func NewKMSClient(baseURL string, httpClient HTTPDoer) (*KMSClient, error) {
 // credentials used for HDFS. spn is normally HTTP/<kms-fqdn>.
 func NewSPNEGOKMSClient(baseURL string, kerberosClient *krb.Client, httpClient *http.Client, spn string) (*KMSClient, error) {
 	if kerberosClient == nil || httpClient == nil || strings.TrimSpace(spn) == "" {
-		return nil, errors.New("Kerberos client, HTTP client, and KMS SPN are required")
+		return nil, errors.New("a Kerberos client, an HTTP client and a KMS SPN are required")
 	}
 	return NewKMSClient(baseURL, spnego.NewClient(kerberosClient, httpClient, spn))
 }
@@ -62,7 +62,12 @@ func (client *KMSClient) DecryptEDEK(info hdfs.FileEncryptionInfo) ([]byte, erro
 	if strings.TrimSpace(info.KeyName) == "" || strings.TrimSpace(info.KeyVersionName) == "" {
 		return nil, errors.New("KMS key name and version are required")
 	}
-	endpoint, err := url.JoinPath(client.baseURL.String(), "v1", "keyversion", url.PathEscape(info.KeyVersionName), "_eek") // #nosec G125 -- the key version name is escaped as one path segment
+	// url.PathEscape leaves "." and ".." intact and url.JoinPath would then
+	// clean them out of the path, so refuse them (and "/") outright.
+	if v := info.KeyVersionName; v == "." || v == ".." || strings.Contains(v, "/") {
+		return nil, fmt.Errorf("KMS key version name %q is not a single path segment", v)
+	}
+	endpoint, err := url.JoinPath(client.baseURL.String(), "v1", "keyversion", url.PathEscape(info.KeyVersionName), "_eek") // #nosec G125 -- the version name is refused above if it is ".", ".." or contains "/", and PathEscape escapes the rest, so it stays one segment under /v1/keyversion/
 	if err != nil {
 		return nil, fmt.Errorf("build KMS URL: %w", err)
 	}

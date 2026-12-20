@@ -91,10 +91,30 @@ func TestKMSClientEscapesKeyVersionName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.DecryptEDEK(hdfs.FileEncryptionInfo{KeyName: "key", KeyVersionName: "../../keys/other", IV: make([]byte, 16), EncryptedDataKey: []byte("x")}); err != nil {
+	if _, err := client.DecryptEDEK(hdfs.FileEncryptionInfo{KeyName: "key", KeyVersionName: "key ver?#%@1", IV: make([]byte, 16), EncryptedDataKey: []byte("x")}); err != nil {
 		t.Fatal(err)
 	}
-	if want := "/kms/v1/keyversion/..%2F..%2Fkeys%2Fother/_eek"; gotPath != want {
+	if want := "/kms/v1/keyversion/key%20ver%3F%23%25@1/_eek"; gotPath != want {
 		t.Fatalf("path %q, want %q", gotPath, want)
+	}
+}
+
+func TestKMSClientRejectsKeyVersionNameThatIsNotOneSegment(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	defer server.Close()
+
+	client, err := NewKMSClient(server.URL+"/kms", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".", "..", "a/b", "../../keys/other", "/"} {
+		_, err := client.DecryptEDEK(hdfs.FileEncryptionInfo{KeyName: "key", KeyVersionName: name, IV: make([]byte, 16), EncryptedDataKey: []byte("x")})
+		if err == nil {
+			t.Errorf("key version name %q was accepted", name)
+		}
+	}
+	if requests != 0 {
+		t.Fatalf("%d requests reached the KMS, want 0", requests)
 	}
 }

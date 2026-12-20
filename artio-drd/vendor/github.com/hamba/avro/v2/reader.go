@@ -177,6 +177,8 @@ func (r *Reader) ReadInt() int32 {
 			v |= uint32(b&0x7f) << s
 			if b&0x80 == 0 {
 				r.head += i + 1
+				// #nosec G115 -- zigzag decode: maxIntBufSize caps the varint at 5 bytes so v holds 32 bits, and reinterpreting
+				// them as int32 is the Avro int encoding
 				return int32((v >> 1) ^ -(v & 1))
 			}
 			s += 7
@@ -224,6 +226,8 @@ func (r *Reader) ReadLong() int64 {
 			v |= uint64(b&0x7f) << s
 			if b&0x80 == 0 {
 				r.head += i + 1
+				// #nosec G115 -- zigzag decode: maxLongBufSize caps the varint at 10 bytes so v holds 64 bits, and reinterpreting
+				// them as int64 is the Avro long encoding
 				return int64((v >> 1) ^ -(v & 1))
 			}
 			s += 7
@@ -250,6 +254,7 @@ func (r *Reader) ReadFloat() float32 {
 	var buf [4]byte
 	r.Read(buf[:])
 
+	// #nosec G103 -- reads the 4 bytes of the local array buf as an IEEE-754 float32; the pointer cannot outlive buf
 	float := *(*float32)(unsafe.Pointer(&buf[0]))
 	return float
 }
@@ -259,6 +264,7 @@ func (r *Reader) ReadDouble() float64 {
 	var buf [8]byte
 	r.Read(buf[:])
 
+	// #nosec G103 -- reads the 8 bytes of the local array buf as an IEEE-754 float64; the pointer cannot outlive buf
 	float := *(*float64)(unsafe.Pointer(&buf[0]))
 	return float
 }
@@ -275,6 +281,8 @@ func (r *Reader) ReadString() string {
 		return ""
 	}
 
+	// #nosec G103 -- b comes from readBytes, a fresh allocation or a slab region the reader never writes again, so
+	// aliasing it as an immutable string is safe
 	return *(*string)(unsafe.Pointer(&b))
 }
 

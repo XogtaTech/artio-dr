@@ -1,7 +1,6 @@
 package hmsthrift
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -90,6 +89,9 @@ func transcodeStructJSON(w *writer, raw json.RawMessage) error {
 		if err != nil {
 			return fmt.Errorf("hmsthrift: struct key %q is not a field id", key)
 		}
+		if id < math.MinInt16 || id > math.MaxInt16 {
+			return fmt.Errorf("hmsthrift: struct key %q is outside the Thrift i16 field id range", key)
+		}
 		ids = append(ids, id)
 		index[id] = value
 	}
@@ -104,7 +106,7 @@ func transcodeStructJSON(w *writer, raw json.RawMessage) error {
 		if err != nil {
 			return err
 		}
-		w.writeFieldBegin(fieldType, int16(id)) // #nosec G115 -- field ids come from the generated Thrift schema table, all within int16
+		w.writeFieldBegin(fieldType, int16(id)) // #nosec G115 -- range-checked against int16 where the key is parsed above
 		if err := transcodeValue(w, fieldType, value); err != nil {
 			return err
 		}
@@ -334,11 +336,4 @@ func transcodeMapKey(w *writer, keyType byte, key string) error {
 		// does not use them; refuse rather than invent an encoding.
 		return fmt.Errorf("hmsthrift: unsupported map key type %d", keyType)
 	}
-}
-
-// decodeBinaryString exists because TJSONProtocol base64-encodes binary fields.
-// The metastore objects replayed here carry none, so it is unused today and
-// kept adjacent to the string path for when one appears.
-func decodeBinaryString(s string) ([]byte, error) {
-	return base64.StdEncoding.DecodeString(s)
 }

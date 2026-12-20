@@ -188,7 +188,7 @@ func buildReconciler(dr daemonconfig.DRConfig, clients *daemonruntime.ReconcileC
 	if clients.Kerberos != nil {
 		if strings.TrimSpace(dr.Primary.HMSSPN) == "" {
 			return readiness.Reconciler{}, func() {}, errors.New(
-				"Kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
+				"kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
 		}
 		var err error
 		if primary, err = hmsthrift.NewKerberosClient(dr.Primary.HMS, 30*time.Second, clients.Kerberos, dr.Primary.HMSSPN); err != nil {

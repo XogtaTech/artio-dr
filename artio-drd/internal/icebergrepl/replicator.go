@@ -279,7 +279,7 @@ func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica
 	_, perr := rep.store.PutStream(ctx, to, pr, "")
 	// Closing the read half is what stops the rewrite if the upload gave up,
 	// rather than leaving it blocked on a reader that has gone.
-	pr.CloseWithError(perr)
+	_ = pr.CloseWithError(perr)
 	stamped := <-done
 	if stamped.err != nil {
 		return 0, 0, false, fmt.Errorf("stamp %s with the replica's field ids: %w", location, stamped.err)
@@ -594,10 +594,6 @@ type replica struct {
 	// lastDataFile is a data file the replica has seen, for a snapshot whose
 	// manifests are all deletes and which therefore names none of its own.
 	lastDataFile string
-	// metadataLocation is where the rewritten metadata file goes, for a
-	// target that takes one; empty for a placed replica, whose catalog
-	// writes its own.
-	metadataLocation string
 	// formatVersion is the version this replica is written in: the target's
 	// own when the target already exists, so that a replica never raises it,
 	// and the source's when there is no replica yet. downgrading says the

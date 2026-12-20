@@ -323,7 +323,7 @@ func loginKerberos(config daemonconfig.KerberosConfig) (*krbclient.Client, error
 	client := krbclient.NewWithKeytab(principal, realm, credentials, configuration, krbclient.DisablePAFXFAST(true))
 	if err := client.Login(); err != nil {
 		client.Destroy()
-		return nil, fmt.Errorf("Kerberos login: %w", err)
+		return nil, fmt.Errorf("kerberos login: %w", err)
 	}
 	return client, nil
 }
@@ -361,7 +361,7 @@ func buildKMS(endpoint, spn string, kerberos *krbclient.Client) (hdfs.EDEKDecryp
 		return nil, nil
 	}
 	if kerberos == nil {
-		return nil, errors.New("Kerberos credentials are required")
+		return nil, errors.New("kerberos credentials are required")
 	}
 	return hdfsclient.NewSPNEGOKMSClient(endpoint, kerberos, &http.Client{Timeout: 20 * time.Second}, spn)
 }
@@ -384,7 +384,7 @@ func parseNameNode(value string) (address string, host string, err error) {
 func splitPrincipal(value string) (principal string, realm string, err error) {
 	separator := strings.LastIndex(value, "@")
 	if separator <= 0 || separator == len(value)-1 {
-		return "", "", errors.New("Kerberos principal must include @REALM")
+		return "", "", errors.New("kerberos principal must include @REALM")
 	}
 	hostname, err := os.Hostname()
 	if err != nil {

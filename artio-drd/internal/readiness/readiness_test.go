@@ -272,7 +272,6 @@ func TestNonCriticalDatasetDoesNotGateTheOverallVerdict(t *testing.T) {
 
 type table struct {
 	partitions int64
-	files      int64
 	tableType  string
 	location   string
 	params     map[string]string
