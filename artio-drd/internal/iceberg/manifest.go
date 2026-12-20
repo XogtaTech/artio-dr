@@ -71,10 +71,11 @@ type AvroFile struct {
 // do. The file comes from the source store, which the replicator reads but
 // does not control, and ReadAvro keeps every record in memory.
 //
-// hamba/avro v2.31.0 has three advisories with no fixed release
-// (GO-2026-5046 CPU exhaustion, GO-2026-5047 integer overflow, GO-2026-5048
-// unbounded map allocation), and its container reader allocates whatever
-// block size a file declares. So the library's reader is not used here:
+// The hamba/avro import resolves to the XogtaTech fork
+// (github.com/xogtatech/avro/v2 v2.31.0-artio.1, a replace in go.mod), which
+// fixes GO-2026-5046 (CPU exhaustion), GO-2026-5047 (integer overflow) and
+// GO-2026-5048 (unbounded map allocation). Its container reader still
+// allocates whatever block size a file declares, so it is not used here:
 // avroguard parses the container and walks every datum against the schema
 // within these bounds, and only a block that passes is decoded by hamba.
 //

@@ -45,21 +45,21 @@ credentials to do so. Areas of particular sensitivity:
 Out of scope: vulnerabilities in Apache Hadoop/Hive/Spark/ZooKeeper or cloud
 provider SDKs themselves — report those upstream, and we will track the fix.
 
-## Known advisories without a fixed release
+## Avro decoding
 
-`govulncheck ./...` in `artio-drd` lists three advisories against
-`github.com/hamba/avro/v2` v2.31.0, the newest release, which has no fix:
-GO-2026-5046 (CPU exhaustion when an array or map block count is huge),
-GO-2026-5047 (integer overflow: MinInt64 counts, overflowing cumulative
-counts, negative block sizes) and GO-2026-5048 (unbounded map allocation).
-They will stay listed until upstream ships a fix.
+`artio-drd` decodes Avro with `github.com/xogtatech/avro/v2` v2.31.0-artio.1,
+selected by a `replace` of `github.com/hamba/avro/v2` in `artio-drd/go.mod`
+and vendored. The fork carries fixes for the three advisories against hamba
+v2.31.0: GO-2026-5046 (CPU exhaustion when an array or map block count is
+huge), GO-2026-5047 (integer overflow: MinInt64 counts, overflowing
+cumulative counts, negative block sizes) and GO-2026-5048 (unbounded map
+allocation). `govulncheck ./...` in `artio-drd` reports none of them.
 
 The daemon decodes Avro in one place: `internal/iceberg.ReadAvro`, for the
 Iceberg manifests and manifest lists it reads from a source store. It does not
 hand the library raw bytes. [`github.com/xogtatech/avroguard`](https://github.com/xogtatech/avroguard),
-our shared pre-validator (a stopgap until hamba ships fixes; its README says
-which check answers which advisory and when to drop it), parses the container
-header and every block itself, refusing a file over 128 MiB stored or
+our shared pre-validator (its README says which check answers which
+advisory), parses the container header and every block itself, refusing a file over 128 MiB stored or
 decompressed, a block over 64 MiB, more than 4,194,304 records in a block, a
 value over 16 MiB, more than 4,194,304 items in one array or map (summed
 across its blocks), nesting deeper than 128 levels and schema text nested
