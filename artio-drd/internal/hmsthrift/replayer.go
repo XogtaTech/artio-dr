@@ -265,7 +265,7 @@ func (r *Replayer) addPartitions(ctx context.Context, body map[string]json.RawMe
 	return r.invoke(ctx, "add_partitions", func(w *writer) {
 		w.writeFieldBegin(typeList, 1)
 		w.writeByte(typeStruct)
-		w.writeI32(int32(len(partitions)))
+		w.writeI32(int32(len(partitions))) // #nosec G115 -- a Thrift length: the slice is built in memory by the daemon and is far below 2^31
 		for _, partition := range partitions {
 			_ = transcodeStructJSON(w, partition)
 		}
@@ -324,7 +324,7 @@ func (r *Replayer) dropPartitions(ctx context.Context, event hmsstream.Event, bo
 			w.writeString(event.Table)
 			w.writeFieldBegin(typeList, 3)
 			w.writeByte(typeString)
-			w.writeI32(int32(len(values)))
+			w.writeI32(int32(len(values))) // #nosec G115 -- a Thrift length: the slice is built in memory by the daemon and is far below 2^31
 			for _, value := range values {
 				w.writeString(value)
 			}

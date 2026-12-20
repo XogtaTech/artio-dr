@@ -1,0 +1,433 @@
+# Trivy: advisories in the secure-cluster test fixtures' POMs, each scoped to the
+# POMs it was found in. The fixtures are test-only and never reach a shipped artefact
+# (ci/daemon-jar.sh). Pass with: trivy fs --ignorefile .trivyignore.yaml .
+vulnerabilities:
+  - id: CVE-2018-11798
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2018-1320
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-0201
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.zookeeper:zookeeper 3.4.13. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-0205
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-10172
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jackson:jackson-mapper-asl 1.9.2. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-10202
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jackson:jackson-mapper-asl 1.9.2. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-16869
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-17571
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-20444
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2019-20445
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2020-13949
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2020-15250
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "junit:junit 4.11. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2020-27216
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-webapp 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2020-27218
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2020-27223
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-21290
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-21295
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-21409
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-22569
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.google.protobuf:protobuf-java 2.5.0. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-27568
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "net.minidev:json-smart 2.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-28165
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-29425
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "commons-io:commons-io 2.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-34428
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-35515
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-compress 1.19. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-35516
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-compress 1.19. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-35517
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-compress 1.19. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-36090
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-compress 1.19. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-37136
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-37137
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-37404
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.hadoop:hadoop-common 3.1.4. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-37533
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "commons-net:commons-net 3.6. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-4104
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2021-43797
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "io.netty:netty 3.10.6.Final. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-2047
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-http 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-23302
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-23305
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-23307
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-25168
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.hadoop:hadoop-common 3.1.4. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-25647
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.google.code.gson:gson 2.2.4. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-3171
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.google.protobuf:protobuf-java 2.5.0. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-40149
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jettison:jettison 1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-40150
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jettison:jettison 1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-40152
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.fasterxml.woodstox:woodstox-core 5.0.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-45685
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jettison:jettison 1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-45693
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jettison:jettison 1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2022-46337
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.derby:derby 10.14.2.0. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-1370
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "net.minidev:json-smart 2.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-1436
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.codehaus.jettison:jettison 1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-26048
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-26049
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-26464
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "log4j:log4j 1.2.17. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-34453
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-34454
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-34455
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-3635
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.squareup.okio:okio 1.6.0. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-39410
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.avro:avro 1.7.7. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-40167
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-http 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-43642
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-44981
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.zookeeper:zookeeper 3.4.13. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2023-52428
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.nimbusds:nimbus-jose-jwt 7.9. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-13009
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-23454
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.hadoop:hadoop-common 3.1.4. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-25710
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-compress 1.19. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-29131
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-configuration2 2.1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-29133
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.commons:commons-configuration2 2.1.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-47554
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "commons-io:commons-io 2.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-47561
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.avro:avro 1.7.7. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-6763
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+      - "artio-drd/integration/secure-hadoop/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/pom.xml"
+    statement: "org.eclipse.jetty:jetty-http 9.4.20.v20190813, org.eclipse.jetty:jetty-http 9.4.58.v20250814. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh). Test fixture: Jetty 9.4 serves the harness's MiniKdc, KMS and metastore test servers; no Jetty 9.4 release with the fix is published, and the fixture is never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-7254
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.google.protobuf:protobuf-java 2.5.0. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2024-8184
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2025-11143
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-http 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2025-48734
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "commons-beanutils:commons-beanutils 1.9.4. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2025-48924
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "commons-lang:commons-lang 2.6. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2025-53864
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "com.nimbusds:nimbus-jose-jwt 7.9. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-10050
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+      - "artio-drd/integration/secure-hadoop/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/pom.xml"
+    statement: "org.eclipse.jetty:jetty-security 9.4.20.v20190813, org.eclipse.jetty:jetty-security 9.4.58.v20250814. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh). Test fixture: Jetty 9.4 serves the harness's MiniKdc, KMS and metastore test servers; no Jetty 9.4 release with the fix is published, and the fixture is never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-108106
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-116590
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-2332
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+      - "artio-drd/integration/secure-hadoop/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/pom.xml"
+    statement: "org.eclipse.jetty:jetty-http 9.4.20.v20190813, org.eclipse.jetty:jetty-http 9.4.58.v20250814. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh). Test fixture: Jetty 9.4 serves the harness's MiniKdc, KMS and metastore test servers; no Jetty 9.4 release with the fix is published, and the fixture is never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-43869
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-43871
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-48586
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+    statement: "org.apache.thrift:libthrift 0.9.3. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-57914
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.kerby:kerby-asn1 1.0.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-57915
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.apache.kerby:kerb-server 1.0.1. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-6790
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+      - "artio-drd/integration/secure-hadoop/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/pom.xml"
+    statement: "org.eclipse.jetty:jetty-server 9.4.20.v20190813, org.eclipse.jetty:jetty-server 9.4.58.v20250814. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh). Test fixture: Jetty 9.4 serves the harness's MiniKdc, KMS and metastore test servers; no Jetty 9.4 release with the fix is published, and the fixture is never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-93451
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: GHSA-58qw-p7qm-5rvh
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.eclipse.jetty:jetty-xml 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."

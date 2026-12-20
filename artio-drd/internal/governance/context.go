@@ -31,7 +31,7 @@ type Context struct {
 }
 
 func LoadContext(path string) (Context, error) {
-	payload, err := os.ReadFile(path)
+	payload, err := os.ReadFile(path) // #nosec G304 -- the path is operator configuration (CLI argument, config file or environment), read with the daemon's own permissions
 	if err != nil {
 		return Context{}, fmt.Errorf("read Artio Orchestra context: %w", err)
 	}

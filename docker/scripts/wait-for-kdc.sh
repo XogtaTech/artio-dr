@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Wait for KDC to be ready
 echo "Waiting for KDC at kdc:88..."
-for i in {1..60}; do
+for _ in {1..60}; do
     if nc -z kdc 88 2>/dev/null; then
         echo "KDC is ready"
         exit 0

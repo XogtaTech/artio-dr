@@ -221,7 +221,7 @@ func verifyAcceptorToken(payload []byte, sessionKey krbtypes.EncryptionKey) erro
 func writeSaslMessage(conn net.Conn, status byte, payload []byte) error {
 	header := make([]byte, 5)
 	header[0] = status
-	binary.BigEndian.PutUint32(header[1:], uint32(len(payload)))
+	binary.BigEndian.PutUint32(header[1:], uint32(len(payload))) // #nosec G115 -- a SASL token from the Kerberos library, kilobytes long
 	if _, err := conn.Write(header); err != nil {
 		return err
 	}
@@ -423,7 +423,7 @@ func (conn *saslFrameConn) Flush() error {
 		return err
 	}
 	frame := make([]byte, 4+len(body))
-	binary.BigEndian.PutUint32(frame[:4], uint32(len(body)))
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(body))) // #nosec G115 -- a wrapped Thrift frame the daemon built, bounded by its write buffer
 	copy(frame[4:], body)
 	if _, err := conn.Conn.Write(frame); err != nil {
 		return err
@@ -492,7 +492,7 @@ func initiatorSeqNumber(token []byte, sessionKey krbtypes.EncryptionKey) uint64 
 	if err := krb5.APReq.DecryptAuthenticator(sessionKey); err != nil {
 		return 0
 	}
-	return uint64(krb5.APReq.Authenticator.SeqNumber)
+	return uint64(krb5.APReq.Authenticator.SeqNumber) // #nosec G115 -- the Kerberos sequence number is a 32-bit field carried in an int64; reinterpreted, not narrowed
 }
 
 // negotiateSecurityLayer answers the server's wrapped QOP proposal: the server

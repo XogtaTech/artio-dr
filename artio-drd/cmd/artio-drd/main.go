@@ -545,6 +545,10 @@ func metadataSinkConfigured(dr daemonconfig.DRConfig) bool {
 	return false
 }
 
+// newKerberosReplayer is a variable so a test can make the DR-side replayer
+// fail to construct and prove that startup stops with the error.
+var newKerberosReplayer = hmsthrift.NewKerberosReplayer
+
 // buildHMSPoller wires the notification stream: read the primary's log over
 // Thrift, rewrite locations onto the DR cluster, replay into the DR metastore.
 //
@@ -585,12 +589,12 @@ func buildHMSPoller(dr daemonconfig.DRConfig, state *zkstate.Client, kerberos *k
 			return hmsstream.Poller{}, nil, err
 		}
 		source = kerberosSource
-		replayer, err = hmsthrift.NewKerberosReplayer(chosen.HMS, 30*time.Second, kerberos, dr.Primary.HMSSPN)
+		replayer, err = newKerberosReplayer(chosen.HMS, 30*time.Second, kerberos, dr.Primary.HMSSPN)
+		if err != nil {
+			return hmsstream.Poller{}, nil, fmt.Errorf("metastore replayer: %w", err)
+		}
 	} else {
 		replayer = hmsthrift.NewReplayer(chosen.HMS, 30*time.Second)
-	}
-	if err != nil {
-		return hmsstream.Poller{}, nil, err
 	}
 	poller := hmsstream.Poller{
 		Source: source,

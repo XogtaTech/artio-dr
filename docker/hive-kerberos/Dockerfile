@@ -1,7 +1,13 @@
 # Custom Hive image with Kerberos client, on Java 17 (Apache's Hive 3.1 image
 # ships Java 8; Cloudera runs Hive 3.1 on Java 17).
+# The platform is pinned on purpose: Apache's hive:3.1.3 image is amd64 only.
+# hadolint ignore=DL3029
 FROM --platform=linux/amd64 eclipse-temurin:17-jre AS jdk
+# hadolint ignore=DL3029
 FROM --platform=linux/amd64 apache/hive:3.1.3
+# checkov:skip=CKV_DOCKER_2: test fixture only; the compose cluster's metastore services define their healthchecks in docker-compose.yml.
+# checkov:skip=CKV_DOCKER_3: test fixture only; apache/hive's entrypoint and the compose services set the runtime user, and the apt step below needs root.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 COPY --from=jdk /opt/java/openjdk /opt/jdk17
 ENV JAVA_HOME=/opt/jdk17 PATH=/opt/jdk17/bin:$PATH
 # Java 17, the only Java Artio supports; Hadoop needs these module flags on it
@@ -12,8 +18,11 @@ ENV KRB5_CONFIG=/etc/krb5.conf
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install Kerberos client tools
+# Unpinned on purpose: the image takes the distribution's current security
+# updates at each build rather than freezing package versions.
+# hadolint ignore=DL3008
 RUN apt-get update -qq && \
-    apt-get install -y -qq krb5-user krb5-config 2>&1 | grep -v '^Setting up' && \
+    apt-get install -y -qq --no-install-recommends krb5-user krb5-config 2>&1 | grep -v '^Setting up' && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy krb5.conf

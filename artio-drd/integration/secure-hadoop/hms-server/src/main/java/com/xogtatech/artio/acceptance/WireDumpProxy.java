@@ -25,12 +25,12 @@ public final class WireDumpProxy {
     public static void main(String[] args) throws Exception {
         int listenPort = Integer.parseInt(args[0]);
         int targetPort = Integer.parseInt(args[1]);
-        try (ServerSocket listener = new ServerSocket(listenPort)) {
+        try (ServerSocket listener = new ServerSocket(listenPort)) { // nosemgrep: java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket -- test fixture only; a localhost port probe or wire-dump proxy inside the acceptance container
             System.out.println("PROXY_READY " + listenPort + " -> " + targetPort);
             System.out.flush();
             while (true) {
                 Socket client = listener.accept();
-                Socket target = new Socket("localhost", targetPort);
+                Socket target = new Socket("localhost", targetPort); // nosemgrep: java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket -- test fixture only; a localhost port probe or wire-dump proxy inside the acceptance container
                 String pair = "pair" + client.getPort();
                 System.out.println(pair + " OPEN client=" + client.getRemoteSocketAddress()
                         + " -> " + target.getRemoteSocketAddress());

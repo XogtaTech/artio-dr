@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
+	"math/rand" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test only; random names for emulator buckets and containers, not secrets
 	"net"
 	"strings"
 	"testing"

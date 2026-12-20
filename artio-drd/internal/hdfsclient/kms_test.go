@@ -75,3 +75,26 @@ func TestKMSClientRejectsInvalidKeyLength(t *testing.T) {
 		t.Fatal("expected invalid key length error")
 	}
 }
+
+// A key version name is one path segment: a slash or dot-dot in it must not
+// move the request to another KMS resource.
+func TestKMSClientEscapesKeyVersionName(t *testing.T) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		gotPath = request.URL.EscapedPath()
+		writer.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(writer).Encode(map[string]string{"material": base64.StdEncoding.EncodeToString(make([]byte, 16))})
+	}))
+	defer server.Close()
+
+	client, err := NewKMSClient(server.URL+"/kms", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.DecryptEDEK(hdfs.FileEncryptionInfo{KeyName: "key", KeyVersionName: "../../keys/other", IV: make([]byte, 16), EncryptedDataKey: []byte("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "/kms/v1/keyversion/..%2F..%2Fkeys%2Fother/_eek"; gotPath != want {
+		t.Fatalf("path %q, want %q", gotPath, want)
+	}
+}

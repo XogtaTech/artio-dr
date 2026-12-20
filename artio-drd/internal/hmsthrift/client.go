@@ -200,7 +200,7 @@ func (client *Client) GetNextNotifications(ctx context.Context, lastEvent int64,
 		w.writeI64(lastEvent)
 		if maxEvents > 0 {
 			w.writeFieldBegin(typeI32, 2) // maxEvents
-			w.writeI32(int32(maxEvents))
+			w.writeI32(int32(maxEvents))  // #nosec G115 -- maxEvents is the configured HMS batch size, validated to 1..10000 at config load
 		}
 		w.writeFieldStop() // end request
 		w.writeFieldStop() // end args

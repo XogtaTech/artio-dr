@@ -51,7 +51,7 @@ func newFakeS3(t *testing.T) *fakeS3 {
 			uploadID := fmt.Sprintf("u%d", fake.multiparts)
 			fake.parts[uploadID] = map[int][]byte{}
 			w.Header().Set("Content-Type", "application/xml")
-			fmt.Fprintf(w, `<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, uploadID)
+			fmt.Fprintf(w, `<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, uploadID) // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 
 		case r.Method == http.MethodPut && query.Get("uploadId") != "":
 			uploadID := query.Get("uploadId")
@@ -115,7 +115,7 @@ func newFakeS3(t *testing.T) *fakeS3 {
 			}
 			head := matching[0]
 			truncated := len(matching) > 1
-			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>%t</IsTruncated>`+
+			fmt.Fprintf(w, `<ListBucketResult><IsTruncated>%t</IsTruncated>`+ // nosemgrep: go.lang.security.audit.xss.no-fprintf-to-responsewriter.no-fprintf-to-responsewriter -- test only; a fake object-store server in httptest
 				`<NextContinuationToken>%s</NextContinuationToken>`+
 				`<Contents><Key>%s</Key></Contents></ListBucketResult>`,
 				truncated, head, head)
@@ -131,7 +131,7 @@ func newFakeS3(t *testing.T) *fakeS3 {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			_, _ = w.Write(body)
+			_, _ = w.Write(body) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter -- test only; a fake server in httptest
 		case r.Method == http.MethodHead:
 			body, ok := fake.objects[key]
 			if !ok {

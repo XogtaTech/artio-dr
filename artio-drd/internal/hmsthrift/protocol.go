@@ -54,12 +54,12 @@ var errProtocol = errors.New("hmsthrift: malformed response")
 type writer struct{ buf []byte }
 
 func (w *writer) writeByte(v byte) { w.buf = append(w.buf, v) }
-func (w *writer) writeI16(v int16) { w.buf = binary.BigEndian.AppendUint16(w.buf, uint16(v)) }
-func (w *writer) writeI32(v int32) { w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(v)) }
-func (w *writer) writeI64(v int64) { w.buf = binary.BigEndian.AppendUint64(w.buf, uint64(v)) }
+func (w *writer) writeI16(v int16) { w.buf = binary.BigEndian.AppendUint16(w.buf, uint16(v)) } // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
+func (w *writer) writeI32(v int32) { w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(v)) } // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
+func (w *writer) writeI64(v int64) { w.buf = binary.BigEndian.AppendUint64(w.buf, uint64(v)) } // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
 
 func (w *writer) writeString(v string) {
-	w.writeI32(int32(len(v)))
+	w.writeI32(int32(len(v))) // #nosec G115 -- a Thrift length: the slice is built in memory by the daemon and is far below 2^31
 	w.buf = append(w.buf, v...)
 }
 
@@ -105,21 +105,21 @@ func (r *reader) readI16() (int16, error) {
 	if _, err := io.ReadFull(r.src, r.tmp[:2]); err != nil {
 		return 0, err
 	}
-	return int16(binary.BigEndian.Uint16(r.tmp[:2])), nil
+	return int16(binary.BigEndian.Uint16(r.tmp[:2])), nil // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
 }
 
 func (r *reader) readI32() (int32, error) {
 	if _, err := io.ReadFull(r.src, r.tmp[:4]); err != nil {
 		return 0, err
 	}
-	return int32(binary.BigEndian.Uint32(r.tmp[:4])), nil
+	return int32(binary.BigEndian.Uint32(r.tmp[:4])), nil // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
 }
 
 func (r *reader) readI64() (int64, error) {
 	if _, err := io.ReadFull(r.src, r.tmp[:8]); err != nil {
 		return 0, err
 	}
-	return int64(binary.BigEndian.Uint64(r.tmp[:8])), nil
+	return int64(binary.BigEndian.Uint64(r.tmp[:8])), nil // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
 }
 
 func (r *reader) readString() (string, error) {
@@ -155,7 +155,7 @@ func (r *reader) readMessageBegin() (name string, messageType byte, err error) {
 		return "", 0, fmt.Errorf("%w: non-strict message header (got size %d) — "+
 			"the server may be using a framed transport", errProtocol, size)
 	}
-	header := uint32(size)
+	header := uint32(size) // #nosec G115 -- Thrift wire encoding: the same 32/16/64 bits reinterpreted between signed and unsigned, not a narrowing
 	if header&versionMask != strictVersion {
 		return "", 0, fmt.Errorf("%w: bad protocol version", errProtocol)
 	}

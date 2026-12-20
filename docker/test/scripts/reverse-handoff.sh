@@ -100,7 +100,8 @@ bash docker/test/seed-primary.sh
 docker-compose -f docker/test/docker-compose.yml --profile handoff up -d artio-dr-handoff
 await_phase "$ENGINE" LIVE || true
 W_A=$(wm_engine); echo "  engine watermark after seed/catch-up: ${W_A:-none}"
-[ -n "$W_A" ] && [ "$W_A" != "-1" ]; check "engine checkpointed an initialized HDFS watermark" $?
+rc=0; { [ -n "$W_A" ] && [ "$W_A" != "-1" ]; } || rc=1
+check "engine checkpointed an initialized HDFS watermark" "$rc"
 
 docker stop -t 30 "$ENGINE" >/dev/null 2>&1   # clean shutdown flushes checkpoints
 printf "  engine stopped; handing off to artio-drd\n"

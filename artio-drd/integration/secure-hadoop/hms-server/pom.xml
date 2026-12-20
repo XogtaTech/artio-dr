@@ -81,6 +81,11 @@
           <exclusion><groupId>org.apache.httpcomponents.core5</groupId><artifactId>*</artifactId></exclusion>
         </exclusions>
       </dependency>
+      <!-- Excluded from libthrift above, so never resolved; held at fixed
+           releases so a scanner that ignores exclusions reads them there. -->
+      <dependency><groupId>org.apache.httpcomponents.client5</groupId><artifactId>httpclient5</artifactId><version>5.6.3</version></dependency>
+      <dependency><groupId>org.apache.httpcomponents.core5</groupId><artifactId>httpcore5</artifactId><version>5.4.3</version></dependency>
+      <dependency><groupId>org.apache.httpcomponents.core5</groupId><artifactId>httpcore5-h2</artifactId><version>5.4.3</version></dependency>
       <dependency><groupId>org.apache.derby</groupId><artifactId>derby</artifactId><version>10.17.1.0</version></dependency>
       <dependency><groupId>org.apache.derby</groupId><artifactId>derbyshared</artifactId><version>10.17.1.0</version></dependency>
       <dependency><groupId>org.apache.derby</groupId><artifactId>derbytools</artifactId><version>10.17.1.0</version></dependency>

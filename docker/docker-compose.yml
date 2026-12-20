@@ -5,7 +5,9 @@ services:
   # Shared Infrastructure
   # ──────────────────────────────────────────────────────────────────────
 
-  zookeeper:
+  zookeeper:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: confluentinc/cp-zookeeper:7.5.0
     hostname: zookeeper
     container_name: artio-zk
@@ -48,7 +50,9 @@ services:
   # PRIMARY CLUSTER
   # ──────────────────────────────────────────────────────────────────────
 
-  primary-nn:
+  primary-nn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: primary-nn
     container_name: artio-primary-nn
@@ -81,7 +85,9 @@ services:
       - "9870:9870"   # NN Web UI
       - "8020:8020"   # NN RPC
 
-  primary-dn:
+  primary-dn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: primary-dn
     container_name: artio-primary-dn
@@ -110,7 +116,9 @@ services:
       - "9864:9864"   # DN Web UI
       - "9866:9866"   # DN IPC
 
-  primary-jn:
+  primary-jn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: primary-jn
     container_name: artio-primary-jn
@@ -139,7 +147,9 @@ services:
       - "8485:8485"   # JN RPC
       - "18480:8480"  # JN HTTP (different from NN)
 
-  primary-kms:
+  primary-kms:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: primary-kms
     container_name: artio-primary-kms
@@ -167,7 +177,9 @@ services:
     ports:
       - "16000:16000"  # KMS HTTP
 
-  primary-hms:
+  primary-hms:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: apache/hive:3.1.3
     hostname: primary-hms
     container_name: artio-primary-hms
@@ -201,7 +213,9 @@ services:
   # DR CLUSTER (separate KMS keys for ransomware isolation)
   # ──────────────────────────────────────────────────────────────────────
 
-  dr-nn:
+  dr-nn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: dr-nn
     container_name: artio-dr-nn
@@ -234,7 +248,9 @@ services:
       - "9871:9870"   # NN Web UI (different port)
       - "8021:8020"   # NN RPC (different port)
 
-  dr-dn:
+  dr-dn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: dr-dn
     container_name: artio-dr-dn
@@ -263,7 +279,9 @@ services:
       - "9865:9864"   # DN Web UI
       - "9867:9866"   # DN IPC
 
-  dr-jn:
+  dr-jn:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: dr-jn
     container_name: artio-dr-jn
@@ -292,7 +310,9 @@ services:
       - "8486:8485"   # JN RPC
       - "18481:8480"  # JN HTTP (different from NN)
 
-  dr-kms:
+  dr-kms:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: hadoop-kerberos:3.3.6
     hostname: dr-kms
     container_name: artio-dr-kms
@@ -320,7 +340,9 @@ services:
     ports:
       - "16001:16000"  # KMS HTTP (different port)
 
-  dr-hms:
+  dr-hms:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: apache/hive:3.1.3
     hostname: dr-hms
     container_name: artio-dr-hms
@@ -354,7 +376,9 @@ services:
   # Shared Services
   # ──────────────────────────────────────────────────────────────────────
 
-  postgres:
+  postgres:  # nosemgrep: yaml.docker-compose.security.writable-filesystem-service.writable-filesystem-service -- local Kerberos test cluster only; the service writes its data, logs and keytabs inside the container
+    security_opt:
+      - no-new-privileges:true
     image: postgres:15
     hostname: postgres
     container_name: artio-postgres

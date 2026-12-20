@@ -21,7 +21,7 @@ package cloud
 // lives in the replication sink (verify: sha256), not here.
 
 import (
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- for Content-MD5, the object store's required integrity checksum
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -85,7 +85,7 @@ func checkS3ETag(key, what string, header http.Header, sent [md5.Size]byte) erro
 // s3MultipartETag is the ETag S3 gives a completed multipart upload: the MD5
 // of the concatenated binary part MD5s, a dash, and the part count.
 func s3MultipartETag(partMD5s [][md5.Size]byte) string {
-	whole := md5.New()
+	whole := md5.New() // #nosec G401 -- Content-MD5 is the integrity checksum the object store's API requires, not a security hash; nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5
 	for _, sum := range partMD5s {
 		whole.Write(sum[:])
 	}

@@ -42,7 +42,7 @@ func runIceberg(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: artio-drd iceberg <config.yaml> [--once] [-allow-env-secrets]")
 		return 2
 	}
-	raw, err := os.ReadFile(args[0])
+	raw, err := os.ReadFile(args[0]) // #nosec G703 -- the operator's config path from the command line
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

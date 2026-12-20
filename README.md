@@ -750,7 +750,7 @@ Versions are pinned once, in the parent POM's `dependencyManagement`.
 
 | Artifact | Carries | Supplied by the cluster (`provided`) |
 |---|---|---|
-| `artio-dr-core-*-all.jar`, the daemon | Hadoop 3.4 client and the edit-log reader (`hadoop-hdfs`), the Hive 4.1 metastore client, Curator/ZooKeeper, Jackson, Logback | Spark, added to the classpath only when Spark dispatch is on |
+| `artio-dr-core-*-all.jar`, the daemon | Hadoop 3.4 client (`hadoop-common`, `hadoop-hdfs-client`, and the MapReduce and YARN APIs Spark's driver links against), the edit-log reader (`hadoop-hdfs`), the Hive 4.1 metastore client, Curator/ZooKeeper, Jackson, Logback | Spark, added to the classpath only when Spark dispatch is on |
 | `artio-dr-spark-*-all.jar`, the copy engine | artio-dr-common, Jackson, SnakeYAML | Spark, Scala, Hadoop and the S3A/ABFS connectors |
 
 Both JARs relocate Jackson to `com.xogtatech.artio.dr.shaded.jackson`, so
@@ -764,6 +764,23 @@ LDAP and templating libraries, the dropwizard metrics reporters). Hadoop's
 SASL transport run unchanged on it. Notification bodies are read by the
 daemon's own `HiveNotificationMessages` (Jackson 2 and Thrift's JSON
 protocol), so neither Hive's Jackson 1 deserializer nor Jackson 1 is shipped.
+
+The daemon's Hadoop client is unshaded: `hadoop-common` and
+`hadoop-hdfs-client`, not Hadoop's `hadoop-client-api`/`-runtime` pair. The
+shaded runtime bundles the libraries Hadoop depends on at the releases Hadoop
+was built with (Jackson 2.12, Jetty 9.4.57, Guava 33.4, jline 3.9, Kerby
+2.0.3, Commons Configuration 2.10), where no pin can reach them. Unshaded,
+they resolve under the parent POM: Jackson 2.21, Guava 33.8, Kerby 2.1.2,
+Commons Configuration 2.15, and Hadoop's relocated Guava from
+hadoop-thirdparty 1.6.0. The parent POM drops what only a Hadoop server or
+job runtime loads (the Jetty server and Jersey web stack, the YARN client,
+the reload4j binding, Bouncy Castle, the SFTP filesystem, protobuf 2.5), so
+the daemon carries no Jetty HTTP parser and no jline. The client speaks the
+same RPC and SASL protocols to the cluster as before, from Hadoop 3.1
+(Cloudera 7.3.1 SP3) onwards.
+
+`ci/jar-advisories.sh` scans the built daemon JAR with Trivy and fails on any
+advisory that has a fixed release; CI runs it on every change.
 
 `mvn dependency:tree -Dscope=runtime -pl artio-dr-core` lists what the
 daemon JAR carries; the shade plugin prints the same set as it builds.

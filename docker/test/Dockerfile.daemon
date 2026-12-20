@@ -8,6 +8,7 @@
 # Classpath order matters: the shaded daemon jar ships Hadoop 3.4 and must
 # precede the Spark distribution's bundled Hadoop 3.3.4 jars.
 FROM eclipse-temurin:17-jdk-jammy
+# checkov:skip=CKV_DOCKER_3: test harness only (docker/test); the daemon runs as root here to read the root-owned keytabs and state the harness bind-mounts.
 
 ENV DEBIAN_FRONTEND=noninteractive \
     SPARK_VERSION=3.5.1 \
@@ -15,6 +16,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     ARTIO_HOME=/opt/artio-dr
 
 # Python 3.11, the only Python Artio supports (jammy's python3 is 3.10).
+# Unpinned on purpose: the image takes the distribution's current security
+# updates at each build rather than freezing package versions.
+# hadolint ignore=DL3008
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
         curl netcat-openbsd procps python3.11 && \
@@ -30,9 +34,8 @@ COPY docker/test/_spark /opt/spark
 # Spark's own Hadoop jars would otherwise shadow the daemon's Hadoop 3.4.
 # Dropping them keeps exactly one Hadoop on the classpath.
 RUN rm -f ${SPARK_HOME}/jars/hadoop-client-api-*.jar \
-          ${SPARK_HOME}/jars/hadoop-client-runtime-*.jar
-
-RUN mkdir -p ${ARTIO_HOME}/lib /etc/artio-dr \
+          ${SPARK_HOME}/jars/hadoop-client-runtime-*.jar \
+ && mkdir -p ${ARTIO_HOME}/lib /etc/artio-dr \
              /artio-dr/audit-spill /artio-dr/seed-stage /artio-dr/editlog-stage /artio-dr/work
 
 COPY artio-dr-core/target/artio-dr-core-0.1.0-SNAPSHOT-all.jar ${ARTIO_HOME}/lib/artio-dr-core-all.jar
@@ -55,6 +58,12 @@ ENV JAVA_OPTS="--add-opens=java.base/java.lang=ALL-UNNAMED \
 --add-opens=java.base/sun.nio.cs=ALL-UNNAMED \
 --add-opens=java.base/sun.security.action=ALL-UNNAMED \
 --add-opens=java.base/sun.util.calendar=ALL-UNNAMED"
+
+# Liveness: the admin server answers. /health itself returns 503 until the
+# daemon is healthy, so the probe asks only for an answer,
+# not a 200; readiness is /health's status and /admin/readiness.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["curl", "-s", "-o", "/dev/null", "-m", "4", "http://127.0.0.1:8080/health"]
 
 # HADOOP_CONF_DIR leads the classpath: Hadoop's Configuration discovers
 # core-site.xml/hdfs-site.xml from the classpath, not from the env var. Without

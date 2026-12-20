@@ -5,6 +5,14 @@
 # Hadoop's bundled native libs are x86-only and simply stay unused — HDFS
 # logs one "unable to load native-hadoop library" warning and proceeds.
 FROM eclipse-temurin:17-jdk-jammy
+# checkov:skip=CKV_DOCKER_3: test harness only (docker/test); MiniCluster-style NameNode and DataNode run as root (HDFS_*_USER=root) over root-owned bind-mounted data directories.
+
+# The image is the NameNode and the DataNode alike; its liveness is that a
+# Hadoop JVM is running. Compose adds the NameNode's readiness check.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["pgrep", "-f", "org.apache.hadoop"]
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # Java 17, the only Java Artio supports; Hadoop needs these module flags on it
 # (as Cloudera adds them on its Java 17 clusters). Every JVM here reads them.
@@ -21,6 +29,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 ENV PATH=$PATH:$HADOOP_HOME/bin:$HADOOP_HOME/sbin
 
 # Python 3.11, the only Python Artio supports (jammy's python3 is 3.10).
+# Unpinned on purpose: the image takes the distribution's current security
+# updates at each build rather than freezing package versions.
+# hadolint ignore=DL3008
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
         curl netcat-openbsd procps less vim-tiny python3.11 && \

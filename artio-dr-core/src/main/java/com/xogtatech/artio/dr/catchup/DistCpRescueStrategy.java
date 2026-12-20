@@ -209,7 +209,7 @@ public final class DistCpRescueStrategy implements CatchupStrategy {
 
         log.info("Running: {}", String.join(" ", cmd));
 
-        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true); // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder -- an argv list with no shell; source and destination are hdfs:// URLs built by the daemon, the rest operator config
         Process proc = pb.start();
 
         // Stream output to the daemon log so operators see progress + YARN URL

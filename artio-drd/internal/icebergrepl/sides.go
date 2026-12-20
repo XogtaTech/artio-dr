@@ -199,7 +199,7 @@ func openStore(c StoreConfig) (Store, error) {
 func googleTokens(keyPath string) (*cloud.GoogleTokenSource, error) {
 	ts := &cloud.GoogleTokenSource{Scope: "https://www.googleapis.com/auth/cloud-platform"}
 	if keyPath != "" {
-		key, err := os.ReadFile(keyPath)
+		key, err := os.ReadFile(keyPath) // #nosec G304 -- the path is operator configuration (CLI argument, config file or environment), read with the daemon's own permissions
 		if err != nil {
 			return nil, fmt.Errorf("catalog key: %w", err)
 		}

@@ -110,7 +110,7 @@ func StampFieldIDs(dst io.Writer, src io.Reader, size int64, ids map[string]int)
 		return n, false, nil
 	}
 	var trailer [8]byte
-	binary.LittleEndian.PutUint32(trailer[:4], uint32(len(stamped)))
+	binary.LittleEndian.PutUint32(trailer[:4], uint32(len(stamped))) // #nosec G115 -- a Parquet footer, re-encoded from one the daemon read; the format caps it at 2^32
 	copy(trailer[4:], parquetMagic)
 	if _, err := dst.Write(stamped); err != nil {
 		return n, false, err
@@ -322,7 +322,8 @@ func (t *thrift) byte() (byte, error) {
 }
 
 func (t *thrift) take(n int) ([]byte, error) {
-	if n < 0 || t.i+n > len(t.b) {
+	// n > len-i, not i+n > len: a huge n must not overflow past the check.
+	if n < 0 || n > len(t.b)-t.i {
 		return nil, io.ErrUnexpectedEOF
 	}
 	s := t.b[t.i : t.i+n]
@@ -360,7 +361,10 @@ func (t *thrift) binary() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return t.take(int(n))
+	if n > uint64(len(t.b)-t.i) { // #nosec G115 -- a remaining buffer length, never negative
+		return nil, io.ErrUnexpectedEOF
+	}
+	return t.take(int(n)) // #nosec G115 -- n is checked against the remaining buffer above
 }
 
 // readStruct walks a struct, handing each field to fn, which must consume
@@ -404,7 +408,10 @@ func (t *thrift) listHeader() (int, byte, error) {
 		if err != nil {
 			return 0, 0, err
 		}
-		size = int(n)
+		if n > uint64(len(t.b)) {
+			return 0, 0, fmt.Errorf("iceberg: parquet: a list in the footer claims %d elements", n)
+		}
+		size = int(n) // #nosec G115 -- n is checked against the buffer length above
 	}
 	if size < 0 || size > len(t.b) {
 		return 0, 0, fmt.Errorf("iceberg: parquet: a list in the footer claims %d elements", size)
@@ -476,7 +483,7 @@ func (t *thrift) skip(typ byte, inCollection bool) error {
 	return fmt.Errorf("iceberg: parquet: the footer holds a value of thrift type %d, which this reader does not know", typ)
 }
 
-func zigzag(v int64) uint64 { return uint64(v<<1) ^ uint64(v>>63) }
+func zigzag(v int64) uint64 { return uint64(v<<1) ^ uint64(v>>63) } // #nosec G115 -- zigzag encoding is defined on the two's-complement bits
 
 func appendVarint(b []byte, v uint64) []byte {
 	for v >= 0x80 {

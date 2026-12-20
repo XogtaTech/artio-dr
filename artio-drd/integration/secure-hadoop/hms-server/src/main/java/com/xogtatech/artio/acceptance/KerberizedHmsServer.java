@@ -83,7 +83,7 @@ public final class KerberizedHmsServer {
         try (Connection db = DriverManager.getConnection("jdbc:derby:" + derbyDir + ";create=true");
                 Statement statement = db.createStatement()) {
             try {
-                statement.executeUpdate("CREATE TABLE \"NOTIFICATION_SEQUENCE\" ("
+                statement.executeUpdate("CREATE TABLE \"NOTIFICATION_SEQUENCE\" (" // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string -- test fixture only; constant DDL for the embedded metastore database, no input
                         + "\"NNI_ID\" BIGINT NOT NULL, "
                         + "\"NEXT_EVENT_ID\" BIGINT NOT NULL, "
                         + "PRIMARY KEY (\"NNI_ID\"))");
@@ -93,11 +93,11 @@ public final class KerberizedHmsServer {
                     throw e;
                 }
             }
-            try (ResultSet rows = statement.executeQuery(
+            try (ResultSet rows = statement.executeQuery( // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string -- test fixture only; constant DDL for the embedded metastore database, no input
                     "SELECT COUNT(*) FROM \"NOTIFICATION_SEQUENCE\"")) {
                 rows.next();
                 if (rows.getInt(1) == 0) {
-                    statement.executeUpdate("INSERT INTO \"NOTIFICATION_SEQUENCE\" "
+                    statement.executeUpdate("INSERT INTO \"NOTIFICATION_SEQUENCE\" " // nosemgrep: java.lang.security.audit.formatted-sql-string.formatted-sql-string -- test fixture only; constant DDL for the embedded metastore database, no input
                             + "(\"NNI_ID\", \"NEXT_EVENT_ID\") VALUES (1, 1)");
                     System.err.println("[hms-schema] seeded NOTIFICATION_SEQUENCE");
                 }

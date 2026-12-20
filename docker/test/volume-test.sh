@@ -176,8 +176,8 @@ for i in 20 21; do
 done" >/dev/null
   sleep $((CONVERGE_TIMEOUT/2))
   GONE=$(drun "hdfs dfs -ls '$DIR/f0020.dat' 2>&1 | grep -c 'No such file'")
-  [ "${GONE:-0}" = "1" ]
-  check "rename out of scope: file removed from DR" $?
+  rc=0; [ "${GONE:-0}" = "1" ] || rc=1
+  check "rename out of scope: file removed from DR" "$rc"
 
   # ---- DELETE the round's working set ------------------------------------
   prun "hdfs dfs -rm -r -skipTrash $DIR" >/dev/null
@@ -200,8 +200,8 @@ prun "hdfs dfs -rm -r -skipTrash $ROOT" >/dev/null 2>&1
 sleep 15
 
 LEFT=$(drun "hdfs dfs -ls -R $ROOT 2>&1 | grep -c '^-'")
-[ "${LEFT:-0}" = "0" ]
-check "no orphaned files left under $ROOT on DR" $?
+rc=0; [ "${LEFT:-0}" = "0" ] || rc=1
+check "no orphaned files left under $ROOT on DR" "$rc"
 
 HEALTH=$(docker exec artio-test-daemon curl -s -m 10 http://localhost:8080/health)
 echo "$HEALTH" | grep -q '"healthy":true'
