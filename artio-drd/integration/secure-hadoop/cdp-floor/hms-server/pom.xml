@@ -17,15 +17,62 @@
     <hadoop.version>3.1.4</hadoop.version>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Kept in step with ../pom.xml and artio-ingest's tests/kerberos-cdp. -->
+    <jackson.version>2.18.13</jackson.version>
+    <log4j2.version>2.25.6</log4j2.version>
+    <guava.version>33.8.0-jre</guava.version>
   </properties>
+  <!--
+    Test-only: this metastore stands in for the cluster and is never
+    packaged (ci/daemon-jar.sh checks the daemon JAR). What defines the floor
+    stays at the cluster's release: Hive 3.1.3, Hadoop 3.1.4 (hadoop-common
+    and the rest), libthrift 0.9.3 (Hive 3.1's metastore protocol is generated
+    against it), protobuf-java 2.5.0 (Hadoop 3.1's RPC is generated against
+    it), Jackson 1 (Hive 3's notification messages) and commons-lang 2.6
+    (Hive 3.1 and Hadoop 3.1 call it; it has no later release).
+    The libraries below are only carried along, and the secure-cluster CI
+    job (secure-cdp-floor) passes with them at patched releases.
+  -->
   <dependencyManagement>
     <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>${jackson.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.logging.log4j</groupId>
+        <artifactId>log4j-bom</artifactId>
+        <version>${log4j2.version}</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
       <!-- Hive 3.1.3 brings Guava 19; Hadoop 3.1.4 calls Guava 20+ methods
            and ships 27.0-jre. -->
       <dependency>
         <groupId>com.google.guava</groupId>
         <artifactId>guava</artifactId>
-        <version>27.0-jre</version>
+        <version>${guava.version}</version>
+      </dependency>
+      <!-- The metastore's embedded database. 10.14.2.0 is the newest release
+           whose derby jar still holds the embedded driver Hive 3.1 loads
+           (10.15 moved it to derbytools and added derbyshared). -->
+      <dependency>
+        <groupId>org.apache.derby</groupId>
+        <artifactId>derby</artifactId>
+        <version>10.14.2.0</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.commons</groupId>
+        <artifactId>commons-lang3</artifactId>
+        <version>3.18.0</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.httpcomponents</groupId>
+        <artifactId>httpclient</artifactId>
+        <version>4.5.13</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

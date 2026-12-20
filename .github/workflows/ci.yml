@@ -136,6 +136,10 @@ jobs:
           cache: maven
       - name: Verify
         run: mvn -B -ntp clean verify
+      # The shaded JAR the platform ships carries none of the secure-cluster
+      # fixtures' libraries (they emulate Cloudera's floor and are test-only).
+      - name: The daemon JAR has no test-fixture dependency
+        run: sh ci/daemon-jar.sh artio-dr-core/target/artio-dr-core-*-all.jar
 
   spark-compat:
     name: Spark copy engine (Spark 3.5.4 and 3.5.8, executors on Java 17)
