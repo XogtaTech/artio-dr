@@ -582,7 +582,7 @@ func buildHMSPoller(dr daemonconfig.DRConfig, state *zkstate.Client, kerberos *k
 	if kerberos != nil {
 		if strings.TrimSpace(dr.Primary.HMSSPN) == "" {
 			return hmsstream.Poller{}, nil, errors.New(
-				"Kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
+				"kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
 		}
 		kerberosSource, err := hmsthrift.NewKerberosClient(dr.Primary.HMS, 30*time.Second, kerberos, dr.Primary.HMSSPN)
 		if err != nil {

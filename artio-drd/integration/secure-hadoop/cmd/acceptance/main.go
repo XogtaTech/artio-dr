@@ -94,7 +94,7 @@ func run() error {
 		krbclient.DisablePAFXFAST(true),
 	)
 	if err := kerberosClient.Login(); err != nil {
-		return fmt.Errorf("Kerberos login: %w", err)
+		return fmt.Errorf("kerberos login: %w", err)
 	}
 	defer kerberosClient.Destroy()
 
@@ -155,7 +155,7 @@ func run() error {
 		return fmt.Errorf("close encrypted HDFS reader: %w", closeErr)
 	}
 	if string(decrypted) != payload {
-		return fmt.Errorf("Go encrypted read returned %q, want %q", decrypted, payload)
+		return fmt.Errorf("the Go client's encrypted read returned %q, want %q", decrypted, payload)
 	}
 
 	lastReadTxID := historical.LastTxID

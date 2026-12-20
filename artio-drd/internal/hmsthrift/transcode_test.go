@@ -137,6 +137,18 @@ func TestTranscodeRejectsUnknownTag(t *testing.T) {
 	}
 }
 
+func TestTranscodeRejectsFieldIDOutsideI16(t *testing.T) {
+	// Thrift field ids are i16. A larger key must be refused, not wrapped onto
+	// another field's id.
+	for _, key := range []string{"32768", "-32769", "65537"} {
+		w := &writer{}
+		err := transcodeStructJSON(w, json.RawMessage(`{"`+key+`":{"i32":1}}`))
+		if err == nil || !strings.Contains(err.Error(), "i16 field id range") {
+			t.Fatalf("key %s: expected a field id range error, got %v", key, err)
+		}
+	}
+}
+
 func TestTranscodeRejectsMiscountedList(t *testing.T) {
 	// A declared count that disagrees with the payload means the body was
 	// truncated or rewritten badly; refuse rather than emit a short list.

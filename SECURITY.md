@@ -47,7 +47,7 @@ provider SDKs themselves — report those upstream, and we will track the fix.
 
 ## Avro decoding
 
-`artio-drd` decodes Avro with `github.com/xogtatech/avro/v2` v2.31.0-artio.1,
+`artio-drd` decodes Avro with `github.com/xogtatech/avro/v2` v2.31.0-artio.2,
 selected by a `replace` of `github.com/hamba/avro/v2` in `artio-drd/go.mod`
 and vendored. The fork carries fixes for the three advisories against hamba
 v2.31.0: GO-2026-5046 (CPU exhaustion when an array or map block count is

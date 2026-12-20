@@ -1,0 +1,21 @@
+# gitleaks configuration: the default rules, plus one narrow allowlist.
+[extend]
+useDefault = true
+
+# Microsoft's published Azurite development account key. It is a public,
+# documented constant that only the local Azure Storage emulator accepts.
+# It is allowed only as this exact value, and only in the ADLS tests and the
+# docker/test harness that run against Azurite.
+[[allowlists]]
+description = "Azurite development account key in ADLS tests and the docker/test harness"
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==$''']
+paths = [
+  '''^artio-drd/internal/cloud/azure_test\.go$''',
+  '''^artio-drd/internal/daemonruntime/object_sink_test\.go$''',
+  '''^artio-drd/internal/replication/azure_sink_test\.go$''',
+  '''^docker/test/adls-setup\.sh$''',
+  '''^docker/test/artio-drd-adls\.yaml$''',
+  '''^docker/test/artio-drd-adls-worm\.yaml$''',
+]

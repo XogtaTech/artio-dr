@@ -5,8 +5,22 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- artio-drd moves to `github.com/xogtatech/avro/v2` v2.31.0-artio.2. The
+  fork's own manifest now requires klauspost/compress 1.20.2 (artio-drd
+  already resolved 1.20.2, so its build is unchanged there), and its date
+  and time-millis encoders refuse values outside int32 instead of wrapping.
+  The manifest writer does reach the fork's zstd encoder (`ocf.ZStandard`,
+  for manifests the source wrote with zstd).
+- The KMS client refuses a key version name of `.` or `..`, or one that
+  contains `/`, before building the `/v1/keyversion/<name>/_eek` URL. Such a
+  name was escaped, but `..` still collapsed the path.
+- The HMS event transcoder refuses a struct field id outside the Thrift i16
+  range instead of wrapping it onto another field's id.
+- gitleaks: the Azurite development key is allowed by an exact-value,
+  exact-path allowlist in `.gitleaks.toml` instead of per-line fingerprints
+  in `.gitleaksignore`.
 - artio-drd decodes Iceberg manifests with `github.com/xogtatech/avro/v2`
-  v2.31.0-artio.1, a XogtaTech fork of `github.com/hamba/avro/v2` v2.31.0 with
+  (v2.31.0-artio.1 at first), a XogtaTech fork of `github.com/hamba/avro/v2` v2.31.0 with
   backported fixes for GO-2026-5046 (CPU exhaustion), GO-2026-5047 (integer
   overflow) and GO-2026-5048 (unbounded map allocation), selected by a
   `replace` in `artio-drd/go.mod` and vendored. Upstream hamba is archived

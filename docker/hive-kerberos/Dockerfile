@@ -1,8 +1,10 @@
 # Custom Hive image with Kerberos client, on Java 17 (Apache's Hive 3.1 image
 # ships Java 8; Cloudera runs Hive 3.1 on Java 17).
-# The platform is pinned on purpose: Apache's hive:3.1.3 image is amd64 only.
+# The JDK stage is pinned to amd64 so that the JDK copied from it matches the
+# Hive image below.
 # hadolint ignore=DL3029
 FROM --platform=linux/amd64 eclipse-temurin:17-jre AS jdk
+# The platform is pinned on purpose: Apache's hive:3.1.3 image is amd64 only.
 # hadolint ignore=DL3029
 FROM --platform=linux/amd64 apache/hive:3.1.3
 # checkov:skip=CKV_DOCKER_2: test fixture only; the compose cluster's metastore services define their healthchecks in docker-compose.yml.

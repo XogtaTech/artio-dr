@@ -478,12 +478,12 @@ func (c *S3Client) List(ctx context.Context, prefix string) ([]string, error) {
 		}
 		if resp.StatusCode != http.StatusOK {
 			err := statusError("GET ?list-type=2", prefix, resp)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			return nil, err
 		}
 		var result listResult
 		decodeErr := xml.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if decodeErr != nil {
 			return nil, fmt.Errorf("cloud: list %s: %w", prefix, decodeErr)
 		}
@@ -512,7 +512,7 @@ func (c *S3Client) GetStream(ctx context.Context, key string) (io.ReadCloser, er
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, key)
 	}
 	if resp.StatusCode != http.StatusOK {
