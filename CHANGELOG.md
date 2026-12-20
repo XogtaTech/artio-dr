@@ -12,7 +12,8 @@ Earlier releases are described on the GitHub releases page.
   `replace` in `artio-drd/go.mod` and vendored. Upstream hamba is archived
   with no fixed release. govulncheck no longer reports the three. avroguard
   still checks every block first. The fork is dropped when hamba publishes a
-  fixed release.
+  fixed release. SECURITY.md and the manifest reader's comment describe the
+  fork instead of "no fix".
 
 ### Added
 - Per-dataset recovery readiness on the Go daemon. A caught-up stream no
