@@ -1,11 +1,12 @@
 // Package hmsthrift speaks just enough of the Hive Metastore's Thrift API to
-// tail its notification log.
+// tail its notification log, replay it, and read back what recovery-readiness
+// reconciliation compares (get_tables, get_table, get_partition_names).
 //
 // The metastore's full IDL is thousands of generated lines and would drag in
-// the Apache Thrift runtime. Notification tailing needs exactly two calls and a
-// handful of primitive-and-string structs, so the binary protocol is written
-// out directly here. Nothing else in the metastore API is modelled, and adding
-// a call means adding it deliberately.
+// the Apache Thrift runtime. These calls need a handful of structs, decoded
+// field by field with the rest skipped, so the binary protocol is written out
+// directly here. Nothing else in the metastore API is modelled, and adding a
+// call means adding it deliberately.
 //
 // Wire format is TBinaryProtocol over a plain socket. The standalone metastore
 // server uses a buffered — not framed — transport, matching what this writes.

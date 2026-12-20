@@ -84,10 +84,15 @@ Read this before comparing Artio DR with a supported commercial product.
   most once per type every ten minutes), and
   `artio_dr_metadata_events_unsupported_total{event_type}` counts it. The DR
   metastore does not have those changes; use the Java tier where they matter.
+  For a declared dataset each skip is also recorded, with its last
+  occurrence, and keeps the dataset "not ready" until it is resolved or
+  waived ([Recovery readiness](#recovery-readiness)).
 - **Authorization state is not replicated:** no Ranger or Sentry policies,
   HMS roles or grants. Policies live in Ranger's own database, not in HDFS or
   the metastore, and often differ per site on purpose; carry them with
-  Ranger's own export and import.
+  Ranger's own export and import. A dataset can require the operator's
+  attestation that this was done before it counts as ready
+  ([Recovery readiness](#recovery-readiness)).
 - **Encryption zones are not created on the target.** A zone is bound to a
   KMS key, and the DR site's keys are its own, so operators create the DR
   zones first. A missing DR zone no longer produces a plaintext copy: by
@@ -551,6 +556,8 @@ providers, a keytab, Vault placeholders in `artio-dr.yaml`).
 - `GET  /health`       — daemon health snapshot (JSON)
 - `POST /admin/resign` — planned leadership handoff (active node only)
 - `GET  /metrics`      — Prometheus scrape (port 9090 by default)
+- `GET  /admin/readiness` — per-dataset recovery readiness (Go daemon; see
+  [Recovery readiness](#recovery-readiness))
 
 ### Checking a fleet
 
@@ -563,6 +570,92 @@ artio-drd verify \
   --health-url http://artio-dr-1.internal:8080/health \
   --health-url http://artio-dr-2.internal:8080/health
 ```
+
+### Recovery readiness
+
+A current watermark proves the stream has been read, not that the DR site can
+serve a given dataset. The Go daemon keeps streaming past what it cannot
+replay — functions, constraints, statistics, vendor events — and past Hive
+ACID tables; authorization policies live in the customer's Ranger and are
+never replicated. Recovery readiness reports, per declared dataset, everything
+between "caught up" and "ready", and gates promotion on it. Streaming is
+unchanged.
+
+Declare the datasets and what each needs:
+
+```yaml
+artio:
+  dr:
+    readiness:
+      maxMetadataLagMs: 60000        # beyond this the stream is not "caught up" (default 60 s)
+      reconcileIntervalMs: 3600000   # optional: the active daemon reconciles every dataset hourly
+      datasets:
+        - name: ledger
+          database: finance
+          tables: [entries, "acct_*"]  # globs; omit for the whole database
+          critical: true               # gates the overall verdict
+          require:
+            reconciliation: true
+            reconciliationMaxAgeMs: 86400000
+            authorizationAttestation: true
+            toleratedEventTypes: [UPDATE_TABLE_COLUMN_STAT]
+```
+
+A dataset is **ready** when nothing blocks it:
+
+| Blocker | When | How it clears |
+|---|---|---|
+| `unsupported:<EVENT_TYPE>` | an in-scope event of that type was skipped; the report gives the count and the last occurrence (event ID, object, time) | apply the change to the DR metastore and waive it; or list the type under `toleratedEventTypes` if the dataset never needs it |
+| `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out | bring it into scope, or waive it |
+| `reconciliation` | the latest reconciliation failed (always), or a required one is missing or older than its maximum age | fix the mismatches and reconcile again |
+| `authorization` | an attestation is required and none is recorded, the latest says `not-restored`, or it is older than its maximum age | restore the policies with Ranger's export and import, then attest |
+
+Each blocker comes with its action. Skipped and excluded items are written to
+ZooKeeper before the HMS checkpoint moves past them, so they survive a
+restart and a failover, and a standby reports what the active recorded.
+
+**Reconciliation** compares the dataset on the DR metastore with the primary:
+every table present on both and of the same type, partition counts, file
+counts under each table's location (one `getContentSummary` per side, when the
+sink carrying the metadata is an HDFS sink and both locations are on HDFS),
+and the `current-snapshot-id` of Iceberg tables. It reads metadata only. A
+mismatch is re-checked once after a settle delay, so a change still in flight
+is not reported as divergence. ACID tables and tables outside the filter are
+listed as not compared.
+
+**Authorization** is the customer's system. Artio never reads or writes
+Ranger; `attest` records what the operator states, who stated it and when.
+
+**Waivers** let an operator promote a dataset despite a blocker. Each records
+who and why, may expire, can be revoked, and never hides the blocker: the
+report lists it as waived beside the waiver. A waiver of skipped events
+covers the events recorded when it was given, and one of excluded tables
+covers those tables; a later event or a newly excluded table blocks again.
+
+```bash
+artio-drd readiness reconcile artio-dr.yaml --dataset ledger
+artio-drd readiness attest artio-dr.yaml --dataset ledger --status restored \
+  --by "sec-admin" --note "Ranger policies imported" --reference CHG-1042
+artio-drd readiness waive artio-dr.yaml --dataset ledger \
+  --condition unsupported:CREATE_FUNCTION --by "dba" --reason "function recreated on DR"
+artio-drd readiness unwaive artio-dr.yaml --id <waiver-id> --by "dba" --reason "..."
+
+# The promotion gate: exit 0 only when the active daemon's stream is caught up
+# and every critical dataset (or each --dataset named) is ready.
+artio-drd readiness check \
+  --readiness-url http://dr-1.example.com:8080/admin/readiness \
+  --readiness-url http://dr-2.example.com:8080/admin/readiness
+```
+
+The commands that write open the daemon's ZooKeeper namespace with its
+`digestAuth` and never stand for leader election. `GET /admin/readiness`
+returns the full report, with status 200 when ready and 503 otherwise.
+Metrics: `artio_dr_recovery_ready` (stream caught up and every critical
+dataset ready), and per dataset `artio_dr_dataset_ready{dataset,critical}`,
+`artio_dr_dataset_blockers{dataset}` and
+`artio_dr_dataset_waived_blockers{dataset}`.
+
+Recovery readiness is the Go daemon's; the Java daemon does not report it.
 
 ## Supported platforms
 

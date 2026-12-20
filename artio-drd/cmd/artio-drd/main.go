@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -22,6 +23,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsstream"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/metrics"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/readiness"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/zkstate"
@@ -45,6 +47,8 @@ func main() {
 		os.Exit(runIceberg(os.Args[2:]))
 	case "verify":
 		os.Exit(runVerify(os.Args[2:]))
+	case "readiness":
+		os.Exit(runReadiness(os.Args[2:]))
 	case "run":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -56,15 +60,25 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|iceberg|verify> [options]")
+	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|iceberg|verify|readiness> [options]")
 	fmt.Fprintln(os.Stderr, "  secrets are read from NAME_FILE; -allow-env-secrets (or "+
 		secretenv.AllowEnvVar+"=1) also accepts them from the plain environment variable")
 }
 
 type daemonSnapshots struct {
-	state *zkstate.Client
-	phase *atomic.Value
-	acid  *acid.Guard
+	state     *zkstate.Client
+	phase     *atomic.Value
+	acid      *acid.Guard
+	readiness *readiness.Service
+}
+
+// Readiness serves /admin/readiness.
+func (snapshots daemonSnapshots) Readiness() (any, bool, error) {
+	report, err := snapshots.readiness.Report()
+	if err != nil {
+		return nil, false, err
+	}
+	return report, report.Ready, nil
 }
 
 func (snapshots daemonSnapshots) Health() admin.Health {
@@ -240,6 +254,23 @@ func runDaemon(ctx context.Context, args []string) int {
 	pollerErrors := make(chan error, 1)
 	go func() { pollerErrors <- runWithRetry(ctx, "HDFS replication", poller.Run) }()
 
+	// Per-dataset recovery readiness. The tracker hears every metastore event
+	// the sink passes over and persists it before the checkpoint moves past
+	// it; the service turns that record, the operator's attestations and
+	// waivers, and the latest reconciliation into a verdict per dataset.
+	datasets := readinessDatasets(dr.Readiness)
+	readinessTracker := &readiness.Tracker{Datasets: datasets, Store: state}
+	readinessService := &readiness.Service{
+		Datasets: datasets,
+		Store:    state,
+		InScope:  scopeOf(filter),
+		CacheFor: 2 * time.Second,
+		Stream: func() readiness.Stream {
+			return streamReadiness(&phase, state, replicationMetrics.MetadataLagSeconds(), dr.Readiness.MaxMetadataLag)
+		},
+	}
+	registerReadinessMetrics(registry, readinessService, datasets)
+
 	hmsErrors := make(chan error, 1)
 	if hmsConfigured {
 		hmsPoller, replayer, err := buildHMSPoller(dr, state, resources.Kerberos, filter, acidGuard)
@@ -266,6 +297,7 @@ func runDaemon(ctx context.Context, args []string) int {
 			// Labelled by event type, from the bounded set the stream
 			// normalises to (unknown vendor types are OTHER), so the series
 			// count cannot grow with what a metastore invents.
+			wireReadiness(sink, &hmsPoller, readinessTracker)
 			sink.OnUnsupported = func(eventType string) {
 				registry.Counter("artio_dr_metadata_events_unsupported_total",
 					"In-scope metastore events this tier cannot replay (functions, "+
@@ -301,6 +333,19 @@ func runDaemon(ctx context.Context, args []string) int {
 		hmsPoller.Ready = func() { hmsReady.Store(true); refreshPhase() }
 		refreshPhase()
 		go func() { hmsErrors <- runWithRetry(ctx, "HMS replication", hmsPoller.Run) }()
+
+		if dr.Readiness.ReconcileInterval > 0 && len(datasets) > 0 {
+			reconciler, closeReconciler, err := buildReconciler(dr, resources.ReconcileClientsFrom(dr), scopeOf(filter))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			defer closeReconciler()
+			// A pass sees replication in flight; three poll intervals is
+			// long enough for a change to land before a mismatch is re-read.
+			reconciler.Settle = 3 * dr.EventSource.PollInterval
+			go reconcilePeriodically(ctx, dr.Readiness.ReconcileInterval, state, reconciler, state, datasets)
+		}
 	} else {
 		fmt.Fprintln(os.Stderr,
 			"no HMS metadata sink configured: replicating data only; phase stays HDFS_LIVE")
@@ -380,7 +425,7 @@ func runDaemon(ctx context.Context, args []string) int {
 	// a daemon started with defaults is not reachable from the network.
 	server, err := admin.StartWithMetrics(
 		fmt.Sprintf("%s:%d", dr.Admin.BindAddress, dr.Admin.HTTPPort),
-		daemonSnapshots{state: state, phase: &phase, acid: acidGuard}, registry)
+		daemonSnapshots{state: state, phase: &phase, acid: acidGuard, readiness: readinessService}, registry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start admin server:", err)
 		return 1
@@ -678,4 +723,145 @@ func runVerify(args []string) int {
 	}
 	fmt.Println("Artio DR assurance succeeded:", runID)
 	return 0
+}
+
+// wireReadiness has the tracker hear every event the sink passes over, and
+// makes the poller persist that record before each checkpoint.
+func wireReadiness(sink *hmsstream.MetadataSink, poller *hmsstream.Poller, tracker *readiness.Tracker) {
+	sink.OnSkip = func(event hmsstream.Event, reason hmsstream.SkipReason) {
+		tracker.Observe(readiness.Observation{
+			EventID:   event.EventID,
+			EventType: skippedType(event),
+			Database:  event.Database,
+			Table:     event.Table,
+			Partition: event.PartitionSpec,
+			At:        event.Timestamp,
+			Reason:    string(reason),
+		})
+	}
+	poller.BeforeCheckpoint = tracker.Flush
+}
+
+// skippedType names a skipped event for the readiness record: the normalised
+// type, or the metastore's own name for a vendor event, so an operator sees
+// what was actually missed.
+func skippedType(event hmsstream.Event) string {
+	if event.Type == hmsstream.EventOther && strings.TrimSpace(event.RawType) != "" {
+		return strings.ToUpper(strings.TrimSpace(event.RawType))
+	}
+	return string(event.Type)
+}
+
+// streamReadiness is the stream half of the readiness report: live on both
+// planes, metadata within its allowed lag.
+func streamReadiness(phase *atomic.Value, state *zkstate.Client, lagSeconds float64, maxLag time.Duration) readiness.Stream {
+	current, _ := phase.Load().(string)
+	stream := readiness.Stream{
+		Phase:              current,
+		Role:               state.Role(),
+		MetadataLagSeconds: lagSeconds,
+		MaxMetadataLagSecs: maxLag.Seconds(),
+	}
+	marks, err := state.ReadWatermarks()
+	if err == nil {
+		stream.HDFSTxID, stream.HMSEventID = marks.LastHDFSTxID, marks.LastHMSEventID
+	}
+	switch {
+	case !state.Connected():
+		stream.Detail = "ZooKeeper is disconnected"
+	case err != nil:
+		stream.Detail = "watermarks unreadable: " + err.Error()
+	case current != "LIVE":
+		stream.Detail = "phase is " + current + "; LIVE means both the data and the metadata stream are applying " +
+			"changes, and only the ACTIVE daemon reaches it"
+	case lagSeconds > maxLag.Seconds():
+		stream.Detail = fmt.Sprintf("metadata lag %.0fs exceeds artio.dr.readiness.maxMetadataLagMs (%s)",
+			lagSeconds, maxLag)
+	default:
+		stream.CaughtUp = true
+	}
+	return stream
+}
+
+// registerReadinessMetrics publishes the verdict per dataset beside lag, so
+// an alert can fire on "caught up but not ready".
+func registerReadinessMetrics(registry *metrics.Registry, service *readiness.Service, datasets []readiness.Dataset) {
+	registry.Gauge("artio_dr_recovery_ready",
+		"1 when the stream is caught up AND every critical declared dataset is ready to serve from DR; 0 "+
+			"otherwise. A caught-up stream alone does not make this 1. Details on /admin/readiness.",
+		func() float64 {
+			report, err := service.Report()
+			if err != nil || !report.Ready {
+				return 0
+			}
+			return 1
+		})
+	for _, dataset := range datasets {
+		name := dataset.Name
+		critical := "false"
+		if dataset.Critical {
+			critical = "true"
+		}
+		lookup := func() (readiness.DatasetReport, bool) {
+			report, err := service.Report()
+			if err != nil {
+				return readiness.DatasetReport{}, false
+			}
+			return report.Dataset(name)
+		}
+		registry.LabelledGauge("artio_dr_dataset_ready",
+			"1 when the declared dataset has no unwaived blocker: no skipped or excluded change it needs, and "+
+				"its required reconciliation and authorization attestation are in place. Independent of lag.",
+			map[string]string{"dataset": name, "critical": critical},
+			func() float64 {
+				if report, ok := lookup(); ok && report.Ready {
+					return 1
+				}
+				return 0
+			})
+		registry.LabelledGauge("artio_dr_dataset_blockers",
+			"Unwaived reasons the declared dataset is not ready; -1 when the readiness record is unreadable.",
+			map[string]string{"dataset": name},
+			func() float64 {
+				report, ok := lookup()
+				if !ok {
+					return -1
+				}
+				return float64(len(report.Blockers))
+			})
+		registry.LabelledGauge("artio_dr_dataset_waived_blockers",
+			"Blockers an active waiver covers for the declared dataset. Each is still listed on /admin/readiness.",
+			map[string]string{"dataset": name},
+			func() float64 {
+				report, ok := lookup()
+				if !ok {
+					return 0
+				}
+				return float64(len(report.Waived))
+			})
+	}
+}
+
+// reconcilePeriodically has the active daemon reconcile every declared
+// dataset on an interval and record the result. A passive daemon skips its
+// turn: one record per interval, from the node doing the replicating.
+func reconcilePeriodically(ctx context.Context, interval time.Duration, role interface{ Role() string },
+	reconciler readiness.Reconciler, store readiness.Store, datasets []readiness.Dataset) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if role.Role() != "ACTIVE" {
+			continue
+		}
+		code := reconcileAndRecord(ctx, reconciler, store, datasets, "artio-drd (scheduled)", io.Discard)
+		if code != 0 {
+			fmt.Fprintln(os.Stderr, "artio-dr: scheduled reconciliation found a dataset that does not match "+
+				"the primary; see /admin/readiness")
+		}
+	}
 }

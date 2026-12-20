@@ -230,3 +230,7 @@ func (m *Replication) metadataLagSeconds() float64 {
 	}
 	return seconds
 }
+
+// MetadataLagSeconds is artio_dr_metadata_lag_seconds as a value, for the
+// recovery-readiness report's stream section.
+func (m *Replication) MetadataLagSeconds() float64 { return m.metadataLagSeconds() }

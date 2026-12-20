@@ -67,6 +67,20 @@ func (c *Client) Insecure() bool { return !c.authenticated }
 // writable by any principal that can reach the ensemble lets anyone rewrite
 // the replication checkpoint, so secured deployments should always set this.
 func Connect(ctx context.Context, servers, namespace string, sessionTimeout, connectionTimeout time.Duration, digestAuth ...string) (*Client, error) {
+	return connect(ctx, true, servers, namespace, sessionTimeout, connectionTimeout, digestAuth...)
+}
+
+// Open connects to the ensemble WITHOUT joining the leader election. It is for
+// operator commands — recording an attestation, a waiver or a reconciliation
+// result — that read and write state beside a running daemon and must never
+// be able to take leadership from it, even for the few seconds they run. The
+// session authenticates and creates nodes exactly as Connect does; Role stays
+// PASSIVE.
+func Open(ctx context.Context, servers, namespace string, sessionTimeout, connectionTimeout time.Duration, digestAuth ...string) (*Client, error) {
+	return connect(ctx, false, servers, namespace, sessionTimeout, connectionTimeout, digestAuth...)
+}
+
+func connect(ctx context.Context, elect bool, servers, namespace string, sessionTimeout, connectionTimeout time.Duration, digestAuth ...string) (*Client, error) {
 	serverList := splitServers(servers)
 	if len(serverList) == 0 {
 		return nil, errors.New("ZooKeeper server list is empty")
@@ -88,7 +102,16 @@ func Connect(ctx context.Context, servers, namespace string, sessionTimeout, con
 		client.acl = zk.DigestACL(zk.PermAll, user, password)
 		client.authenticated = true
 	}
-	connection, events, err := zk.Connect(serverList, sessionTimeout)
+	var connection *zk.Conn
+	var events <-chan zk.Event
+	var err error
+	if elect {
+		connection, events, err = zk.Connect(serverList, sessionTimeout)
+	} else {
+		// An operator command reports its own outcome; the library's
+		// connection chatter would bury it.
+		connection, events, err = zk.Connect(serverList, sessionTimeout, zk.WithLogger(quietLogger{}))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("connect to ZooKeeper: %w", err)
 	}
@@ -122,6 +145,10 @@ func Connect(ctx context.Context, servers, namespace string, sessionTimeout, con
 			}
 			if event.State == zk.StateHasSession {
 				client.connected.Store(true)
+				if !elect {
+					go client.monitorSession(events)
+					return client, nil
+				}
 				if err := client.joinElection(); err != nil {
 					connection.Close()
 					return nil, err
@@ -133,6 +160,10 @@ func Connect(ctx context.Context, servers, namespace string, sessionTimeout, con
 		}
 	}
 }
+
+type quietLogger struct{}
+
+func (quietLogger) Printf(string, ...any) {}
 
 func (client *Client) Connected() bool { return client.connected.Load() }
 
@@ -207,6 +238,59 @@ func (client *Client) writeWatermarks(watermarks Watermarks) error {
 		return fmt.Errorf("write ZooKeeper watermarks: %w", err)
 	}
 	return nil
+}
+
+// ReadDocument returns the JSON document stored at name under the namespace,
+// or nil when none has been written. Documents hold small, shared state that
+// both the daemon and operator commands touch — recovery-readiness records —
+// and live beside the watermarks so a standby reads what the active wrote.
+func (client *Client) ReadDocument(name string) ([]byte, error) {
+	payload, _, err := client.connection.Get(client.fullPath(name))
+	if errors.Is(err, zk.ErrNoNode) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read ZooKeeper document %s: %w", name, err)
+	}
+	return payload, nil
+}
+
+// UpdateDocument applies update to the current document (nil when absent) and
+// writes the result with a version check, retrying when another writer got
+// there first. A daemon and an operator command may update the same document
+// at once; a plain set would let one silently erase the other's change.
+func (client *Client) UpdateDocument(name string, update func(current []byte) ([]byte, error)) error {
+	documentPath := client.fullPath(name)
+	for attempt := 0; attempt < 20; attempt++ {
+		current, stat, err := client.connection.Get(documentPath)
+		exists := true
+		if errors.Is(err, zk.ErrNoNode) {
+			current, exists, err = nil, false, nil
+		}
+		if err != nil {
+			return fmt.Errorf("read ZooKeeper document %s: %w", name, err)
+		}
+		next, err := update(current)
+		if err != nil {
+			return err
+		}
+		if exists {
+			_, err = client.connection.Set(documentPath, next, stat.Version)
+		} else {
+			if err := ensurePath(client.connection, path.Dir(documentPath), client.acl); err != nil {
+				return err
+			}
+			_, err = client.connection.Create(documentPath, next, 0, client.acl)
+		}
+		if errors.Is(err, zk.ErrBadVersion) || errors.Is(err, zk.ErrNodeExists) || errors.Is(err, zk.ErrNoNode) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("write ZooKeeper document %s: %w", name, err)
+		}
+		return nil
+	}
+	return fmt.Errorf("write ZooKeeper document %s: too many concurrent updates", name)
 }
 
 func (client *Client) Close() {

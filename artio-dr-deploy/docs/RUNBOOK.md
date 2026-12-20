@@ -351,6 +351,36 @@ Rotating IAM or ADLS SAS tokens:
    at daemon startup. A rolling restart guarantees all daemons
    re-read.
 
+### 2.6 Before serving a dataset from DR (Go daemon)
+
+A caught-up stream is necessary, not sufficient. Ask the gate:
+
+```bash
+artio-drd readiness check \
+  --readiness-url http://<dr-node-1>:8080/admin/readiness \
+  --readiness-url http://<dr-node-2>:8080/admin/readiness \
+  [--dataset <name>]
+```
+
+Exit `0` means the active daemon's stream is caught up and every critical
+dataset (or each one named) is ready. Exit `1` prints every blocker with its
+action:
+
+- `unsupported:<EVENT_TYPE>` — apply the skipped change to the DR metastore
+  (or confirm the dataset does not need it), then
+  `artio-drd readiness waive <config> --dataset <name> --condition unsupported:<EVENT_TYPE> --by <you> --reason <why>`.
+- `excluded` — the dataset has an ACID table or a filtered-out table; bring it
+  into scope, or waive with `--condition excluded`.
+- `reconciliation` — `artio-drd readiness reconcile <config> --dataset <name>`;
+  investigate any mismatch it lists.
+- `authorization` — restore the dataset's Ranger policies with Ranger's export
+  and import, then
+  `artio-drd readiness attest <config> --dataset <name> --status restored --by <you> --note <what>`.
+
+A waiver is on record with who and why and stays visible in the report.
+Revoke one with `artio-drd readiness unwaive <config> --id <id> --by <you> --reason <why>`.
+Alert on `artio_dr_recovery_ready == 0` alongside lag.
+
 ---
 
 ## 3. Emergency procedures

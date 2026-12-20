@@ -393,3 +393,104 @@ func splitPrincipal(value string) (principal string, realm string, err error) {
 	principal = strings.ReplaceAll(value[:separator], "_HOST", strings.ToLower(hostname))
 	return principal, value[separator+1:], nil
 }
+
+// ReconcileClients are the HDFS clients recovery-readiness reconciliation
+// counts files with: the primary, and the DR cluster behind the sink that
+// carries the HMS metadata replay. MetadataTarget is nil when that sink is not
+// an HDFS sink, and file counts are then not compared.
+type ReconcileClients struct {
+	Kerberos       *krbclient.Client
+	Source         *hdfs.Client
+	MetadataTarget *hdfs.Client
+	owned          bool
+}
+
+// Close releases clients BuildReconcileClients opened. Clients borrowed from a
+// running daemon's HDFSResources are left alone.
+func (clients *ReconcileClients) Close() {
+	if !clients.owned {
+		return
+	}
+	if clients.MetadataTarget != nil {
+		_ = clients.MetadataTarget.Close()
+	}
+	if clients.Source != nil {
+		_ = clients.Source.Close()
+	}
+	if clients.Kerberos != nil {
+		clients.Kerberos.Destroy()
+	}
+}
+
+// metadataSinkIndex returns the index, among HDFS sinks only, of the first
+// sink that replays metadata to an HMS — the order HDFSResources.Targets is
+// built in — or -1.
+func metadataSinkIndex(config daemonconfig.DRConfig) int {
+	hdfsIndex := 0
+	for _, sinkConfig := range config.Sinks {
+		if sinkConfig.Copy.IsObjectStore() {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(sinkConfig.Metadata.Kind), "HMS") &&
+			strings.TrimSpace(sinkConfig.Metadata.HMS) != "" {
+			return hdfsIndex
+		}
+		hdfsIndex++
+	}
+	return -1
+}
+
+// ReconcileClientsFrom borrows a running daemon's clients.
+func (resources *HDFSResources) ReconcileClientsFrom(config daemonconfig.DRConfig) *ReconcileClients {
+	clients := &ReconcileClients{Kerberos: resources.Kerberos, Source: resources.Source}
+	if index := metadataSinkIndex(config); index >= 0 && index < len(resources.Targets) {
+		clients.MetadataTarget = resources.Targets[index]
+	}
+	return clients
+}
+
+// BuildReconcileClients opens only what reconciliation needs — no sinks, no
+// object-store clients, no journals — for the command-line reconcile.
+// Listing needs no key material, so neither client is given a KMS.
+func BuildReconcileClients(config daemonconfig.DRConfig) (*ReconcileClients, error) {
+	clients := &ReconcileClients{owned: true}
+	var err error
+	if config.Kerberos.Principal != "" {
+		clients.Kerberos, err = loginKerberos(config.Kerberos)
+		if err != nil {
+			return nil, err
+		}
+	}
+	clients.Source, err = buildClient(config.Primary.NameNode, clients.Kerberos, nil, false, "")
+	if err != nil {
+		clients.Close()
+		return nil, fmt.Errorf("configure primary HDFS: %w", err)
+	}
+	hdfsIndex := 0
+	for _, sinkConfig := range config.Sinks {
+		if sinkConfig.Copy.IsObjectStore() {
+			continue
+		}
+		if hdfsIndex == metadataSinkIndex(config) {
+			clients.MetadataTarget, err = buildClient(sinkConfig.Copy.NameNode, clients.Kerberos, nil, false, "")
+			if err != nil {
+				clients.Close()
+				return nil, fmt.Errorf("configure sink %s HDFS: %w", sinkConfig.Name, err)
+			}
+			break
+		}
+		hdfsIndex++
+	}
+	return clients, nil
+}
+
+// HDFSFileCounter counts files with one getContentSummary call.
+type HDFSFileCounter struct{ Client *hdfs.Client }
+
+func (counter HDFSFileCounter) FileCount(path string) (int64, error) {
+	summary, err := counter.Client.GetContentSummary(path)
+	if err != nil {
+		return 0, err
+	}
+	return int64(summary.FileCount()), nil
+}

@@ -16,6 +16,15 @@ var ErrAlreadyExists = errors.New("HMS object already exists")
 var ErrNoSuchObject = errors.New("HMS object does not exist")
 var ErrUnsupportedEvent = errors.New("HMS adapter does not support event type")
 
+// SkipReason says why the sink passed over an event.
+type SkipReason string
+
+const (
+	SkipOutOfScope  SkipReason = "out-of-scope"
+	SkipACID        SkipReason = "acid"
+	SkipUnsupported SkipReason = "unsupported"
+)
+
 type ReplayRequest struct {
 	Event         Event
 	RewrittenBody string
@@ -51,6 +60,14 @@ type MetadataSink struct {
 	// Logf receives the rate-limited unsupported-event warning. Defaults to
 	// log.Printf.
 	Logf func(format string, args ...any)
+	// OnSkip fires for every event the sink passes over rather than replays —
+	// outside the scope, a Hive ACID table, or a type this tier cannot replay
+	// — with the reason. Optional; it feeds the per-dataset recovery-readiness
+	// record, which is what tells an operator that a caught-up standby still
+	// lacks a change a dataset needs. Events that carry nothing to replay
+	// (INSERT, transaction events) and replays found already applied do not
+	// fire it.
+	OnSkip func(event Event, reason SkipReason)
 
 	replayed    atomic.Uint64
 	ignored     atomic.Uint64
@@ -77,6 +94,7 @@ func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 	}
 	if !sink.InScope(event) {
 		sink.filtered.Add(1)
+		sink.skipped(event, SkipOutOfScope)
 		return nil
 	}
 	if !event.Replayable() {
@@ -85,6 +103,7 @@ func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 	}
 	if sink.acidExcluded(event) {
 		sink.ACID.SkipMetadataEvent()
+		sink.skipped(event, SkipACID)
 		return nil
 	}
 	if event.Type == EventOther || !sink.Replayer.Supports(event.Type) {
@@ -139,8 +158,15 @@ func (sink *MetadataSink) acidExcluded(event Event) bool {
 // stopping the stream on it. The watermark still advances past it, so the
 // event is gone for good: the count and the warning are the record that the
 // DR metastore is missing it.
+func (sink *MetadataSink) skipped(event Event, reason SkipReason) {
+	if sink.OnSkip != nil {
+		sink.OnSkip(event, reason)
+	}
+}
+
 func (sink *MetadataSink) skipUnsupported(event Event) {
 	sink.unsupported.Add(1)
+	sink.skipped(event, SkipUnsupported)
 	label := string(event.Type)
 	if sink.OnUnsupported != nil {
 		sink.OnUnsupported(label)

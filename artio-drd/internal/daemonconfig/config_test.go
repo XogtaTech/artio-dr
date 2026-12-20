@@ -622,3 +622,86 @@ func TestVerifyDefaultsByKindAndIsValidated(t *testing.T) {
 		}
 	}
 }
+
+// ── recovery readiness ────────────────────────────────────────────────────
+
+func readinessConfig(t *testing.T, readiness ...string) (Config, error) {
+	t.Helper()
+	lines := []string{
+		"artio:",
+		"  dr:",
+		"    primary:",
+		"      namenode: hdfs://primary:8020",
+		"      hms: thrift://hms:9083",
+		"    sinks:",
+		"      - name: dr",
+		"        copy:",
+		"          kind: HDFS",
+		"          namenode: hdfs://dr:8020",
+		"        metadata:",
+		"          kind: HMS",
+		"          hms: thrift://dr-hms:9083",
+		"    zk:",
+		"      connect: zk1:2181",
+		"      namespace: /artio/dr",
+		"    readiness:",
+	}
+	return Load(writeConfig(t, strings.Join(append(lines, readiness...), "\n")))
+}
+
+func TestLoadDecodesReadinessDatasets(t *testing.T) {
+	config, err := readinessConfig(t,
+		"      maxMetadataLagMs: 30000",
+		"      reconcileIntervalMs: 3600000",
+		"      datasets:",
+		"        - name: ledger",
+		"          database: Finance",
+		"          tables: [entries, acct_*]",
+		"          critical: true",
+		"          require:",
+		"            reconciliation: true",
+		"            reconciliationMaxAgeMs: 86400000",
+		"            authorizationAttestation: true",
+		"            toleratedEventTypes: [update_table_column_stat]",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readiness := config.Artio.DR.Readiness
+	dataset := readiness.Datasets[0]
+	if readiness.MaxMetadataLag != 30*time.Second || readiness.ReconcileInterval != time.Hour ||
+		dataset.Database != "finance" || !dataset.Critical || !dataset.Require.Reconciliation ||
+		dataset.Require.ReconciliationMaxAgeMS != 86400000 || dataset.Require.ToleratedEventTypes[0] != "UPDATE_TABLE_COLUMN_STAT" {
+		t.Fatalf("readiness = %+v", readiness)
+	}
+	defaults, err := readinessConfig(t, "      datasets: []")
+	if err != nil || defaults.Artio.DR.Readiness.MaxMetadataLag != time.Minute || defaults.Artio.DR.Readiness.ReconcileInterval != 0 {
+		t.Fatalf("defaults = %+v, %v", defaults.Artio.DR.Readiness, err)
+	}
+}
+
+func TestLoadRejectsInvalidReadinessDatasets(t *testing.T) {
+	for want, lines := range map[string][]string{
+		"name must be letters": {"      datasets:", "        - name: 'a b'", "          database: d"},
+		"declared twice": {"      datasets:", "        - name: a", "          database: d",
+			"        - name: a", "          database: e"},
+		"database is required": {"      datasets:", "        - name: a"},
+		"not a valid glob":     {"      datasets:", "        - name: a", "          database: d", "          tables: ['[']"},
+		"requires reconciliation: true": {"      datasets:", "        - name: a", "          database: d",
+			"          require:", "            reconciliationMaxAgeMs: 10"},
+		"maxMetadataLagMs must not be negative": {"      maxMetadataLagMs: -1"},
+	} {
+		if _, err := readinessConfig(t, lines...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want error containing %q, got %v", want, err)
+		}
+	}
+	noHMS := writeConfig(t, strings.Join([]string{
+		"artio:", "  dr:", "    primary:", "      namenode: hdfs://primary:8020",
+		"    sinks:", "      - name: dr", "        copy:", "          kind: HDFS", "          namenode: hdfs://dr:8020",
+		"    zk:", "      connect: zk1:2181", "      namespace: /artio/dr",
+		"    readiness:", "      datasets:", "        - name: a", "          database: d",
+	}, "\n"))
+	if _, err := Load(noHMS); err == nil || !strings.Contains(err.Error(), "needs a sink with metadata.kind HMS") {
+		t.Fatalf("datasets without a metadata sink: %v", err)
+	}
+}

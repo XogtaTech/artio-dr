@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -72,5 +73,43 @@ func TestHealthIsUnavailableBeforeStateConnection(t *testing.T) {
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("health status = %d, want 503", response.StatusCode)
+	}
+}
+
+type readinessProvider struct {
+	staticProvider
+	ready bool
+	err   error
+}
+
+func (provider readinessProvider) Readiness() (any, bool, error) {
+	return map[string]any{"ready": provider.ready}, provider.ready, provider.err
+}
+
+func TestReadinessStatusFollowsTheVerdict(t *testing.T) {
+	for _, c := range []struct {
+		provider SnapshotProvider
+		want     int
+	}{
+		{readinessProvider{ready: true}, http.StatusOK},
+		{readinessProvider{ready: false}, http.StatusServiceUnavailable},
+		{readinessProvider{err: errors.New("ZooKeeper unavailable")}, http.StatusServiceUnavailable},
+		{staticProvider{}, http.StatusNotFound}, // a provider without readiness has no endpoint
+	} {
+		server, err := Start("127.0.0.1:0", c.provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.Get("http://" + server.Address() + "/admin/readiness")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(response.Body).Decode(&body)
+		response.Body.Close()
+		server.Close()
+		if response.StatusCode != c.want {
+			t.Errorf("%T: status %d, want %d (%v)", c.provider, response.StatusCode, c.want, body)
+		}
 	}
 }

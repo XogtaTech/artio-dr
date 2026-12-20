@@ -75,7 +75,43 @@ func TestLiveEnsemble(t *testing.T) {
 		t.Fatalf("unauthenticated write: %v, want %v", err, zk.ErrNoAuth)
 	}
 
+	// An operator command opens a session without standing for election, and
+	// its document writes are read back by the daemons.
+	operator, err := Open(ctx, addr, namespace, 10*time.Second, 10*time.Second, "artio:s3cret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer operator.Close()
+	inspector, _, err := zk.Connect([]string{addr}, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inspector.Close()
+	if err := inspector.AddAuth("digest", []byte("artio:s3cret")); err != nil {
+		t.Fatal(err)
+	}
+	candidates, _, err := inspector.Children(namespace + "/" + electionPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 2 || operator.Role() != "PASSIVE" {
+		t.Fatalf("operator session joined the election: candidates %v, role %s", candidates, operator.Role())
+	}
+	for i := 0; i < 2; i++ {
+		if err := operator.UpdateDocument("readiness/waivers", func(current []byte) ([]byte, error) {
+			return append(current, 'x'), nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if doc, err := second.ReadDocument("readiness/waivers"); err != nil || string(doc) != "xx" {
+		t.Fatalf("document read back %q, %v", doc, err)
+	}
+	if doc, err := second.ReadDocument("readiness/absent"); err != nil || doc != nil {
+		t.Fatalf("absent document %q, %v", doc, err)
+	}
+
 	first.Close()
 	waitRole(second, "ACTIVE")
-	t.Logf("ZooKeeper %s: election, watermarks, digest ACL and failover verified", addr)
+	t.Logf("ZooKeeper %s: election, watermarks, digest ACL, operator documents and failover verified", addr)
 }

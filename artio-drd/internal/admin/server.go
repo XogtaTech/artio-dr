@@ -31,6 +31,16 @@ type SnapshotProvider interface {
 	Watermarks() (Watermarks, error)
 }
 
+// ReadinessSource is the optional per-dataset recovery-readiness report. A
+// provider that implements it gets GET /admin/readiness: 200 when the stream
+// is caught up and every critical dataset is ready, 503 otherwise — so a load
+// balancer or a promotion script can gate on the status alone — with the full
+// report, blockers and their actions, as the body either way.
+type ReadinessSource interface {
+	// Readiness returns the report (JSON-encodable) and its overall verdict.
+	Readiness() (report any, ready bool, err error)
+}
+
 // MetricsSource renders Prometheus exposition text. Optional: when nil, no
 // /metrics endpoint is registered at all, so a scrape fails loudly with 404
 // rather than reporting an empty — and therefore healthy-looking — target.
@@ -95,6 +105,25 @@ func StartWithMetrics(address string, provider SnapshotProvider, metrics Metrics
 		}
 		writeJSON(writer, http.StatusOK, watermarks)
 	})
+
+	if readiness, ok := provider.(ReadinessSource); ok {
+		mux.HandleFunc("/admin/readiness", func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet {
+				writeJSON(writer, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+				return
+			}
+			report, ready, err := readiness.Readiness()
+			if err != nil {
+				writeJSON(writer, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+				return
+			}
+			status := http.StatusOK
+			if !ready {
+				status = http.StatusServiceUnavailable
+			}
+			writeJSON(writer, status, report)
+		})
+	}
 
 	server := &Server{
 		httpServer: &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second},
