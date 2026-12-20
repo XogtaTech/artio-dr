@@ -56,6 +56,11 @@ type Config struct {
 	// allocation size by default.
 	// If this size is exceeded, the decoder returns an error.
 	MaxSliceAllocSize int
+
+	// MaxMapAllocSize is the maximum size that the decoder will allocate, set to the max heap
+	// allocation size by default.
+	// If this size is exceeded, the decoder returns an error.
+	MaxMapAllocSize int
 }
 
 // Freeze makes the configuration immutable.
@@ -299,6 +304,14 @@ func (c *frozenConfig) getMaxByteSliceSize() int {
 
 func (c *frozenConfig) getMaxSliceAllocSize() int {
 	size := c.config.MaxSliceAllocSize
+	if size > maxAllocSize || size <= 0 {
+		return maxAllocSize
+	}
+	return size
+}
+
+func (c *frozenConfig) getMaxMapAllocSize() int {
+	size := c.config.MaxMapAllocSize
 	if size > maxAllocSize || size <= 0 {
 		return maxAllocSize
 	}

@@ -148,12 +148,15 @@ func (d *sliceSkipDecoder) Decode(_ unsafe.Pointer, r *Reader) {
 		}
 
 		if size > 0 {
-			r.SkipNBytes(int(size))
+			r.SkipNBytes(size)
 			continue
 		}
 
 		for range l {
 			d.decoder.Decode(nil, r)
+			if r.Error != nil {
+				break
+			}
 		}
 	}
 }
@@ -179,13 +182,16 @@ func (d *mapSkipDecoder) Decode(_ unsafe.Pointer, r *Reader) {
 		}
 
 		if size > 0 {
-			r.SkipNBytes(int(size))
+			r.SkipNBytes(size)
 			continue
 		}
 
 		for range l {
 			r.SkipString()
 			d.decoder.Decode(nil, r)
+			if r.Error != nil {
+				break
+			}
 		}
 	}
 }

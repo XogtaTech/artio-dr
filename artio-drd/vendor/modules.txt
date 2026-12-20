@@ -8,7 +8,7 @@ github.com/go-zookeeper/zk
 # github.com/golang/snappy v1.0.0
 ## explicit
 github.com/golang/snappy
-# github.com/hamba/avro/v2 v2.31.0
+# github.com/hamba/avro/v2 v2.31.0 => github.com/xogtatech/avro/v2 v2.31.0-artio.1
 ## explicit; go 1.24.0
 github.com/hamba/avro/v2
 github.com/hamba/avro/v2/internal/bytesx
@@ -145,3 +145,4 @@ google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
+# github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.1

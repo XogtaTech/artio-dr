@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"unsafe"
 )
@@ -278,20 +279,28 @@ func (r *Reader) ReadString() string {
 }
 
 func (r *Reader) readBytes(op string) []byte {
-	size := int(r.ReadLong())
-	if size < 0 {
-		fnName := "Read" + strings.ToTitle(op)
+	fnName := "Read" + strings.ToTitle(op)
+	size64 := r.ReadLong()
+	if size64 < 0 {
 		r.ReportError(fnName, "invalid "+op+" length")
 		return nil
 	}
-	if size == 0 {
+	if size64 == 0 {
 		return []byte{}
 	}
-	if maxSize := r.cfg.getMaxByteSliceSize(); maxSize > 0 && size > maxSize {
-		fnName := "Read" + strings.ToTitle(op)
+	if maxSize := r.cfg.getMaxByteSliceSize(); maxSize > 0 && size64 > int64(maxSize) {
 		r.ReportError(fnName, "size is greater than `Config.MaxByteSliceSize`")
 		return nil
 	}
+	// MaxByteSliceSize defaults to MaxInt, so the cap above usually catches
+	// oversize lengths. The standalone check defends configurations that
+	// disable the cap or set it above the platform int range.
+	if size64 > math.MaxInt {
+		r.ReportError(fnName, op+" length is too big")
+		return nil
+	}
+
+	size := int(size64)
 
 	// The bytes are entirely in the buffer and of a reasonable size.
 	// Use the byte slab.
@@ -312,13 +321,33 @@ func (r *Reader) readBytes(op string) []byte {
 }
 
 // ReadBlockHeader reads a Block Header from the Reader.
-func (r *Reader) ReadBlockHeader() (int64, int64) {
-	length := r.ReadLong()
-	if length < 0 {
-		size := r.ReadLong()
-
-		return -length, size
+func (r *Reader) ReadBlockHeader() (int, int) {
+	length64 := r.ReadLong()
+	if length64 > math.MaxInt {
+		r.ReportError("read block header", "block length is too big")
+		return 0, 0
+	}
+	// check for too small value on 32-bit architecture and for math.MinInt on both 32- and 64-bit which cannot be negated
+	if length64 <= math.MinInt {
+		r.ReportError("read block header", "block length is too small")
+		return 0, 0
 	}
 
-	return length, 0
+	length := int(length64)
+	if length >= 0 {
+		return length, 0
+	}
+
+	size64 := r.ReadLong()
+	if size64 > math.MaxInt {
+		r.ReportError("read block header", "skip size is too big")
+		return 0, 0
+	}
+	if size64 < 0 {
+		r.ReportError("read block header", "skip size is too small")
+		return 0, 0
+	}
+	size := int(size64)
+
+	return -length, size
 }
