@@ -206,7 +206,7 @@ abstract class AbstractFileSystemSink(
         case CopyTask.Op.MKDIR =>
           // MKDIR uses dstPath from the task (set by TaskWriter for directory-CREATE events)
           val referencePath = if (dstPath != null) dstPath else srcPath
-          val target = resolver.resolve(referencePath)
+          val target = resolver.resolveAllowingRoot(referencePath)
           FileCopyEngine.mkdirsTarget(URI.create(target), conf, fsScope)
           ok(task, target, 0L, null)
 
@@ -256,7 +256,7 @@ abstract class AbstractFileSystemSink(
 
         case CopyTask.Op.SUBTREE_SYNC =>
           // Expanded on the control plane; defensively no-op here.
-          ok(task, resolver.resolve(srcPath), 0L, null)
+          ok(task, resolver.resolveAllowingRoot(srcPath), 0L, null)
       }
     } catch {
       // A COPY whose source no longer exists is convergent, not a failure: the
@@ -321,30 +321,36 @@ abstract class AbstractFileSystemSink(
         journal("COPY", task, physical.toString, r.bytesTransferred, r.sha256Hex)
         ok(task, physical.toString, r.bytesTransferred, r.sha256Hex)
 
+      // Resolved before journaling: a refused path leaves no journal entry.
       case CopyTask.Op.DELETE =>
+        val target = resolver.resolve(task.getSrcPath)
         journal("DELETE", task, null, -1L, null)
-        ok(task, resolver.resolve(task.getSrcPath), 0L, null)
+        ok(task, target, 0L, null)
 
       case CopyTask.Op.RENAME =>
+        resolver.resolve(task.getSrcPath)
+        val target = resolver.resolve(task.getDstPath)
         journal("RENAME", task, null, -1L, null)
-        ok(task, resolver.resolve(task.getDstPath), 0L, null)
+        ok(task, target, 0L, null)
 
       case CopyTask.Op.SET_ATTRS =>
+        val target = resolver.resolve(task.getSrcPath)
         journal("SET_ATTRS", task, null, -1L, null)
-        ok(task, resolver.resolve(task.getSrcPath), 0L, null)
+        ok(task, target, 0L, null)
 
       case CopyTask.Op.MKDIR =>
         // Object stores don't need directories, but downstream consumers
         // (partition discovery, staging markers) may. Journal the MKDIR so
         // WormRestoreTool materializes empty directories on restore.
         val ref = if (task.getDstPath != null) task.getDstPath else task.getSrcPath
+        val target = resolver.resolve(ref)
         journal("MKDIR", task, null, -1L, null)
-        ok(task, resolver.resolve(ref), 0L, null)
+        ok(task, target, 0L, null)
 
       case CopyTask.Op.SUBTREE_SYNC =>
         // Control-plane expansion should have replaced these before dispatch;
         // defensively no-op rather than fail the batch.
-        ok(task, resolver.resolve(task.getSrcPath), 0L, null)
+        ok(task, resolver.resolveAllowingRoot(task.getSrcPath), 0L, null)
     }
   }
 

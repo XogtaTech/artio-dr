@@ -891,6 +891,27 @@ configs. Every config shipped in this repository is loaded strictly by the
 tests (`artio-dr*.yaml` by the Java engine's, `artio-drd*.yaml` by the Go
 daemon's), so the examples cannot drift from what the daemons accept.
 
+### Paths from the primary
+
+A path that arrives from the primary (an inotify event, an edit-log record,
+a metastore location) becomes a DR path only as a list of segments; it is
+never cleaned. A `..`, `.` or empty segment, a separator, backslash or
+control character, any of those behind one percent-decode, or a second layer
+of percent-encoding is refused, by both engines alike. Delete, overwrite,
+rename and attribute changes apply only strictly beneath the configured
+target root (`targetRoot`, an object sink's `prefix`), never to the root
+itself. An object sink keys only paths under its `sourcePrefix`, with
+exactly its scheme and authority.
+
+Metastore locations are rewritten only at a segment boundary: with
+`sourcePrefix: hdfs://nn:8020/warehouse`, `hdfs://nn:8020/warehouse-evil/t`
+is another directory and stays as it is. `locationMode: RELATIVE` strips
+only the authorities in `stripAuthorities`, each compared whole, so list
+every spelling the metastore holds (`nn:8020` and `nameservice1`); the Go
+daemon defaults the list to `primary.namenode`'s authority. A metadata event
+whose owned location fails these checks is skipped as `unsafe-location` and
+recorded for [recovery readiness](#recovery-readiness), not replayed.
+
 ## Supported platforms
 
 The floor is **Cloudera Base on premises 7.3.1 SP3** (build 7.3.1.500 or

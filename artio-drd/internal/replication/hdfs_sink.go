@@ -12,6 +12,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/xogtatech/artio-dr/artio-drd/internal/safepath"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
@@ -175,20 +176,47 @@ func (sink HDFSSink) Apply(ctx context.Context, operation Operation) error {
 	if sink.Source == nil || sink.Target == nil {
 		return errors.New("source and target HDFS clients are required")
 	}
-	// Normalised once, here, so every branch below works in cluster-local
-	// terms. The daemon reads from exactly one primary, so an authority on an
-	// incoming path names that primary and carries no information the client
-	// needs — while leaving it in place both misdirects the read and folds the
-	// cluster name into the DR namespace.
-	operation.SourcePath = hdfsPathOf(operation.SourcePath)
-	operation.DestPath = hdfsPathOf(operation.DestPath)
+	if _, err := sink.targetRoot(); err != nil {
+		return err
+	}
+	// Checked and normalised once, here, before anything touches the target,
+	// so every branch below works in cluster-local terms. The daemon reads
+	// from exactly one primary, so an authority on an incoming path names that
+	// primary and carries no information the client needs — while leaving it
+	// in place both misdirects the read and folds the cluster name into the DR
+	// namespace. A path that would step outside the target root, or that
+	// names the root itself for a destructive operation, fails here.
+	var err error
+	switch operation.Kind {
+	case OperationCopy, OperationDelete, OperationSetAttrs:
+		operation.SourcePath, err = clusterLocal(operation.SourcePath, true)
+	case OperationSubtreeSync:
+		operation.SourcePath, err = clusterLocal(operation.SourcePath, false)
+	case OperationMkdir:
+		operation.DestPath, err = clusterLocal(operation.DestPath, false)
+	case OperationRename:
+		if operation.SourcePath, err = clusterLocal(operation.SourcePath, true); err == nil {
+			operation.DestPath, err = clusterLocal(operation.DestPath, true)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("HDFS sink %s: %w", operation.Kind, err)
+	}
 	switch operation.Kind {
 	case OperationCopy:
 		return sink.copy(ctx, operation)
 	case OperationDelete:
-		return ignoreNotExist(sink.Target.RemoveAll(sink.targetPath(operation.SourcePath)))
+		target, err := sink.targetBeneath(operation.SourcePath)
+		if err != nil {
+			return err
+		}
+		return ignoreNotExist(sink.Target.RemoveAll(target))
 	case OperationMkdir:
-		return sink.Target.MkdirAll(sink.targetPath(operation.DestPath), 0o755)
+		target, err := sink.targetPath(operation.DestPath)
+		if err != nil {
+			return err
+		}
+		return sink.Target.MkdirAll(target, 0o755)
 	case OperationRename:
 		return sink.rename(ctx, operation)
 	case OperationSetAttrs:
@@ -211,7 +239,11 @@ func (sink HDFSSink) syncSubtree(ctx context.Context, operation Operation) error
 	if !info.IsDir() {
 		return sink.copy(ctx, Operation{TxID: operation.TxID, Kind: OperationCopy, SourcePath: operation.SourcePath, FileSize: info.Size()})
 	}
-	if err := sink.Target.MkdirAll(sink.targetPath(operation.SourcePath), info.Mode().Perm()); err != nil {
+	directory, err := sink.targetPath(operation.SourcePath)
+	if err != nil {
+		return err
+	}
+	if err := sink.Target.MkdirAll(directory, info.Mode().Perm()); err != nil {
 		return err
 	}
 	children, err := sink.Source.ReadDir(operation.SourcePath)
@@ -219,7 +251,10 @@ func (sink HDFSSink) syncSubtree(ctx context.Context, operation Operation) error
 		return fmt.Errorf("list subtree source %s: %w", operation.SourcePath, err)
 	}
 	for _, child := range children {
-		childPath := path.Join(operation.SourcePath, child.Name())
+		if err := safepath.CheckSegment(child.Name()); err != nil {
+			return fmt.Errorf("subtree source %s lists an unsafe name: %w", operation.SourcePath, err)
+		}
+		childPath := safepath.Join(operation.SourcePath, []string{child.Name()})
 		if err := sink.syncSubtree(ctx, Operation{TxID: operation.TxID, Kind: OperationSubtreeSync, SourcePath: childPath}); err != nil {
 			return err
 		}
@@ -235,7 +270,10 @@ func (sink HDFSSink) setAttrs(sourcePath string) error {
 	if err != nil {
 		return fmt.Errorf("stat metadata source %s: %w", sourcePath, err)
 	}
-	targetPath := sink.targetPath(sourcePath)
+	targetPath, err := sink.targetBeneath(sourcePath)
+	if err != nil {
+		return err
+	}
 	// Attribute stamping is best-effort, matching the documented contract and
 	// the Java engine: setOwner/setPermission are superuser-only on HDFS, and
 	// non-superuser DR principals are a supported deployment. A denied
@@ -288,7 +326,10 @@ func (sink HDFSSink) copy(ctx context.Context, operation Operation) error {
 	}
 	defer source.Close()
 
-	targetPath := sink.targetPath(operation.SourcePath)
+	targetPath, err := sink.targetBeneath(operation.SourcePath)
+	if err != nil {
+		return err
+	}
 	temporaryPath := fmt.Sprintf("%s.artio-tx-%d", targetPath, operation.TxID)
 	if err := sink.Target.MkdirAll(path.Dir(targetPath), 0o755); err != nil {
 		return fmt.Errorf("create target parent: %w", err)
@@ -361,7 +402,11 @@ func (sink HDFSSink) requireTargetEncrypted(sourcePath, temporaryPath, sourceKey
 	if counter, ok := sink.Observer.(plaintextObserver); ok {
 		counter.PlaintextCopyRefused(sink.Name)
 	}
-	refused := &PlaintextCopyRefusedError{Source: sourcePath, Target: sink.targetPath(sourcePath), SourceKey: sourceKey}
+	target, err := sink.targetBeneath(sourcePath)
+	if err != nil {
+		return err
+	}
+	refused := &PlaintextCopyRefusedError{Source: sourcePath, Target: target, SourceKey: sourceKey}
 	log.Printf("artio-dr: ERROR sink %s: %v", sink.Name, refused)
 	return refused
 }
@@ -449,8 +494,14 @@ func (sink HDFSSink) commitCopy(temporaryPath, targetPath string, txID int64) er
 }
 
 func (sink HDFSSink) rename(ctx context.Context, operation Operation) error {
-	sourcePath := sink.targetPath(operation.SourcePath)
-	destinationPath := sink.targetPath(operation.DestPath)
+	sourcePath, err := sink.targetBeneath(operation.SourcePath)
+	if err != nil {
+		return err
+	}
+	destinationPath, err := sink.targetBeneath(operation.DestPath)
+	if err != nil {
+		return err
+	}
 	if err := sink.Target.MkdirAll(path.Dir(destinationPath), 0o755); err != nil {
 		return err
 	}
@@ -484,10 +535,43 @@ func (sink HDFSSink) rename(ctx context.Context, operation Operation) error {
 	return nil
 }
 
-func (sink HDFSSink) targetPath(sourcePath string) string {
-	// Cluster-local first: path.Join would otherwise fold a qualified source
-	// into the target namespace as "/root/hdfs:/nn:8020/warehouse/x".
-	return path.Join("/", sink.TargetRoot, hdfsPathOf(sourcePath))
+// targetRoot is the configured root, checked: absolute and free of every
+// segment safepath refuses. It is configuration, so it is refused rather than
+// cleaned — "/dr/../etc" is a mistake to report, not a path to resolve.
+func (sink HDFSSink) targetRoot() (string, error) {
+	root := sink.TargetRoot
+	if root == "" {
+		root = "/"
+	}
+	segments, err := safepath.Segments(root, true)
+	if err != nil {
+		return "", fmt.Errorf("HDFS sink targetRoot: %w", err)
+	}
+	return safepath.Join("/", segments), nil
+}
+
+// targetPath maps a source path onto the target, segment by segment and
+// without cleaning. The root itself is a valid answer (a MKDIR, or the top of
+// a subtree walk); anything destructive uses targetBeneath.
+func (sink HDFSSink) targetPath(sourcePath string) (string, error) {
+	root, err := sink.targetRoot()
+	if err != nil {
+		return "", err
+	}
+	segments, err := sourceSegments(sourcePath)
+	if err != nil {
+		return "", err
+	}
+	return safepath.Join(root, segments), nil
+}
+
+// targetBeneath is targetPath for an operation that deletes, overwrites,
+// renames or re-stamps: the answer is strictly beneath the target root.
+func (sink HDFSSink) targetBeneath(sourcePath string) (string, error) {
+	if _, err := clusterLocal(sourcePath, true); err != nil {
+		return "", err
+	}
+	return sink.targetPath(sourcePath)
 }
 
 func ignoreNotExist(err error) error {

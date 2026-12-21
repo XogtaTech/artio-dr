@@ -30,21 +30,21 @@ func TestLocationRewriteSupportsPrefixAndRelativeHDFSLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := prefix.RewriteLocation("hdfs://primary:8020/warehouse/t"); got != "hdfs://dr:8020/warehouse/t" {
-		t.Fatalf("prefix location = %q", got)
+	if got, err := prefix.RewriteLocation("hdfs://primary:8020/warehouse/t"); err != nil || got != "hdfs://dr:8020/warehouse/t" {
+		t.Fatalf("prefix location = %q, %v", got, err)
 	}
 
-	relative, err := NewLocationRewrite("RELATIVE", "", "", []string{"primary"})
+	relative, err := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	body := `{"table":{"sd":{"location":"hdfs://primary:8020/warehouse/t"}},"external":"s3a://bucket/t","federated":"hdfs://other:8020/t"}`
 	want := `{"table":{"sd":{"location":"/warehouse/t"}},"external":"s3a://bucket/t","federated":"hdfs://other:8020/t"}`
-	if got := relative.RewriteBody(body); got != want {
-		t.Fatalf("relative body = %s", got)
+	if got, err := relative.RewriteBody(body); err != nil || got != want {
+		t.Fatalf("relative body = %s, %v", got, err)
 	}
-	if got := relative.RewriteLocation("hdfs://primary:8020"); got != "/" {
-		t.Fatalf("root location = %q", got)
+	if got, err := relative.RewriteLocation("hdfs://primary:8020"); err != nil || got != "/" {
+		t.Fatalf("root location = %q, %v", got, err)
 	}
 }
 
@@ -78,7 +78,7 @@ func TestMetadataSinkPreservesVersionSpecificEnvelopeAndRewritesLocations(t *tes
 }
 
 func TestMetadataSinkAppliesDDLBreadthAndSkipsInformationalEvents(t *testing.T) {
-	rewrite, err := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, err := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestNormalizePreservesUnknownVendorEventType(t *testing.T) {
 	if event.Type != EventOther || event.RawType != "CDP_VENDOR_EVENT" || !event.Replayable() {
 		t.Fatalf("vendor event = %#v", event)
 	}
-	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	var labels []string
 	var logged []string
 	replayer := &recordingReplayer{}
@@ -170,7 +170,7 @@ func TestNormalizePreservesUnknownVendorEventType(t *testing.T) {
 }
 
 func TestMetadataSinkSwallowsOnlyIdempotentMarkers(t *testing.T) {
-	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	for _, marker := range []error{ErrAlreadyExists, ErrNoSuchObject} {
 		sink := &MetadataSink{Rewrite: rewrite, Replayer: &recordingReplayer{err: marker}}
 		if err := sink.Handle(context.Background(), Event{EventID: 1, Type: EventCreateTable}); err != nil {
@@ -187,7 +187,7 @@ func TestMetadataSinkSwallowsOnlyIdempotentMarkers(t *testing.T) {
 // warning is rate-limited: a metastore writing statistics for every query must
 // not write a log line for each one.
 func TestMetadataSinkSkipsAndCountsAdapterCapabilityGap(t *testing.T) {
-	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	counts := map[string]int{}
 	warnings := 0
 	sink := &MetadataSink{
@@ -215,7 +215,7 @@ func TestMetadataSinkSkipsAndCountsAdapterCapabilityGap(t *testing.T) {
 // A replayer that says it supports a type but then reports it unsupported is
 // handled the same way: skipped, not fatal.
 func TestMetadataSinkSkipsUnsupportedErrorFromApply(t *testing.T) {
-	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	sink := &MetadataSink{Rewrite: rewrite, Logf: func(string, ...any) {},
 		Replayer: &recordingReplayer{err: fmt.Errorf("%w: X", ErrUnsupportedEvent)}}
 	if err := sink.Handle(context.Background(), Event{EventID: 1, Type: EventCreateFunction}); err != nil {
@@ -241,7 +241,7 @@ func hiveTableBody(key, database, table string, transactional bool) string {
 }
 
 func TestMetadataSinkWithholdsACIDTables(t *testing.T) {
-	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", nil)
+	rewrite, _ := NewLocationRewrite("RELATIVE", "", "", []string{"primary:8020"})
 	replayer := &recordingReplayer{}
 	guard := &acid.Guard{Logf: func(string, ...any) {}}
 	sink := &MetadataSink{Rewrite: rewrite, Replayer: replayer, ACID: guard}

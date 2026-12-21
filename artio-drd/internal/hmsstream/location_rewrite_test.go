@@ -19,13 +19,13 @@ func TestRewriteCoversEverySourceAlias(t *testing.T) {
 		"hdfs://nameservice1/warehouse/sales.db",
 		"hdfs://primary-nn.example.com:8020/warehouse/sales.db",
 	} {
-		if got := rewrite.RewriteLocation(source); got != "hdfs://dr-nn:8020/warehouse/sales.db" {
-			t.Errorf("RewriteLocation(%s) = %s", source, got)
+		if got, err := rewrite.RewriteLocation(source); err != nil || got != "hdfs://dr-nn:8020/warehouse/sales.db" {
+			t.Errorf("RewriteLocation(%s) = %s, %v", source, got, err)
 		}
 	}
 	// A genuinely foreign cluster is left alone: it is not this primary.
 	other := "hdfs://other-cluster:8020/warehouse/sales.db"
-	if got := rewrite.RewriteLocation(other); got != other {
+	if got, _ := rewrite.RewriteLocation(other); got != other {
 		t.Errorf("a foreign cluster was rewritten: %s -> %s", other, got)
 	}
 }
@@ -36,7 +36,7 @@ func TestRewriteBodyCoversEverySourceAlias(t *testing.T) {
 		"hdfs://primary-nn:8020", "hdfs://dr-nn:8020", nil, "hdfs://nameservice1")
 	body := `{"a":"hdfs://primary-nn:8020/w/x","b":"hdfs://nameservice1/w/y"}`
 	want := `{"a":"hdfs://dr-nn:8020/w/x","b":"hdfs://dr-nn:8020/w/y"}`
-	if got := rewrite.RewriteBody(body); got != want {
-		t.Fatalf("RewriteBody = %s, want %s", got, want)
+	if got, err := rewrite.RewriteBody(body); err != nil || got != want {
+		t.Fatalf("RewriteBody = %s, %v, want %s", got, err, want)
 	}
 }

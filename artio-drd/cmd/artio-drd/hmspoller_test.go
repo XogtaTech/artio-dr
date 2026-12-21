@@ -26,7 +26,7 @@ func TestBuildHMSPollerFailsWhenKerberosReplayerCannotBeBuilt(t *testing.T) {
 		Primary: daemonconfig.PrimaryConfig{HMS: "primary-hms:9083", HMSSPN: "hive/primary-hms@EXAMPLE.TEST"},
 		Sinks: []daemonconfig.SinkConfig{{
 			Name:     "dr",
-			Metadata: daemonconfig.MetadataSinkConfig{Kind: "HMS", HMS: "dr-hms:9083", LocationMode: "RELATIVE"},
+			Metadata: daemonconfig.MetadataSinkConfig{Kind: "HMS", HMS: "dr-hms:9083", LocationMode: "RELATIVE", StripAuthorities: []string{"primary-nn:8020"}},
 		}},
 	}
 	kerberos := krbclient.NewWithPassword("artio", "EXAMPLE.TEST", "unused", krbconfig.New())

@@ -58,6 +58,7 @@ public final class HmsMetadataSink implements MetadataSink {
 
     private final AtomicLong eventsReplayed     = new AtomicLong();
     private final AtomicLong eventsSwallowedIdempotent = new AtomicLong();
+    private final AtomicLong eventsRefusedUnsafeLocation = new AtomicLong();
 
     public HmsMetadataSink(String name,
                             String drHmsUri,
@@ -84,11 +85,20 @@ public final class HmsMetadataSink implements MetadataSink {
             return;
         }
 
-        String rewrittenBody = rewritePaths(event.getMessageBody());
-
         try {
+            String rewrittenBody = rewritePaths(event.getMessageBody());
             replayer.apply(event, rewrittenBody);
             eventsReplayed.incrementAndGet();
+        } catch (com.xogtatech.artio.dr.common.SafePath.UnsafePathException e) {
+            // A location the rewrite owns would step outside the target
+            // prefix (raw body, or the object-level pass in the replayer).
+            // Refused, not replayed and not retried: the same body would be
+            // refused again, and stopping on it would let anyone who can
+            // create a table on the primary halt DR metadata.
+            eventsRefusedUnsafeLocation.incrementAndGet();
+            log.warn("HMS sink '{}': {} event for {}.{} is NOT replayed: {}. The DR metastore will "
+                    + "not have this change.", name, event.getType(), event.getDatabase(),
+                    event.getTable(), e.getMessage());
         } catch (AlreadyExistsLike e) {
             eventsSwallowedIdempotent.incrementAndGet();
             log.debug("HMS replay: object already exists for {} ({}.{}); idempotent swallow",
@@ -121,6 +131,8 @@ public final class HmsMetadataSink implements MetadataSink {
 
     public long getEventsReplayedTotal()            { return eventsReplayed.get(); }
     public long getEventsSwallowedIdempotentTotal() { return eventsSwallowedIdempotent.get(); }
+    /** Events refused because a location the rewrite owns was unsafe. */
+    public long getEventsRefusedUnsafeLocationTotal() { return eventsRefusedUnsafeLocation.get(); }
 
     // ── Replayer abstraction ───────────────────────────────────────────────
 

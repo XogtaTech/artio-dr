@@ -203,19 +203,21 @@ func TestKeyMapping(t *testing.T) {
 	cases := map[string]string{
 		"hdfs://primary-nn:8020/warehouse/a.dat": "mirror/primary/warehouse/a.dat",
 		"/warehouse/a.dat":                       "mirror/primary/warehouse/a.dat",
-		// A different authority than configured keeps its path rather than
-		// landing at the bucket root.
-		"hdfs://other-nn:8020/warehouse/a.dat": "mirror/primary/warehouse/a.dat",
 	}
 	for input, want := range cases {
-		if got := sink.key(input); got != want {
-			t.Errorf("key(%q) = %q, want %q", input, got, want)
+		if got, err := sink.key(input); err != nil || got != want {
+			t.Errorf("key(%q) = %q, %v, want %q", input, got, err, want)
 		}
+	}
+	// A different authority than configured is not this primary: it is
+	// refused, never stripped and folded into the mirror.
+	if got, err := sink.key("hdfs://other-nn:8020/warehouse/a.dat"); err == nil {
+		t.Errorf("foreign authority keyed as %q", got)
 	}
 
 	bare := &ObjectSink{SourcePrefix: "hdfs://primary-nn:8020"}
-	if got := bare.key("hdfs://primary-nn:8020/warehouse/a.dat"); got != "warehouse/a.dat" {
-		t.Errorf("no-prefix key = %q", got)
+	if got, err := bare.key("hdfs://primary-nn:8020/warehouse/a.dat"); err != nil || got != "warehouse/a.dat" {
+		t.Errorf("no-prefix key = %q, %v", got, err)
 	}
 }
 

@@ -49,8 +49,10 @@ public final class GlueMetadataSink implements MetadataSink {
     private final String              sourcePrefix;
     private final String              targetPrefix;
     private final GlueReplayer        replayer;
+    private final LocationRewrite     rewrite;       // null when sourcePrefix is empty
 
     private final AtomicLong eventsReplayed = new AtomicLong();
+    private final AtomicLong eventsRefusedUnsafeLocation = new AtomicLong();
 
     public GlueMetadataSink(String name,
                              String region,
@@ -64,6 +66,10 @@ public final class GlueMetadataSink implements MetadataSink {
         this.sourcePrefix = Objects.requireNonNull(sourcePrefix);
         this.targetPrefix = Objects.requireNonNull(targetPrefix);
         this.replayer     = Objects.requireNonNull(replayer);
+        // The same segment-boundary, never-cleaned rewrite the HMS sink uses:
+        // a literal String.replace would turn ".../warehouse-evil" into
+        // ".../mirror-evil" and carry "../" through verbatim.
+        this.rewrite      = sourcePrefix.isEmpty() ? null : LocationRewrite.prefix(sourcePrefix, targetPrefix);
         log.info("GlueMetadataSink '{}' region={} catalogId={} (rewriting {} → {})",
                  name, region, catalogId, sourcePrefix, targetPrefix);
     }
@@ -80,13 +86,27 @@ public final class GlueMetadataSink implements MetadataSink {
         }
 
         String rewrittenBody = event.getMessageBody();
-        if (rewrittenBody != null && !sourcePrefix.isEmpty()) {
-            rewrittenBody = rewrittenBody.replace(sourcePrefix, targetPrefix);
+        if (rewrittenBody != null && rewrite != null) {
+            try {
+                rewrittenBody = rewrite.rewriteBody(rewrittenBody);
+            } catch (com.xogtatech.artio.dr.common.SafePath.UnsafePathException e) {
+                // Refused, not replayed and not retried (the same body would be
+                // refused again, and stopping on it would let anyone who can
+                // create a table on the primary halt DR metadata).
+                eventsRefusedUnsafeLocation.incrementAndGet();
+                log.warn("Glue sink '{}': {} event for {}.{} is NOT replayed: {}. The DR catalog will "
+                        + "not have this change.", name, event.getType(), event.getDatabase(),
+                        event.getTable(), e.getMessage());
+                return;
+            }
         }
 
         replayer.apply(event, rewrittenBody);
         eventsReplayed.incrementAndGet();
     }
+
+    /** Events refused because an owned location was unsafe. */
+    public long getEventsRefusedUnsafeLocationTotal() { return eventsRefusedUnsafeLocation.get(); }
 
     @Override
     public void close() {
