@@ -166,29 +166,45 @@ func (f *AvroFile) WriteAvro() ([]byte, error) {
 
 // RewriteStrings applies the rewrite to every string anywhere in the
 // records — paths are strings, and nothing else in a manifest begins with
-// a location prefix.
-func (f *AvroFile) RewriteStrings(r Rewrites) {
+// a location prefix. An owned location that is unsafe is an error, and the
+// records are then not to be written.
+func (f *AvroFile) RewriteStrings(r Rewrites) error {
+	rules := r.ordered()
 	for i, rec := range f.Records {
-		f.Records[i] = rewriteValue(rec, r)
+		v, err := rewriteValue(rec, rules)
+		if err != nil {
+			return err
+		}
+		f.Records[i] = v
 	}
+	return nil
 }
 
-func rewriteValue(v any, r Rewrites) any {
+func rewriteValue(v any, r Rewrites) (any, error) {
 	switch t := v.(type) {
 	case string:
-		return r.Apply(t)
+		out, _, err := r.apply(t)
+		return out, err
 	case map[string]any:
 		for k, inner := range t {
-			t[k] = rewriteValue(inner, r)
+			rewritten, err := rewriteValue(inner, r)
+			if err != nil {
+				return nil, err
+			}
+			t[k] = rewritten
 		}
-		return t
+		return t, nil
 	case []any:
 		for i, inner := range t {
-			t[i] = rewriteValue(inner, r)
+			rewritten, err := rewriteValue(inner, r)
+			if err != nil {
+				return nil, err
+			}
+			t[i] = rewritten
 		}
-		return t
+		return t, nil
 	}
-	return v
+	return v, nil
 }
 
 func field(rec any, name string) any {

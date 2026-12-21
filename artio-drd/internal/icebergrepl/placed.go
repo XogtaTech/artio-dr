@@ -427,9 +427,13 @@ func (r *restSide) CommitPlaced(ctx context.Context, namespace, table string, sr
 			summary[sourceTimestampKey] = strconv.FormatInt(snap.TimestampMS, 10)
 		}
 		clock = stamp
+		manifestList, err := rw.Apply(snap.ManifestList)
+		if err != nil {
+			return err
+		}
 		doc := map[string]any{
 			"snapshot-id": snap.ID, "sequence-number": snap.SequenceNumber, "timestamp-ms": stamp,
-			"manifest-list": rw.Apply(snap.ManifestList), "summary": summary,
+			"manifest-list": manifestList, "summary": summary,
 		}
 		// A version 3 snapshot claims a range of row ids: where its rows begin
 		// and how many it adds. The range is the one the copy handed out to

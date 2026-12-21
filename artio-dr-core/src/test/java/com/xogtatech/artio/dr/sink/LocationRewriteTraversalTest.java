@@ -158,4 +158,36 @@ class LocationRewriteTraversalTest {
                 body("s3://src/warehouse/../../x"), Instant.now()), List.of());
         assertThat(replayed).containsExactly(body("s3://src/warehouse-evil/t"));
     }
+
+    /**
+     * An Iceberg table in the metastore names its metadata file in the table's
+     * parameters; metadata_location and previous_metadata_location follow the
+     * same rules as the storage location, raw or JSON-escaped. This engine has
+     * no Iceberg metadata rewrite of its own: these parameters are the only
+     * Iceberg locations it carries.
+     */
+    @Test
+    void icebergMetadataLocationParametersFollowTheSameRules() {
+        LocationRewrite rw = LocationRewrite.prefix("hdfs://primary:8020/warehouse", "hdfs://dr:8020/mirror");
+        for (String param : List.of("metadata_location", "previous_metadata_location")) {
+            for (String suffix : UNSAFE_SUFFIXES) {
+                String location = "hdfs://primary:8020/warehouse/db.db/t/metadata" + suffix;
+                assertThatThrownBy(() -> rw.rewriteBody(icebergBody(param, location)))
+                        .as(param + " " + location).isInstanceOf(IllegalArgumentException.class);
+            }
+            String foreign = "hdfs://primary:8020/warehouse-evil/db.db/t/metadata/v1.metadata.json";
+            assertThat(rw.rewriteBody(icebergBody(param, foreign)))
+                    .contains("\\\"" + param + "\\\":\\\"" + foreign + "\\\"")
+                    .doesNotContain("mirror-evil");
+            assertThat(rw.rewriteBody(icebergBody(param,
+                    "hdfs://primary:8020/warehouse/db.db/t/metadata/00001-a.metadata.json")))
+                    .contains("hdfs://dr:8020/mirror/db.db/t/metadata/00001-a.metadata.json");
+        }
+    }
+
+    private static String icebergBody(String param, String location) {
+        return "{\"tableObjJson\":\"{\\\"sd\\\":{\\\"location\\\":\\\"hdfs://primary:8020/warehouse/db.db/t\\\"},"
+                + "\\\"parameters\\\":{\\\"table_type\\\":\\\"ICEBERG\\\",\\\"" + param + "\\\":\\\""
+                + location + "\\\"}}\"}";
+    }
 }

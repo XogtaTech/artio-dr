@@ -54,6 +54,17 @@ object-store emulators.
   expires stays on the replica, and its files stay in the target store,
   until it is expired there. Plan for the replica's storage to grow.
 - Egress is paid once per byte per extra cloud.
+- Locations are rewritten by the same rule as metastore locations (README,
+  "Paths from the primary"). A rewrite owns a location only when its scheme
+  and authority are exactly the rule's and the match ends at a segment
+  boundary, so `s3://lake/raw/ledger-evil/…` is not `raw/ledger`'s and lands
+  at its own key. The path after an owned prefix is a list of segments,
+  checked and never cleaned, in the metadata file (decoded first, so a JSON
+  escape is judged by what it means), in manifest lists and in manifests. A
+  table that names an unsafe one anywhere is skipped as `unsafe-location`:
+  nothing of it is committed, the refusal is logged and recorded under
+  `refused` in the state file, and that metadata is not tried again; the
+  table replicates as usual once its metadata pointer moves.
 
 
 ## Configuration

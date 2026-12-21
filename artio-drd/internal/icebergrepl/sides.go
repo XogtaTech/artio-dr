@@ -454,15 +454,25 @@ func (r *restSide) Commit(ctx context.Context, namespace, table string, src *ice
 			if err != nil {
 				return err
 			}
+			rewritten, err := rw.RewriteJSON(schema)
+			if err != nil {
+				return err
+			}
 			var schemaDoc any
-			_ = json.Unmarshal(rw.RewriteJSON(schema), &schemaDoc)
+			if err := json.Unmarshal(rewritten, &schemaDoc); err != nil {
+				return fmt.Errorf("schema %d: %w", *s.SchemaID, err)
+			}
 			updates = append(updates, map[string]any{"action": "add-schema", "schema": schemaDoc})
 			updates = append(updates, map[string]any{"action": "set-current-schema", "schema-id": -1})
 			known[*s.SchemaID] = true
 		}
+		manifestList, err := rw.Apply(s.ManifestList)
+		if err != nil {
+			return err
+		}
 		snapDoc := map[string]any{
 			"snapshot-id": s.ID, "sequence-number": s.SequenceNumber, "timestamp-ms": s.TimestampMS,
-			"manifest-list": rw.Apply(s.ManifestList), "summary": s.Summary,
+			"manifest-list": manifestList, "summary": s.Summary,
 		}
 		if s.ParentID != nil {
 			snapDoc["parent-snapshot-id"] = *s.ParentID
