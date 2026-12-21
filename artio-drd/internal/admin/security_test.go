@@ -21,7 +21,7 @@ var live = staticProvider{health: Health{HARole: "ACTIVE", Phase: "LIVE", ZKConn
 // authentication: a bearer token or client certificates.
 func TestAdminRefusesToListenOffLoopbackWithoutTLSAndAuthentication(t *testing.T) {
 	ca := newCA(t)
-	serverTLS := &tls.Config{Certificates: []tls.Certificate{ca.issue(t, "server", true)}}
+	serverTLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{ca.issue(t, "server", true)}}
 	for name, options := range map[string]Options{
 		"nothing":                    {},
 		"token without TLS":          {Token: []byte("t")},
@@ -79,7 +79,7 @@ func TestAdminTokenIsRequiredOnEveryEndpoint(t *testing.T) {
 
 func TestAdminMutualTLSRefusesAClientWithoutACertificate(t *testing.T) {
 	ca := newCA(t)
-	serverTLS := &tls.Config{Certificates: []tls.Certificate{ca.issue(t, "server", true)},
+	serverTLS := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{ca.issue(t, "server", true)},
 		ClientCAs: ca.pool, ClientAuth: tls.RequireAndVerifyClientCert}
 	server, err := StartWithOptions("127.0.0.1:0", live, nil, Options{TLS: serverTLS})
 	if err != nil {
@@ -89,12 +89,12 @@ func TestAdminMutualTLSRefusesAClientWithoutACertificate(t *testing.T) {
 	if !strings.HasPrefix(server.URL(), "https://") {
 		t.Fatalf("URL = %s", server.URL())
 	}
-	anonymous := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.pool}}}
+	anonymous := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.pool}}}
 	if response, err := anonymous.Get(server.URL() + "/health"); err == nil {
 		_ = response.Body.Close()
 		t.Fatal("a client without a certificate was served")
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: ca.pool,
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: ca.pool,
 		Certificates: []tls.Certificate{ca.issue(t, "operator", false)}}}}
 	response, err := client.Get(server.URL() + "/health")
 	if err != nil {

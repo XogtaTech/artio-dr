@@ -92,7 +92,9 @@ public final class ListenerSecurity {
                 tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
                 tmf.init(trust);
             }
-            SSLContext context = SSLContext.getInstance("TLS");
+            // TLS 1.3 named, not the generic "TLS"; configurator() pins the
+            // handshake to TLSv1.3 and TLSv1.2.
+            SSLContext context = SSLContext.getInstance("TLSv1.3");
             context.init(kmf.getKeyManagers(), tmf == null ? null : tmf.getTrustManagers(), null);
             return context;
         } catch (GeneralSecurityException e) {
