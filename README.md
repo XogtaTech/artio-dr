@@ -852,7 +852,10 @@ metadata addresses (`169.254.0.0/16`, so the ECS/EKS credentials endpoint
 `169.254.170.2`; `fe80::/10`, `fd00:ec2::254`, `fd00:ec2::23`,
 `metadata.google.internal`) and the in-cluster Kubernetes API
 (`KUBERNETES_SERVICE_HOST`, `kubernetes.default`, `kubernetes.default.svc`
-and names under it). A value that is not usable stops the daemon at startup,
+and names under it), however an address is written: a host of one to four
+numeric parts is read as `inet_aton` reads it (`2852039166`, `0xa9fea9fe`,
+`0251.0376.0251.0376` and `169.254.43518` are all `169.254.169.254`), and an
+address in the NAT64 prefix `64:ff9b::/96` as the IPv4 address it embeds. A value that is not usable stops the daemon at startup,
 naming the variable and never repeating the value. A proxy in use is warned
 once per process and recorded as `http://host:port`, credentials shown as
 `REDACTED` (both as `https:<a> http:<b>` when the two differ).

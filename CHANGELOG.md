@@ -39,6 +39,19 @@ Earlier releases are described on the GitHub releases page.
     it.
   - `targetRoot`, the object key `prefix`, `sourcePrefix` and the location
     prefixes are Artio's own settings: an unclean one stops startup.
+- Proxies (pentest B-07): an always-direct destination written in a form the
+  URL parser does not read as an address was proxied. `2852039166`,
+  `0xa9fea9fe`, `0251.0376.0251.0376`, `169.254.43518` and
+  `64:ff9b::a9fe:a9fe` are all 169.254.169.254 to a resolver that reads the
+  host as inet_aton does; the JDK's own `InetAddress` reads the decimal and
+  short forms that way too. The Go daemon's rule (`internal/proxyenv`) and the
+  JVM's (`ProxyEnvironment`, which `HadoopProxy` and the default
+  `ProxySelector` use) now read a host of one to four numeric parts as
+  inet_aton does and an address in `64:ff9b::/96` as the IPv4 address it
+  embeds, for always-direct only. `docs/proxy-conformance.json` follows
+  artio-ingest's, now 153 cases, which both pass. A JVM given its own
+  `-Dhttps.proxyHost` keeps the JDK's selector, whose `http.nonProxyHosts`
+  patterns cannot list these forms.
 - Recovery readiness fails closed where it reported ready when DR could not
   serve a dataset (pentest 2026-12-21, E-5):
   - Globs are expanded. Each report lists every table of each dataset on the
