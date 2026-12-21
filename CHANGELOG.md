@@ -5,6 +5,16 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- The Java daemon's Prometheus endpoint binds loopback by default; it used to
+  bind 0.0.0.0 with no authentication. On any other address
+  (`metrics.bindAddress` or `ARTIO_DR_METRICS_BIND`) the daemon refuses to
+  start unless the endpoint serves TLS (`metrics.tls`: `keyStore`,
+  `keyStorePasswordFile`, PKCS#12) and the scraper authenticates, with a
+  bearer token from an owner-only file (`metrics.tokenFile` or
+  `ARTIO_DR_METRICS_TOKEN_FILE`) or a client certificate
+  (`metrics.tls.trustStore`). With a token set, every scrape needs it. The
+  README has the matching Prometheus `scrape_configs`. The Go daemon serves
+  `/metrics` on its admin listener, which already follows this rule.
 - Recovery readiness fails closed. A daemon with no dataset declared is NOT
   READY ("no datasets declared"); `artio-drd readiness check --allow-empty`
   gates on the stream alone when that is deliberate. A table reconciliation
@@ -90,6 +100,10 @@ Earlier releases are described on the GitHub releases page.
   advisory that has a fixed release.
 
 ### Changed
+- The compose demo's Go daemon config is `docker/artio-dr/conf/artio-drd.yaml`
+  (was `artio-dr.yaml`), a Go config: the old file mixed Java engine
+  sections into the file `artio-drd run` loads, so neither strict loader
+  accepted it.
 - The daemon JAR's Hadoop client is unshaded (`hadoop-common`,
   `hadoop-hdfs-client`, the MapReduce and YARN APIs) instead of
   `hadoop-client-api`/`-runtime`. The libraries Hadoop's shaded runtime
@@ -117,6 +131,15 @@ Earlier releases are described on the GitHub releases page.
   releases they emulate, and Jetty 9.4 with no fixed 9.4 release).
 
 ### Fixed
+- The shipped example configs load under the strict loaders.
+  `artio-dr-deploy/config/artio-dr.yaml.example` lacked the required `dr:` and
+  `distcp:` sections and carried Go-only keys (`eventSource`,
+  `primary.nameservice`); the compose demo's config is now a Go config (see
+  Changed). Tests load every shipped `artio-dr*.yaml` with the Java loader and
+  every `artio-drd*.yaml` with the Go loader, so they cannot drift again.
+- `spark.partitionConcurrency`, documented in the deployment example, is
+  read; it was ignored and the copy pool per partition was fixed at 4 (still
+  the default).
 - `artio-drd` no longer starts with a nil metastore replayer when the
   Kerberos replayer cannot be built: startup stops with the error instead of
   panicking on the first metadata event.

@@ -47,13 +47,19 @@ func TestAdminRefusesToListenOffLoopbackWithoutTLSAndAuthentication(t *testing.T
 	}
 }
 
+type fixedMetrics string
+
+func (m fixedMetrics) Write(body *strings.Builder) { body.WriteString(string(m)) }
+
+// The Prometheus endpoint is served by the admin listener, so it is under the
+// same rule: with a token set, a scrape must present it too.
 func TestAdminTokenIsRequiredOnEveryEndpoint(t *testing.T) {
-	server, err := StartWithOptions("127.0.0.1:0", live, nil, Options{Token: []byte("tok-1")})
+	server, err := StartWithOptions("127.0.0.1:0", live, fixedMetrics("artio_dr_up 1\n"), Options{Token: []byte("tok-1")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	for _, path := range []string{"/health", "/admin/watermark"} {
+	for _, path := range []string{"/health", "/admin/watermark", "/metrics"} {
 		for header, want := range map[string]int{"": 401, "Bearer wrong": 401, "Bearer tok-1": 200, "tok-1": 401} {
 			request, _ := http.NewRequest(http.MethodGet, server.URL()+path, nil)
 			if header != "" {

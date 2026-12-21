@@ -401,7 +401,8 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
 
         // 5b. Prometheus metrics HTTP server + gauge poller
         metricsServer = new com.xogtatech.artio.dr.metrics.MetricsHttpServer(
-                config.getMetricsPort(), metrics.registry());
+                config.getMetricsPort(), metrics.registry(),
+                config.getMetricsBindAddress(), config.getMetricsToken(), config.getMetricsTls());
         metricsServer.start();
         com.xogtatech.artio.dr.metrics.ArtioDrMetrics.PollSources pollSources =
                 new com.xogtatech.artio.dr.metrics.ArtioDrMetrics.PollSources();

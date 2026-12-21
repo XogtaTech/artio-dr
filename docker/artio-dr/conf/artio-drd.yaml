@@ -1,0 +1,89 @@
+# ════════════════════════════════════════════════════════════════════════════
+# artio-drd (Go) — Dual Cluster Configuration (Primary + DR)
+# Docker Compose Environment: docker/docker-compose.yml runs
+#   artio-drd run /etc/artio-dr/artio-drd.yaml
+#
+# This is the Go daemon's config and is decoded strictly: a key it does not
+# know is refused by name. The Java engine (seed, catch-up, DistCp rescue,
+# audit) takes a different file; see artio-dr-deploy/config/artio-dr.yaml.example.
+# ═══════════════════════════════════════════════════════════════════════════
+
+artio:
+  dr:
+
+    # ── Source cluster (Primary) ─────────────────────────────────────────
+    primary:
+      namenode:   hdfs://primary-nn:8020
+      hms:        thrift://primary-hms:9083
+      nameservice: primary-ns
+      kmsUrl:     https://primary-kms:16000/kms
+      kmsSpn:     HTTP/primary-kms@EXAMPLE.COM
+
+    # ── HDFS event source ────────────────────────────────────────────────
+    # The Go daemon polls the NameNode's getEditsFromTxid RPC directly.
+    eventSource:
+      pollIntervalMs: 1000
+      hmsBatchSize: 1000
+      # Hold each operation for a window before applying it, so a file
+      # crosses once in its final state.
+      delayWindowMs: 300000
+
+    # ── Target sinks ─────────────────────────────────────────────────────
+    sinks:
+      # Traditional HDFS DR target with KEY-DISJOINT ENCRYPTION
+      - name: dr-cluster-primary
+        copy:
+          kind:         HDFS
+          namenode:     hdfs://dr-nn:8020
+          sourcePrefix: hdfs://primary-nn:8020
+          targetRoot:   /mirror/primary
+          # Key-disjoint encryption, failing closed: every file must land in
+          # a DR encryption zone keyed with dr-warehouse-key.
+          kmsUrl:            https://dr-kms:16000/kms
+          kmsSpn:            HTTP/dr-kms@EXAMPLE.COM
+          requireEncryption: true
+          expectedEzKey:     dr-warehouse-key
+        metadata:
+          kind:         HMS
+          hms:          thrift://dr-hms:9083
+          locationMode: RELATIVE
+          stripAuthorities: [primary-ns, dr-ns]
+
+      # Cold backup to S3 (optional - requires AWS credentials)
+      # - name: s3-cold-backup
+      #   copy:
+      #     kind:         S3
+      #     bucket:       artio-backup-prod
+      #     prefix:       primary-prod/
+      #     sourcePrefix: hdfs://primary-nn:8020
+      #     region:       us-east-1
+      #     writeMode:    WORM
+
+    # ── ZooKeeper ────────────────────────────────────────────────────────
+    zk:
+      connect: zookeeper:2181
+      namespace: /artio/dr
+      sessionTimeoutMs: 15000
+      connectionTimeoutMs: 10000
+
+    # ── Admin API, which also serves /metrics ────────────────────────────
+    # Loopback by default. Off loopback it needs admin.tls and a client
+    # credential (admin.tokenFile or admin.tls.clientCaFile).
+    admin:
+      httpPort: 8080
+
+    # ── Kerberos ─────────────────────────────────────────────────────────
+    kerberos:
+      principal: artio-dr/_HOST@EXAMPLE.COM
+      keytab: /etc/security/keytabs/artio-dr.service.keytab
+      krb5Conf: /etc/krb5.conf
+
+    # ── Path filter ──────────────────────────────────────────────────────
+    filter:
+      includeGlobs:
+        - "/warehouse/**"
+        - "/user/hive/warehouse/**"
+      excludeGlobs:
+        - "/tmp/**"
+        - "/user/hive/warehouse/_temporary/**"
+        - "/user/hive/warehouse/*/.hive-staging/**"

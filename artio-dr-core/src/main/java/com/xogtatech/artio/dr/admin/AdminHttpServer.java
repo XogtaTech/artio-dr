@@ -7,27 +7,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
-import com.sun.net.httpserver.HttpsConfigurator;
-import com.sun.net.httpserver.HttpsParameters;
 import com.sun.net.httpserver.HttpsServer;
 import com.xogtatech.artio.dr.common.JsonMapper;
+import com.xogtatech.artio.dr.security.ListenerSecurity;
+import com.xogtatech.artio.dr.security.ListenerSecurity.Tls;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.net.ssl.KeyManagerFactory;
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLParameters;
-import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.security.GeneralSecurityException;
-import java.security.KeyStore;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 
@@ -68,28 +58,9 @@ public final class AdminHttpServer implements AutoCloseable {
     private final Tls tls;                  // null serves plain http (loopback only)
     private HttpServer server;
 
-    /**
-     * The listener's TLS: a PKCS#12 key store holding its certificate and
-     * key, and optionally a trust store whose CAs client certificates must
-     * chain to, which makes it mutual TLS.
-     */
-    public record Tls(Path keyStore, char[] keyStorePassword, Path trustStore, char[] trustStorePassword) {
-        public Tls {
-            Objects.requireNonNull(keyStore, "keyStore");
-        }
-
-        public boolean mutual() {
-            return trustStore != null;
-        }
-    }
-
     /** True for localhost, 127.0.0.0/8 and ::1. Names are not resolved. */
     public static boolean isLoopback(String host) {
-        if (host == null) return false;
-        String h = host.trim().toLowerCase(Locale.ROOT);
-        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
-        if (h.equals("localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1")) return true;
-        return h.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+        return ListenerSecurity.isLoopback(host);
     }
 
     /**
@@ -98,14 +69,8 @@ public final class AdminHttpServer implements AutoCloseable {
      * Returns null when the posture is acceptable, else why it is not.
      */
     public static String exposureProblem(String bindAddress, boolean tokenSet, Tls tls) {
-        if (isLoopback(bindAddress)) return null;
-        if (tls == null || (!tokenSet && !tls.mutual())) {
-            return "admin.bindAddress " + bindAddress + " is not a loopback address, so the admin API would "
-                    + "be reachable from the network: configure admin.tls.keyStore, and authenticate clients "
-                    + "with admin.tls.trustStore (mutual TLS) or a bearer token in admin.tokenFile "
-                    + "(or ARTIO_DR_ADMIN_TOKEN_FILE); or bind 127.0.0.1";
-        }
-        return null;
+        return ListenerSecurity.exposureProblem("admin", "the admin API", "ARTIO_DR_ADMIN_TOKEN_FILE",
+                bindAddress, tokenSet, tls);
     }
 
     public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler) {
@@ -174,16 +139,7 @@ public final class AdminHttpServer implements AutoCloseable {
         InetSocketAddress address = new InetSocketAddress(bindAddress, port);
         if (tls != null) {
             HttpsServer https = HttpsServer.create(address, 0);
-            SSLContext context = sslContext(tls);
-            https.setHttpsConfigurator(new HttpsConfigurator(context) {
-                @Override
-                public void configure(HttpsParameters params) {
-                    SSLParameters parameters = context.getDefaultSSLParameters();
-                    parameters.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
-                    parameters.setNeedClientAuth(tls.mutual());
-                    params.setSSLParameters(parameters);
-                }
-            });
+            https.setHttpsConfigurator(ListenerSecurity.configurator(tls, "admin"));
             server = https;
         } else {
             server = HttpServer.create(address, 0);
@@ -217,31 +173,6 @@ public final class AdminHttpServer implements AutoCloseable {
         return adminToken == null ? next : new TokenGate(next);
     }
 
-    private static SSLContext sslContext(Tls tls) throws IOException {
-        try {
-            KeyStore keys = KeyStore.getInstance("PKCS12");
-            try (InputStream in = Files.newInputStream(tls.keyStore())) {
-                keys.load(in, tls.keyStorePassword());
-            }
-            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-            kmf.init(keys, tls.keyStorePassword());
-            TrustManagerFactory tmf = null;
-            if (tls.trustStore() != null) {
-                KeyStore trust = KeyStore.getInstance("PKCS12");
-                try (InputStream in = Files.newInputStream(tls.trustStore())) {
-                    trust.load(in, tls.trustStorePassword());
-                }
-                tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                tmf.init(trust);
-            }
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(kmf.getKeyManagers(), tmf == null ? null : tmf.getTrustManagers(), null);
-            return context;
-        } catch (GeneralSecurityException e) {
-            throw new IOException("admin TLS: " + e.getMessage(), e);
-        }
-    }
-
     /**
      * Wraps a mutating handler with the token check. A handler behind this
      * gate answers 403 when no token is configured, and 401 when one is but
@@ -263,15 +194,10 @@ public final class AdminHttpServer implements AutoCloseable {
                 return;
             }
             String header = ex.getRequestHeaders().getFirst("Authorization");
-            if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) {
-                respond(ex, 401, "{\"error\":\"admin token required\"}");
-                return;
-            }
-            byte[] given = header.substring(7).trim().getBytes(StandardCharsets.UTF_8);
-            if (given.length != adminToken.length
-                    || !java.security.MessageDigest.isEqual(given, adminToken)) {
-                log.warn("Admin request to {} refused: token mismatch",
-                         ex.getRequestURI().getPath());
+            if (!ListenerSecurity.bearerMatches(header, adminToken)) {
+                if (header != null) {
+                    log.warn("Admin request to {} refused: token mismatch", ex.getRequestURI().getPath());
+                }
                 respond(ex, 401, "{\"error\":\"admin token required\"}");
                 return;
             }

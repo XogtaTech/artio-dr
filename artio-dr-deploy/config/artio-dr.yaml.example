@@ -24,31 +24,20 @@ artio:
     primary:
       namenode:   hdfs://primary-nn.example.com:8020
       hms:        thrift://primary-hms.example.com:9083
-      nameservice: primary-ns
-      # Required when source files are inside HDFS encryption zones:
-      # kmsUrl:     https://primary-kms.example.com:16000/kms
-      # kmsSpn:     HTTP/primary-kms.example.com
+      # The Java engine reaches the primary's KMS (encryption zones) through
+      # the Hadoop client configuration on its classpath
+      # (hadoop.security.key.provider.path), not through this file.
+
+    # ── DR cluster ───────────────────────────────────────────────────────
+    # The cluster the daemon replicates to and stores its own state on.
+    dr:
+      namenode:   hdfs://dr-nn.example.com:8020
+      hms:        thrift://dr-hms.example.com:9083
 
     # ── HDFS event source ────────────────────────────────────────────────
-    # EDIT_LOG  — reads directly from JournalNodes (recommended, higher throughput)
-    # INOTIFY   — uses HDFS Inotify API (fallback for non-QJM clusters)
-    eventSource:
-      kind: EDIT_LOG
-      # Go continuous path uses NameNode getEditsFromTxid for retained + live edits.
-      pollIntervalMs: 1000
-      # Hold each operation for a window before applying it (the Go daemon's
-      # counterpart to delay.windowMs). Lets a file settle so it crosses once
-      # in its final state, groups a burst into one dispatch, and drops work
-      # superseded inside the window. Measured on a 64 MB `hdfs dfs -put`:
-      # without a window the ._COPYING_ staging file crosses in full and the
-      # renamed file crosses again — 128 MB and two copy tasks for one file.
-      # delayWindowMs: 300000
-      # Maximum HMS notifications fetched per call once the HMS adapter is wired.
-      hmsBatchSize: 1000
-      journalNodes:
-        - hdfs://jn1.example.com:8485
-        - hdfs://jn2.example.com:8485
-        - hdfs://jn3.example.com:8485
+    # The Java engine follows the primary NameNode's inotify stream; there is
+    # nothing to configure here. (The Go daemon, artio-drd, takes its own
+    # config with an eventSource: section — see docker/test/artio-drd.yaml.)
 
     # ── Target sinks ─────────────────────────────────────────────────────
     # Multiple sinks = parallel fanout. Each task executes against every sink.
@@ -353,6 +342,13 @@ artio:
         mappers:        50
         # extraArgs:    []   # appended to the `hadoop distcp` command line
 
+    # ── DistCp (continuous path) ─────────────────────────────────────────
+    # Bandwidth (MB/s per map) and map count for the DistCp jobs the daemon
+    # runs outside catch-up. catchup.distcp above tunes the rescue path.
+    distcp:
+      bandwidthMb: "100"
+      mappers:     50
+
     # ── HMS behaviour ────────────────────────────────────────────────────
     hms:
       # Hive ACID (transactional=true, incl. insert_only) tables are skipped
@@ -362,22 +358,47 @@ artio:
       acidAction: SKIP_AND_ALERT
 
     # ── Admin + metrics ──────────────────────────────────────────────────
+    # Both listeners bind 127.0.0.1 unless told otherwise. Off loopback each
+    # refuses to start without TLS (a PKCS#12 key store) and an authenticated
+    # client: a bearer token from an owner-only file, or client certificates
+    # checked against a PKCS#12 trust store (mutual TLS). With a token set,
+    # every request must carry it, on loopback too.
     admin:
       httpPort: 8080
+      # bindAddress: 0.0.0.0                  # or ARTIO_DR_ADMIN_BIND
+      # tokenFile:   /etc/artio-dr/admin.token   # or ARTIO_DR_ADMIN_TOKEN_FILE
+      # tls:
+      #   keyStore:               /etc/artio-dr/tls/admin.p12
+      #   keyStorePasswordFile:   /etc/artio-dr/tls/admin.p12.pass
+      #   trustStore:             /etc/artio-dr/tls/clients.p12   # mutual TLS
+      #   trustStorePasswordFile: /etc/artio-dr/tls/clients.p12.pass
 
-    # Prometheus scrape endpoint. The daemon exposes /metrics on this port.
-    # Add the following to your prometheus.yml to scrape:
+    # Prometheus scrape endpoint (/metrics). Scraped from another host, it
+    # needs bindAddress, tls and tokenFile (or tls.trustStore for mutual
+    # TLS). A matching prometheus.yml job:
     #
     #   scrape_configs:
     #     - job_name: artio-dr
     #       scrape_interval: 30s
+    #       scheme: https
+    #       authorization:
+    #         credentials_file: /etc/prometheus/artio-dr-metrics.token
+    #       tls_config:
+    #         ca_file: /etc/prometheus/artio-dr-ca.pem
     #       static_configs:
-    #         - targets: ['artio-dr-node-01:9090', 'artio-dr-node-02:9090']
+    #         - targets: ['artio-dr-node-01.example.com:9090', 'artio-dr-node-02.example.com:9090']
     #
     # Pair with artio-dr-deploy/prometheus/artio-dr-alerts.yml for alerts and
     # artio-dr-deploy/grafana/artio-dr-overview.json for the overview dashboard.
     metrics:
       port: 9090
+      # bindAddress: 0.0.0.0                      # or ARTIO_DR_METRICS_BIND
+      # tokenFile:   /etc/artio-dr/metrics.token   # or ARTIO_DR_METRICS_TOKEN_FILE
+      # tls:
+      #   keyStore:               /etc/artio-dr/tls/metrics.p12
+      #   keyStorePasswordFile:   /etc/artio-dr/tls/metrics.p12.pass
+      #   trustStore:             /etc/artio-dr/tls/scrapers.p12  # mutual TLS
+      #   trustStorePasswordFile: /etc/artio-dr/tls/scrapers.p12.pass
 
     # ── Vault (credential resolution) ────────────────────────────────────
     # Optional. When configured, any string value in this file of the form
@@ -421,7 +442,8 @@ artio:
     # kerberos:
     #   principal: artio-dr/_HOST@EXAMPLE.COM
     #   keytab: /etc/security/keytabs/artio-dr.keytab
-    #   krb5Conf: /etc/krb5.conf
+    # The JVM finds krb5.conf the usual way (-Djava.security.krb5.conf or
+    # /etc/krb5.conf).
 
     # ── Preparation-stage path filter ────────────────────────────────────
     # Optional. When absent or empty, every event replicates (the original
