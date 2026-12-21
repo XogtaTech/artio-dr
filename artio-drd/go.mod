@@ -13,7 +13,7 @@ require (
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
 	github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1
-	github.com/xogtatech/thriftsasl v1.0.1
+	github.com/xogtatech/thriftsasl v1.0.2
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -26,7 +26,7 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 )
 
-require github.com/xogtatech/avroguard v0.1.0
+require github.com/xogtatech/avroguard v0.1.1
 
 require (
 	github.com/hashicorp/go-uuid v1.0.4 // indirect

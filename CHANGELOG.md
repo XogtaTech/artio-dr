@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.5.0
 
 ### Security
 - Proxies: every HTTP client honours `HTTPS_PROXY`/`NO_PROXY`, with TLS end
@@ -132,6 +132,8 @@ Earlier releases are described on the GitHub releases page.
   advisory that has a fixed release.
 
 ### Changed
+- Dependencies: thriftsasl v1.0.2 and avroguard v0.1.1 (both tagged, no
+  behaviour change: the security-scanned code of the releases they follow).
 - CI: the secure-cluster image build (`artio-drd/integration/secure-hadoop`,
   run by the `secure-cdp-floor` job) keeps Maven's local repository between
   runs. The Dockerfiles mount it as the BuildKit cache `artio-m2`;
