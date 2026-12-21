@@ -91,6 +91,26 @@ Earlier releases are described on the GitHub releases page.
   evidence; on a plain filesystem the owner can rewrite a 0444 file, and S3
   Object Lock in compliance mode is the tamper-proof control.
 
+### Fixed
+- Watermark advances are a ZooKeeper compare-and-set in both engines. The
+  Java `ZkStateStore.advanceHdfsTxId`/`advanceHmsEventId` and the Go
+  `UpdateHDFSWatermark`/`UpdateHMSWatermark` read the record and wrote it
+  back unconditionally, guarded only by a lock inside one process: two
+  stores or clients (two daemons, each with its own session) advancing the
+  two streams at once lost updates, and one stream's resume position went
+  backwards (reproduced on main: HDFS 187 of 200, HMS 134 of 200; Go HMS
+  205 of 207). Each advance now writes only at the version it read and, on
+  BadVersion or NodeExists, re-reads after a short random backoff (at most
+  100 attempts).
+- `ZkStateStoreTest.concurrentAdvancesDoNotLoseUpdates` no longer asserts on
+  threads it stopped waiting for: it joined each with a 30 s budget and then
+  read the record, so on a slow or loaded host it failed with values that
+  were still being written (about 73 s, both joins timed out). The tasks
+  now start on one latch and every one is awaited to completion with its
+  exception rethrown; a JUnit timeout is only a hang guard. A new test does
+  the same with two stores on two sessions, and the Go live ZooKeeper test
+  does it with two clients.
+
 ### Changed
 - One proxy rule: both daemons now follow artio-ingest's `docs/PROXY.md`
   and pass its test vectors, `docs/proxy-conformance.json` (129 cases),

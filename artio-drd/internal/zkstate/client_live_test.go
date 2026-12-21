@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -63,6 +64,44 @@ func TestLiveEnsemble(t *testing.T) {
 	}
 	if got.LastHDFSTxID != 42 || got.LastHMSEventID != 7 {
 		t.Fatalf("watermarks read back %+v", got)
+	}
+
+	// Two clients — two daemons, two sessions — each advancing its own stream
+	// of the one record at once. Each update is a compare-and-set on the
+	// znode's version; a read-then-write would let one client's stale read
+	// put the other stream back.
+	const advances = 200
+	var group sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, advance := range []func(int64) error{
+		func(i int64) error { return first.UpdateHDFSWatermark(42+i, time.Now().UTC()) },
+		func(i int64) error { return second.UpdateHMSWatermark(7+i, time.Now().UTC()) },
+	} {
+		group.Add(1)
+		go func(advance func(int64) error) {
+			defer group.Done()
+			for i := int64(1); i <= advances; i++ {
+				if err := advance(i); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(advance)
+	}
+	group.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent watermark update: %v", err)
+	}
+	for _, c := range []*Client{first, second} {
+		got, err := c.ReadWatermarks()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.LastHDFSTxID != 42+advances || got.LastHMSEventID != 7+advances {
+			t.Fatalf("after concurrent updates from two clients: %+v, want HDFS %d and HMS %d",
+				got, 42+advances, 7+advances)
+		}
 	}
 
 	// Digest ACL: an unauthenticated session cannot rewrite the checkpoint.

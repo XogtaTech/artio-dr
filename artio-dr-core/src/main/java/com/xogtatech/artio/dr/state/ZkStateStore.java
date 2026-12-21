@@ -11,12 +11,16 @@ import com.xogtatech.artio.dr.common.JsonMapper;
 import com.xogtatech.artio.dr.common.Watermarks;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.KeeperException;
+import org.apache.zookeeper.data.Stat;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.UnaryOperator;
 
 /**
  * ZooKeeper-backed {@link StateStore} using Apache Curator.
@@ -97,35 +101,62 @@ public final class ZkStateStore implements StateStore {
 
     @Override
     public Watermarks advanceHdfsTxId(long newTxId) throws Exception {
-        synchronized (watermarkLock) {
-            Watermarks w = readWatermarksUnlocked();
-            if (newTxId <= w.getLastHdfsTxId()) return w;
-            Watermarks advanced = w.withHdfsTxId(newTxId);
-            setOrCreate(ZkPaths.WATERMARKS, json.writeValueAsBytes(advanced));
-            return advanced;
-        }
+        return advance(w -> newTxId <= w.getLastHdfsTxId() ? w : w.withHdfsTxId(newTxId));
     }
 
     @Override
     public Watermarks advanceHmsEventId(long newEventId) throws Exception {
-        synchronized (watermarkLock) {
-            Watermarks w = readWatermarksUnlocked();
-            if (newEventId <= w.getLastHmsEventId()) return w;
-            Watermarks advanced = w.withHmsEventId(newEventId);
-            setOrCreate(ZkPaths.WATERMARKS, json.writeValueAsBytes(advanced));
-            return advanced;
-        }
+        return advance(w -> newEventId <= w.getLastHmsEventId() ? w : w.withHmsEventId(newEventId));
     }
 
-    /** Caller must hold {@link #watermarkLock}. */
-    private Watermarks readWatermarksUnlocked() throws Exception {
-        byte[] bytes;
-        try {
-            bytes = curator.getData().forPath(ZkPaths.WATERMARKS);
-        } catch (KeeperException.NoNodeException e) {
-            return Watermarks.uninitialized();
+    /** How many times an advance re-reads after another writer got there first. */
+    static final int MAX_ADVANCE_ATTEMPTS = 100;
+
+    /**
+     * One watermark advance as a ZooKeeper compare-and-set: read the record
+     * and its version, apply {@code step}, and write only if the version is
+     * still the one read ({@code setData().withVersion}); a create races the
+     * same way. When another writer — the other poller in this JVM, or another
+     * daemon's store — got there first, the write is refused with
+     * BadVersion/NodeExists and the advance starts again from what that
+     * writer left, so neither stream's progress can be overwritten by a stale
+     * read. The monitor only keeps this JVM's two pollers from spinning
+     * against each other; correctness across stores is the version check.
+     */
+    private Watermarks advance(UnaryOperator<Watermarks> step) throws Exception {
+        synchronized (watermarkLock) {
+            for (int attempt = 0; attempt < MAX_ADVANCE_ATTEMPTS; attempt++) {
+                Stat stat = new Stat();
+                Watermarks current;
+                boolean exists = true;
+                try {
+                    current = WATERMARKS.readValue(curator.getData().storingStatIn(stat).forPath(ZkPaths.WATERMARKS));
+                } catch (KeeperException.NoNodeException e) {
+                    current = Watermarks.uninitialized();
+                    exists = false;
+                }
+                Watermarks next = step.apply(current);
+                if (next == current) return current;
+                byte[] bytes = json.writeValueAsBytes(next);
+                try {
+                    if (exists) {
+                        curator.setData().withVersion(stat.getVersion()).forPath(ZkPaths.WATERMARKS, bytes);
+                    } else {
+                        curator.create().creatingParentsIfNeeded().forPath(ZkPaths.WATERMARKS, bytes);
+                    }
+                    return next;
+                } catch (KeeperException.BadVersionException | KeeperException.NodeExistsException
+                         | KeeperException.NoNodeException raced) {
+                    log.debug("watermark advance raced another writer; re-reading (attempt {})", attempt + 1);
+                    // A random, growing wait before the re-read, so two
+                    // writers in lockstep cannot keep colliding.
+                    LockSupport.parkNanos(ThreadLocalRandom.current()
+                            .nextLong(Math.min(attempt + 1, 20) * 1_000_000L));
+                }
+            }
+            throw new IllegalStateException("watermark advance lost " + MAX_ADVANCE_ATTEMPTS
+                    + " compare-and-set races in a row; another writer is advancing the same record continuously");
         }
-        return WATERMARKS.readValue(bytes);
     }
 
     // ── Phase ──────────────────────────────────────────────────────────────
