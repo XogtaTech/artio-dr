@@ -109,8 +109,9 @@ Then write to `/warehouse/**` on the primary and the objects appear under
 `primary-prod/` in the container. `--profile adls-worm` runs the same sink in
 WORM mode against a separate container and namespace: no overwrite, no delete,
 every version kept at an `@g<txId>` suffix, and every operation — including the
-deletes and renames that cannot touch an object — recorded in a hash-chained
-journal under `_journal/`. The daemon logs each journal key as it is written.
+deletes and renames that cannot touch an object — recorded in an
+HMAC-chained, sealed journal under `_journal/`, keyed by a test-only value set
+in the compose file. The daemon logs each journal key as it is written.
 
 Credentials in these files are Azurite's published development account. Real
 deployments authenticate with `authType: oauth` and a service principal, and

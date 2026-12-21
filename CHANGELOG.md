@@ -27,6 +27,22 @@ Earlier releases are described on the GitHub releases page.
     dataset used to leave `/admin/readiness`, `artio_dr_recovery_ready` and
     `readiness check` READY. `readiness check --dataset` still gates on the
     datasets named.
+- WORM journals are chained with HMAC-SHA256 under a vault-held key and end
+  with a seal line naming the object and counting its entries; the old
+  unkeyed SHA-256 chain could be recomputed by anyone who could write the
+  journal, and an empty or cut-short journal read as clean. Go daemon: the key
+  comes from `ARTIO_DR_JOURNAL_HMAC_KEY_FILE`; Java/Spark engine: from
+  `hadoop.artio.dr.sink.wormJournalHmacKey` (a `vault:` placeholder). A WORM
+  sink refuses to start without the key, with one shorter than 32 bytes, or
+  with one equal to any of the sink's own storage credentials. New
+  `artio-drd verify-journal`; `WormRestoreTool` now needs
+  `--journal-key-file` and refuses any journal that is empty, unsealed,
+  truncated, edited, reordered, renamed or sealed under another key, and a
+  journal directory with none (it used to log a broken chain and restore
+  anyway). Journals written before this change do not verify. README
+  ("WORM journal integrity") and SECURITY.md say what the key gives: tamper
+  evidence; on a plain filesystem the owner can rewrite a 0444 file, and S3
+  Object Lock in compliance mode is the tamper-proof control.
 
 ### Changed
 - One proxy rule: both daemons now follow artio-ingest's `docs/PROXY.md`

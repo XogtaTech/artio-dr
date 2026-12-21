@@ -3,7 +3,7 @@
 // Licensed under the Business Source License 1.1; see LICENSE at the repository root.
 package com.xogtatech.artio.dr.spark.sink
 
-import com.xogtatech.artio.dr.common.{CopyCompletion, CopyTask}
+import com.xogtatech.artio.dr.common.{CopyCompletion, CopyTask, WormJournalChain}
 import com.xogtatech.artio.dr.spark.SparkCopySink
 import org.apache.hadoop.conf.Configuration
 import org.slf4j.LoggerFactory
@@ -37,7 +37,9 @@ abstract class AbstractFileSystemSink(
    */
   @transient private lazy val conf: Configuration = {
     val c = new Configuration()
-    hadoopProps.foreach { case (k, v) => c.set(k, v) }
+    // The journal key is Artio's own secret, not a Hadoop property: it stays
+    // out of the Configuration every connector (and its logging) can read.
+    hadoopProps.foreach { case (k, v) => if (k != AbstractFileSystemSink.JournalKeyProp) c.set(k, v) }
     // HTTPS_PROXY/NO_PROXY onto this executor's JVM (ABFS) and the s3a and
     // gcs connectors' own options, where the sink has not set them.
     HadoopProxy.configure(c)
@@ -65,6 +67,33 @@ abstract class AbstractFileSystemSink(
   private val wormMode: Boolean =
     hadoopProps.getOrElse("artio.dr.sink.writeMode", "OVERWRITE")
       .trim.equalsIgnoreCase("WORM")
+
+  /**
+   * The key of the journal's HMAC chain (see [[WormJournalChain]]), from
+   * `hadoop.artio.dr.sink.wormJournalHmacKey` — written in the YAML as a
+   * `vault:<path>#<field>` placeholder the daemon resolves at startup, never
+   * inline. Required in WORM mode, at least 32
+   * bytes, and never the same value as any other setting of the sink: the
+   * credentials that write the journal must not also be able to re-sign it.
+   */
+  private val wormJournalKey: Array[Byte] = {
+    val raw = hadoopProps.getOrElse(AbstractFileSystemSink.JournalKeyProp, "")
+    if (wormMode) {
+      val bytes = raw.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+      try WormJournalChain.validateKey(bytes)
+      catch {
+        case e: IllegalArgumentException =>
+          throw new IllegalArgumentException(s"Sink '$name' is in WORM mode: ${e.getMessage}")
+      }
+      if (hadoopProps.exists { case (k, v) => k != AbstractFileSystemSink.JournalKeyProp && v == raw }) {
+        throw new IllegalArgumentException(s"Sink '$name': the WORM journal key " +
+          s"${AbstractFileSystemSink.JournalKeyProp} has the same value as another setting of " +
+          "this sink; it must be a separate secret, or whoever holds the storage credentials " +
+          "can also re-sign the journal")
+      }
+      bytes
+    } else Array.emptyByteArray
+  }
 
   /** Journal directory (required in WORM mode), e.g. s3a://dr-bucket/_artio_worm_journal */
   private val wormJournalDir: String =
@@ -122,30 +151,19 @@ abstract class AbstractFileSystemSink(
     // create(overwrite=false): the journal object itself is write-once —
     // a UUID name makes collision impossible, and immutable stores accept it.
     //
-    // Each line is hash-chained: entry JSON gets a "chain" field =
-    // sha256(previousChain + entryJson), seeded from the object name. A
-    // tampered/removed/reordered line breaks every chain value after it, so
-    // journal integrity is verifiable even where the operator forgot to put
-    // the journal prefix under the store's immutability policy. (The policy
-    // is still REQUIRED for real protection — the chain detects tampering,
-    // it cannot prevent whole-object deletion.)
-    val md = java.security.MessageDigest.getInstance("SHA-256")
-    var chain = objectName
+    // Each line is chained with HMAC-SHA256 under the sink's journal key and
+    // the object ends with a seal that counts the entries (WormJournalChain):
+    // an edited, removed, reordered or cut-off line fails verification, and
+    // nobody without the key can recompute the chain. The chain makes
+    // tampering evident; only the store's immutability policy prevents a
+    // whole journal object from being deleted.
+    val entries = new java.util.ArrayList[String]()
+    var e = wormJournal.poll()
+    while (e != null) { entries.add(e); e = wormJournal.poll() }
+    val body = WormJournalChain.seal(objectName, entries, wormJournalKey)
     val out = fs.create(new org.apache.hadoop.fs.Path(uri), false)
-    try {
-      var e = wormJournal.poll()
-      while (e != null) {
-        md.reset()
-        md.update(chain.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-        md.update(e.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-        chain = md.digest().map("%02x".format(_)).mkString
-        // splice the chain into the entry's trailing brace
-        val chained = e.dropRight(1) + ",\"chain\":\"" + chain + "\"}"
-        out.write(chained.getBytes(java.nio.charset.StandardCharsets.UTF_8))
-        out.write('\n')
-        e = wormJournal.poll()
-      }
-    } finally out.close()
+    try out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+    finally out.close()
     log.info(s"[$name] WORM journal flushed: $fileName")
   }
 
@@ -355,4 +373,9 @@ abstract class AbstractFileSystemSink(
       task.getTxId,
       CopyCompletion.Status.FAILED,
       kind, target, 0L, null, error, Instant.now())
+}
+
+object AbstractFileSystemSink {
+  /** The sink option (after the `hadoop.` prefix is dropped) that holds the journal key. */
+  val JournalKeyProp = "artio.dr.sink.wormJournalHmacKey"
 }

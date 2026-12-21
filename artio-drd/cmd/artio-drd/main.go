@@ -58,6 +58,8 @@ func main() {
 		os.Exit(runVerify(os.Args[2:]))
 	case "readiness":
 		os.Exit(runReadiness(os.Args[2:]))
+	case "verify-journal":
+		os.Exit(runVerifyJournal(os.Args[2:], os.Stdout, os.Stderr))
 	case "run":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -69,7 +71,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|iceberg|verify|readiness> [options]")
+	fmt.Fprintln(os.Stderr, "usage: artio-drd <run|iceberg|verify|verify-journal|readiness> [options]")
 	fmt.Fprintln(os.Stderr, "  secrets are read from NAME_FILE; -allow-env-secrets (or "+
 		secretenv.AllowEnvVar+"=1) also accepts them from the plain environment variable")
 }

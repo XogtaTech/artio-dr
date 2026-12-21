@@ -130,7 +130,10 @@ exercised against a local double. A store that declines — a non-hierarchical
 account, a credential the endpoint will not honour — latches the feature off and
 falls back to copy-then-delete, which is correct everywhere. WORM keeps every
 version at an `@g<txId>` suffix and records each operation, including the ones
-that cannot touch an object, in a hash-chained journal.
+that cannot touch an object, in a journal chained with HMAC-SHA256 under a
+vault-held key (`ARTIO_DR_JOURNAL_HMAC_KEY_FILE`) and sealed with its entry
+count; `artio-drd verify-journal` checks one (see the top-level README, "WORM
+journal integrity").
 
 The clients are hand-rolled rather than vendored, for the same reason the Thrift
 and Prometheus surfaces are: an SDK pulls a large dependency tree into a binary

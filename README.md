@@ -421,6 +421,38 @@ block size, so between zones with different keys they differ for identical
 data. The SHA-256 of each WORM object is also written to the WORM journal,
 so a restore can check what it reads.
 
+### WORM journal integrity
+
+In WORM mode the journal is the only record of a delete or a rename, so its
+lines are chained with HMAC-SHA256 and every journal object ends with a seal
+line that names the object and counts its entries. The key is a secret of its
+own, held in the vault and never one of the storage credentials the sink
+writes with: whoever can write the journal objects cannot re-sign an edit.
+
+- **Go daemon:** `ARTIO_DR_JOURNAL_HMAC_KEY_FILE` names a file (mode 0400 or
+  0600, rendered by the vault agent) holding at least 32 bytes. A WORM sink
+  does not start without it, or with a key equal to one of its storage
+  credentials.
+- **Java/Spark engine:** `hadoop.artio.dr.sink.wormJournalHmacKey` on the
+  WORM sink, written as a `vault:<path>#<field>` placeholder. Same rules,
+  checked when the config loads.
+- **Verifying:** `artio-drd verify-journal <journal.jsonl>...` (journals
+  downloaded from the store, keeping their object names) and
+  `WormRestoreTool --journal-key-file <path>` both refuse an empty journal, a
+  journal without its seal or with lines after it, an edited, inserted,
+  removed or reordered line, a journal renamed to another object, and one
+  sealed under another key. The restore tool verifies every journal before it
+  plans or restores anything, and a directory with no journals is refused.
+  Both tiers write the same format, so either verifies the other's journals.
+
+What the key does and does not give: it makes the journal tamper-evident to
+anyone who holds the key. It does not stop a writer from deleting a whole
+journal object or, on a plain filesystem target (HDFS, a POSIX mount), from
+rewriting a read-only file it owns — mode 0444 is no barrier to its owner. The
+tamper-proof control is the store's: S3 Object Lock in compliance mode (or an
+Azure immutable blob policy, a GCS locked retention policy) over both the data
+prefix and the journal prefix.
+
 The Iceberg replicator uses the same object-store clients, so its copies get
 the `checksum` comparison too. The Java/Spark tier hashes the source while
 copying and, with `-Dartio.dr.verifyAfterCopy=true` on the executors, reads

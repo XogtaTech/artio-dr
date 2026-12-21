@@ -36,8 +36,12 @@ credentials to do so. Areas of particular sensitivity:
   can redirect or rewind replication. Secured deployments should enable
   `zk.digestAuth` (digest ACLs); world-open ZK ACLs are a known limitation of
   unsecured mode.
-- **WORM journals** — the hash chain detects tampering but cannot prevent it;
-  the journal prefix must sit under the same immutability policy as the data.
+- **WORM journals** — the HMAC-SHA256 chain and seal, keyed by a vault-held
+  secret separate from the storage credentials, make tampering evident to
+  whoever holds the key; they cannot prevent it. On a plain filesystem a
+  read-only (0444) journal is still rewritable by its owner. The journal
+  prefix must sit under the same immutability policy as the data — S3 Object
+  Lock in compliance mode is the tamper-proof control.
 - **Encryption-zone posture** — key-disjoint DR requires `ezCheckPath` /
   `expectedEzKey` on HDFS sinks; without them a missing zone fails closed,
   but a *mis-keyed* one must too.

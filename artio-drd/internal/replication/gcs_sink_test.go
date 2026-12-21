@@ -118,7 +118,7 @@ func TestGCSSinkWORMLayoutMatchesTheOthers(t *testing.T) {
 	sink := &ObjectSink{
 		Store: store, Reader: reader,
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	src := "hdfs://nn:8020/w/a.dat"
@@ -151,7 +151,7 @@ func TestGCSSinkJournalVerifiesAfterRoundTrip(t *testing.T) {
 	sink := &ObjectSink{
 		Store: store, Reader: mapReader{"/w/a.dat": "v1"},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 
@@ -179,8 +179,8 @@ func TestGCSSinkJournalVerifiesAfterRoundTrip(t *testing.T) {
 	}
 	name := journalKey[strings.LastIndex(journalKey, "/")+1:]
 	lines := strings.Split(strings.TrimSpace(string(body)), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("journal has %d lines, want 3", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("journal has %d lines, want 3 entries and a seal", len(lines))
 	}
 	if err := verifyChain(name, lines); err != nil {
 		t.Fatalf("journal written to GCS does not verify: %v", err)
