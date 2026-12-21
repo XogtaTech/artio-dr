@@ -158,6 +158,12 @@ func RecordAttestation(store Store, attestation Attestation) error {
 		strings.TrimSpace(attestation.Note) == "" {
 		return errors.New("an attestation needs a dataset, who is attesting, and a note saying what was restored")
 	}
+	if attestation.At.IsZero() {
+		return errors.New("an attestation needs the time it was given")
+	}
+	if err := notFutureDated("attestation", attestation.At); err != nil {
+		return err
+	}
 	if attestation.ID == "" {
 		id, err := newID()
 		if err != nil {
@@ -196,6 +202,9 @@ func AddWaiver(store Store, waiver Waiver) (Waiver, error) {
 	}
 	if waiver.At.IsZero() {
 		return Waiver{}, errors.New("a waiver needs the time it was given")
+	}
+	if err := notFutureDated("waiver", waiver.At); err != nil {
+		return Waiver{}, err
 	}
 	if waiver.ExpiresAt == nil || !waiver.ExpiresAt.After(waiver.At) {
 		return Waiver{}, fmt.Errorf("a waiver must expire: give it a lifetime of at most %s", MaxWaiverLifetime)
@@ -269,6 +278,9 @@ func RevokeWaiver(store Store, id, by, reason string, at time.Time) error {
 // RecordReconciliation stores a dataset's latest reconciliation result,
 // giving it an ID if it has none.
 func RecordReconciliation(store Store, result Reconciliation) error {
+	if err := notFutureDated("reconciliation", result.At); err != nil {
+		return err
+	}
 	if result.ID == "" {
 		id, err := newID()
 		if err != nil {
@@ -294,6 +306,19 @@ func RecordReconciliation(store Store, result Reconciliation) error {
 		document.Datasets[result.Dataset] = record
 		return json.Marshal(document)
 	})
+}
+
+// notFutureDated refuses a record dated beyond MaxClockSkew after this
+// host's clock: read as given it would apply, or count as fresh, before the
+// time it claims.
+func notFutureDated(kind string, at time.Time) error {
+	now := time.Now()
+	if futureDated(at, now) {
+		return fmt.Errorf("the %s is dated %s, more than %s ahead of this host's clock (%s); "+
+			"a record dated in the future is refused as invalid", kind, at.UTC().Format(time.RFC3339),
+			MaxClockSkew, now.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // ValidCondition checks a waiver condition's spelling.

@@ -9,7 +9,7 @@ import (
 
 // No declared dataset is nothing judged: the verdict must not be ready.
 func TestNoDatasetsDeclaredIsNotReady(t *testing.T) {
-	report := Evaluate(nil, State{}, caughtUp, nil, t0)
+	report := evaluate(nil, State{}, caughtUp, nil, t0)
 	if report.Ready || !report.NoDatasets || len(report.Reasons) != 1 ||
 		!strings.Contains(report.Reasons[0], "no datasets declared") {
 		t.Fatalf("report = %+v", report)
@@ -38,7 +38,7 @@ func TestTablesReconciliationSkippedBlockUntilWaived(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ := LoadState(store)
-	got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger")
+	got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger")
 	if got.Ready || len(got.Blockers) != 1 || got.Blockers[0].Condition != ConditionExcluded ||
 		!strings.Contains(got.Blockers[0].Reason, "finance.acct_eu (Hive ACID table, found by the reconciliation") ||
 		!strings.Contains(got.Blockers[0].Reason, "finance.acct_us (outside the replication filter") {
@@ -50,7 +50,7 @@ func TestTablesReconciliationSkippedBlockUntilWaived(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
 		t.Fatalf("waived: %+v", got.Blockers)
 	}
 	// A later run that finds another ACID table blocks again.
@@ -59,7 +59,7 @@ func TestTablesReconciliationSkippedBlockUntilWaived(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
 		!strings.Contains(got.Blockers[0].Reason, "finance.acct_apac") {
 		t.Fatalf("a newly skipped table must block: %+v", got.Blockers)
 	}
@@ -119,7 +119,7 @@ func TestReconciliationWaiverCoversOnlyTheRunItWasGivenFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ := LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
 		t.Fatalf("the waived run should be ready: %+v", got.Blockers)
 	}
 	failed.ID = "run-2"
@@ -128,7 +128,7 @@ func TestReconciliationWaiverCoversOnlyTheRunItWasGivenFor(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
 		got.Blockers[0].Condition != ConditionReconciliation {
 		t.Fatalf("a later failing run must block again: %+v", got)
 	}
@@ -145,7 +145,7 @@ func TestAuthorizationWaiverCoversOnlyTheAttestationItWasGivenFor(t *testing.T) 
 		t.Fatal(err)
 	}
 	state, _ := LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready {
 		t.Fatalf("the waived absence should be ready: %+v", got.Blockers)
 	}
 	if err := RecordAttestation(store, Attestation{Dataset: "ledger", Status: AuthorizationNotRestored,
@@ -153,7 +153,7 @@ func TestAuthorizationWaiverCoversOnlyTheAttestationItWasGivenFor(t *testing.T) 
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(2*time.Minute)).Dataset("ledger"); got.Ready ||
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(2*time.Minute)).Dataset("ledger"); got.Ready ||
 		!strings.Contains(got.Blockers[0].Reason, "not-restored") {
 		t.Fatalf("a later attestation must be judged on its own: %+v", got)
 	}

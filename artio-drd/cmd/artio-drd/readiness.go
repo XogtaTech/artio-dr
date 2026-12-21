@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	krbclient "github.com/jcmturner/gokrb5/v8/client"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonruntime"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
@@ -28,7 +29,7 @@ func printReadinessUsage() {
 
   check      --readiness-url URL [--readiness-url URL ...] [--dataset NAME ...] [--json] [--allow-empty]
              [--token-file FILE] [--ca-file FILE] [--cert-file FILE --key-file FILE]
-             exit 0 when the active daemon's stream is caught up and every critical
+             exit 0 when the active daemon's stream is caught up and every declared
              dataset (or every --dataset named) is ready; 1 otherwise, with reasons.
              No declared dataset is NOT READY unless --allow-empty.
   reconcile  <config.yaml> [--dataset NAME ...] [--by WHO] [--settle 10s]
@@ -81,7 +82,26 @@ func runReadiness(args []string) int {
 	case "attest":
 		return withStore(dr, func(store readiness.Store) int { return runReadinessAttest(dr, store, rest[1:], os.Stdout) })
 	case "waive":
-		return withStore(dr, func(store readiness.Store) int { return runReadinessWaive(dr, store, rest[1:], os.Stdout) })
+		// The waiver is pinned to what is on record now, and that includes
+		// the tables the primary's inventory finds, so the waive command
+		// lists them exactly as the daemon does.
+		kerberos, err := daemonruntime.LoginKerberos(dr)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		if kerberos != nil {
+			defer kerberos.Destroy()
+		}
+		primary, closePrimary, err := primaryCatalog(dr, kerberos)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer closePrimary()
+		return withStore(dr, func(store readiness.Store) int {
+			return runReadinessWaive(dr, store, primary, rest[1:], os.Stdout)
+		})
 	default:
 		return withStore(dr, func(store readiness.Store) int { return runReadinessUnwaive(store, rest[1:], os.Stdout) })
 	}
@@ -110,7 +130,6 @@ func readinessDatasets(config daemonconfig.ReadinessConfig) []readiness.Dataset 
 			Name:     declared.Name,
 			Database: declared.Database,
 			Tables:   declared.Tables,
-			Critical: declared.Critical,
 			Require: readiness.Requirements{
 				Reconciliation:           declared.Require.Reconciliation,
 				ReconciliationMaxAge:     time.Duration(declared.Require.ReconciliationMaxAgeMS) * time.Millisecond,
@@ -179,6 +198,32 @@ func (c catalog) PartitionCount(ctx context.Context, database, table string) (in
 	return int64(len(names)), err
 }
 
+// metastoreClient connects to a metastore the way the metadata stream does.
+func metastoreClient(dr daemonconfig.DRConfig, endpoint string, kerberos *krbclient.Client) (*hmsthrift.Client, error) {
+	if kerberos == nil {
+		return hmsthrift.NewClient(endpoint, 30*time.Second), nil
+	}
+	if strings.TrimSpace(dr.Primary.HMSSPN) == "" {
+		return nil, errors.New(
+			"kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
+	}
+	return hmsthrift.NewKerberosClient(endpoint, 30*time.Second, kerberos, dr.Primary.HMSSPN)
+}
+
+// primaryCatalog connects to the primary metastore the readiness inventory
+// lists each dataset's tables from. Without primary.hms it returns nil, and
+// every dataset reports that its tables could not be listed.
+func primaryCatalog(dr daemonconfig.DRConfig, kerberos *krbclient.Client) (readiness.Metastore, func(), error) {
+	if strings.TrimSpace(dr.Primary.HMS) == "" {
+		return nil, func() {}, nil
+	}
+	client, err := metastoreClient(dr, dr.Primary.HMS, kerberos)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return catalog{client}, func() { _ = client.Close() }, nil
+}
+
 // buildReconciler connects to both metastores the way the metadata stream
 // does, and counts files on the clusters behind them.
 func buildReconciler(dr daemonconfig.DRConfig, clients *daemonruntime.ReconcileClients,
@@ -194,23 +239,14 @@ func buildReconciler(dr daemonconfig.DRConfig, clients *daemonruntime.ReconcileC
 		return readiness.Reconciler{}, func() {}, errors.New(
 			"reconciliation needs primary.hms and a sink with metadata.kind HMS")
 	}
-	var primary, target *hmsthrift.Client
-	if clients.Kerberos != nil {
-		if strings.TrimSpace(dr.Primary.HMSSPN) == "" {
-			return readiness.Reconciler{}, func() {}, errors.New(
-				"kerberos is configured but no metastore service principal could be derived; set artio.dr.primary.hmsSpn")
-		}
-		var err error
-		if primary, err = hmsthrift.NewKerberosClient(dr.Primary.HMS, 30*time.Second, clients.Kerberos, dr.Primary.HMSSPN); err != nil {
-			return readiness.Reconciler{}, func() {}, err
-		}
-		if target, err = hmsthrift.NewKerberosClient(drHMS, 30*time.Second, clients.Kerberos, dr.Primary.HMSSPN); err != nil {
-			_ = primary.Close()
-			return readiness.Reconciler{}, func() {}, err
-		}
-	} else {
-		primary = hmsthrift.NewClient(dr.Primary.HMS, 30*time.Second)
-		target = hmsthrift.NewClient(drHMS, 30*time.Second)
+	primary, err := metastoreClient(dr, dr.Primary.HMS, clients.Kerberos)
+	if err != nil {
+		return readiness.Reconciler{}, func() {}, err
+	}
+	target, err := metastoreClient(dr, drHMS, clients.Kerberos)
+	if err != nil {
+		_ = primary.Close()
+		return readiness.Reconciler{}, func() {}, err
 	}
 	reconciler := readiness.Reconciler{Primary: catalog{primary}, DR: catalog{target}, InScope: inScope}
 	if clients.Source != nil && clients.MetadataTarget != nil {
@@ -337,7 +373,8 @@ func runReadinessAttest(dr daemonconfig.DRConfig, store readiness.Store, args []
 	return 0
 }
 
-func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []string, out io.Writer) int {
+func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, primary readiness.Metastore,
+	args []string, out io.Writer) int {
 	flags := flag.NewFlagSet("artio-drd readiness waive", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	datasetName := flags.String("dataset", "", "declared dataset the waiver is for")
@@ -385,6 +422,9 @@ func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []s
 		fmt.Fprintln(os.Stderr, "compile path filter:", err)
 		return 2
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	state.Inventories = readiness.TakeInventories(ctx, primary, datasets, now)
+	cancel()
 	report := readiness.Evaluate(datasets, state, readiness.Stream{}, scopeOf(filter), now)
 	current := report.Datasets[0]
 	if eventType, ok := strings.CutPrefix(*condition, readiness.ConditionUnsupportedPrefix); ok {
@@ -473,13 +513,13 @@ func runReadinessUnwaive(store readiness.Store, args []string, out io.Writer) in
 
 // runReadinessCheck is the promotion gate: it asks the fleet's active daemon
 // for its report and exits 0 only when the stream is caught up and every
-// critical dataset — or every dataset named — is ready.
+// declared dataset — or every dataset named — is ready.
 func runReadinessCheck(args []string, out io.Writer) int {
 	flags := flag.NewFlagSet("artio-drd readiness check", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	var urls, names repeatedStrings
 	flags.Var(&urls, "readiness-url", "a daemon's /admin/readiness endpoint; repeat for each instance")
-	flags.Var(&names, "dataset", "gate on this dataset, critical or not; repeat for several")
+	flags.Var(&names, "dataset", "gate on this dataset only; repeat for several (default: every declared dataset)")
 	asJSON := flags.Bool("json", false, "print the active daemon's report as JSON instead of text")
 	allowEmpty := flags.Bool("allow-empty", false,
 		"accept a daemon with no declared datasets, gating on the stream alone (otherwise NOT READY)")
@@ -563,8 +603,8 @@ func fetchReadiness(client *http.Client, url string) (readiness.Report, []byte, 
 	return report, payload, nil
 }
 
-// verdict decides the gate. Named datasets replace the critical set: an
-// operator promoting one workload gates on that workload. A daemon with no
+// verdict decides the gate: every declared dataset, or only the datasets
+// named — an operator promoting one workload gates on that workload. A daemon with no
 // declared dataset is not ready unless allowEmpty, and then gates on the
 // stream alone.
 func verdict(report readiness.Report, names []string, allowEmpty bool) (bool, []string) {
@@ -612,15 +652,11 @@ func printReport(out io.Writer, report readiness.Report, names []string) {
 		if len(names) > 0 && !contains(names, dataset.Name) {
 			continue
 		}
-		kind := "non-critical"
-		if dataset.Critical {
-			kind = "critical"
-		}
 		status := "ready"
 		if !dataset.Ready {
 			status = "NOT READY"
 		}
-		fmt.Fprintf(out, "dataset %s (%s): %s\n", dataset.Name, kind, status)
+		fmt.Fprintf(out, "dataset %s: %s\n", dataset.Name, status)
 		for _, blocker := range dataset.Blockers {
 			fmt.Fprintf(out, "  blocked [%s]: %s\n    action: %s\n", blocker.Condition, blocker.Reason, blocker.Action)
 		}

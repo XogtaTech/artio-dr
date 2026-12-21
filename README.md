@@ -612,7 +612,6 @@ artio:
         - name: ledger
           database: finance
           tables: [entries, "acct_*"]  # globs; omit for the whole database
-          critical: true               # gates the overall verdict
           require:
             reconciliation: true
             reconciliationMaxAgeMs: 86400000
@@ -620,14 +619,20 @@ artio:
             toleratedEventTypes: [UPDATE_TABLE_COLUMN_STAT]
 ```
 
+Every declared dataset gates the overall verdict; there is no
+"non-critical" dataset whose blockers leave the gate READY. To promote
+without one, waive its blockers (recorded with who and why) or gate on the
+datasets you name with `readiness check --dataset`.
+
 A dataset is **ready** when nothing blocks it:
 
 | Blocker | When | How it clears |
 |---|---|---|
 | `unsupported:<EVENT_TYPE>` | an in-scope event of that type was skipped; the report gives the count and the last occurrence (event ID, object, time) | apply the change to the DR metastore and waive it; or list the type under `toleratedEventTypes` if the dataset never needs it |
-| `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out — whether a stream event or the latest reconciliation found it | bring it into scope, or waive it |
+| `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out — whether a stream event, the daemon's inventory of the primary or the latest reconciliation found it | bring it into scope, or waive it |
+| `inventory` | the dataset's tables on the primary metastore could not be listed (no `primary.hms`, or it failed), so an excluded or Hive ACID table cannot be ruled out | restore access to the primary metastore; no waiver covers it |
 | `reconciliation` | the latest reconciliation failed (always), its stored record cannot be read in the current format ("reconcile required"; no waiver covers it), or a required one is missing or older than its maximum age | fix the mismatches and reconcile again |
-| `authorization` | an attestation is required and none is recorded, the latest says `not-restored`, or it is older than its maximum age | restore the policies with Ranger's export and import, then attest |
+| `authorization` | an attestation is required and none is recorded, the latest says `not-restored` or is dated in the future, or it is older than its maximum age | restore the policies with Ranger's export and import, then attest |
 
 Each blocker comes with its action. Skipped and excluded items are written to
 ZooKeeper before the HMS checkpoint moves past them, so they survive a
@@ -656,6 +661,21 @@ existed before replication began, and so never produced an event, is still
 found and still blocks. A daemon with no dataset declared is not ready:
 nothing has been judged.
 
+**Inventory.** Each report lists every table of each dataset on the primary
+metastore (cached for a minute): globs are expanded, and a whole-database
+dataset covers every table, so each table is checked against the
+replication filter exactly as a named one is, and a Hive ACID table that
+existed before replication began blocks at the first check, not only once a
+reconciliation has run. The tables listed are in the report under
+`inventory`. `readiness waive --condition excluded` lists the primary the
+same way, so its waiver covers the tables found there.
+
+**Clock skew.** A waiver, attestation or reconciliation dated more than
+5 minutes ahead of the clock is refused as invalid when it is written; one
+already on record is named in the blocker and never counted. Read as given,
+a waiver dated ten years ahead would waive today, and an attestation dated
+ahead would satisfy any maximum age.
+
 **Authorization** is the customer's system. Artio never reads or writes
 Ranger; `attest` records what the operator states, who stated it and when.
 
@@ -679,7 +699,7 @@ artio-drd readiness waive artio-dr.yaml --dataset ledger \
 artio-drd readiness unwaive artio-dr.yaml --id <waiver-id> --by "dba" --reason "..."
 
 # The promotion gate: exit 0 only when the active daemon's stream is caught up
-# and every critical dataset (or each --dataset named) is ready. With no
+# and every declared dataset (or each --dataset named) is ready. With no
 # dataset declared it is NOT READY, unless --allow-empty gates on the stream
 # alone.
 artio-drd readiness check \
@@ -691,8 +711,8 @@ artio-drd readiness check \
 The commands that write open the daemon's ZooKeeper namespace with its
 `digestAuth` and never stand for leader election. `GET /admin/readiness`
 returns the full report, with status 200 when ready and 503 otherwise.
-Metrics: `artio_dr_recovery_ready` (stream caught up and every critical
-dataset ready), and per dataset `artio_dr_dataset_ready{dataset,critical}`,
+Metrics: `artio_dr_recovery_ready` (stream caught up and every declared
+dataset ready), and per dataset `artio_dr_dataset_ready{dataset}`,
 `artio_dr_dataset_blockers{dataset}` and
 `artio_dr_dataset_waived_blockers{dataset}`.
 

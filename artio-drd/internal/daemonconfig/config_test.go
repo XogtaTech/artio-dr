@@ -657,7 +657,6 @@ func TestLoadDecodesReadinessDatasets(t *testing.T) {
 		"        - name: ledger",
 		"          database: Finance",
 		"          tables: [entries, acct_*]",
-		"          critical: true",
 		"          require:",
 		"            reconciliation: true",
 		"            reconciliationMaxAgeMs: 86400000",
@@ -670,7 +669,7 @@ func TestLoadDecodesReadinessDatasets(t *testing.T) {
 	readiness := config.Artio.DR.Readiness
 	dataset := readiness.Datasets[0]
 	if readiness.MaxMetadataLag != 30*time.Second || readiness.ReconcileInterval != time.Hour ||
-		dataset.Database != "finance" || !dataset.Critical || !dataset.Require.Reconciliation ||
+		dataset.Database != "finance" || !dataset.Require.Reconciliation ||
 		dataset.Require.ReconciliationMaxAgeMS != 86400000 || dataset.Require.ToleratedEventTypes[0] != "UPDATE_TABLE_COLUMN_STAT" {
 		t.Fatalf("readiness = %+v", readiness)
 	}

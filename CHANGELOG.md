@@ -4,6 +4,30 @@ Earlier releases are described on the GitHub releases page.
 
 ## Unreleased
 
+### Security
+- Recovery readiness fails closed where it reported ready when DR could not
+  serve a dataset (pentest 2026-12-21, E-5):
+  - Globs are expanded. Each report lists every table of each dataset on the
+    primary metastore (cached for a minute) and checks each against the
+    replication filter exactly as a named table; a glob-only or
+    whole-database dataset used to skip the check. A dataset whose tables
+    cannot be listed (no `primary.hms`, or the listing failed) is blocked
+    under the new `inventory` condition, which no waiver covers.
+  - A Hive ACID table that existed before replication began is found by that
+    inventory at the first check; it used to stay invisible until a
+    reconciliation ran. `readiness waive --condition excluded` reads the same
+    inventory, so its waiver covers those tables.
+  - A waiver, attestation or reconciliation dated more than 5 minutes
+    (`MaxClockSkew`) ahead of the clock is refused when written and, if on
+    record, named in the blocker and never counted: a waiver dated +10 years
+    waived today, and a future-dated attestation satisfied any maximum age.
+  - Every declared dataset gates the verdict. The `critical` dataset key is
+    removed (strict config refuses it, naming it), and with it the
+    `critical` label on `artio_dr_dataset_ready`: a blocked "non-critical"
+    dataset used to leave `/admin/readiness`, `artio_dr_recovery_ready` and
+    `readiness check` READY. `readiness check --dataset` still gates on the
+    datasets named.
+
 ### Changed
 - One proxy rule: both daemons now follow artio-ingest's `docs/PROXY.md`
   and pass its test vectors, `docs/proxy-conformance.json` (129 cases),

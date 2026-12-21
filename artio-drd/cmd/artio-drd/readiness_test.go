@@ -75,12 +75,14 @@ type harness struct {
 	state   *activeState
 	events  []hmsstream.Notification
 	url     string
+	// primary is the primary metastore the readiness inventory lists.
+	primary fakeMetastore
 }
 
 func newHarness(t *testing.T, require daemonconfig.DatasetRequirements) *harness {
 	t.Helper()
 	dr := daemonconfig.DRConfig{Readiness: daemonconfig.ReadinessConfig{Datasets: []daemonconfig.DatasetConfig{
-		{Name: "ledger", Database: "finance", Critical: true, Require: require},
+		{Name: "ledger", Database: "finance", Require: require},
 	}}}
 	store := &readiness.MemoryStore{}
 	datasets := readinessDatasets(dr.Readiness)
@@ -88,7 +90,8 @@ func newHarness(t *testing.T, require daemonconfig.DatasetRequirements) *harness
 		tracker: &readiness.Tracker{Datasets: datasets, Store: store},
 		state:   &activeState{written: make(chan int64, 16)},
 	}
-	h.service = &readiness.Service{Datasets: datasets, Store: store, Stream: func() readiness.Stream {
+	h.primary = fakeMetastore{tables: map[string]int64{}, acid: map[string]bool{}}
+	h.service = &readiness.Service{Datasets: datasets, Store: store, Primary: h.primary, Stream: func() readiness.Stream {
 		marks, _ := h.state.ReadWatermarks()
 		// Caught up in every sense the stream can be: live, active, no lag.
 		return readiness.Stream{Phase: "LIVE", Role: "ACTIVE", CaughtUp: true, HMSEventID: marks.LastHMSEventID}
@@ -163,7 +166,7 @@ func (h *harness) attest(args ...string) int {
 }
 
 func (h *harness) waive(args ...string) int {
-	return runReadinessWaive(h.dr, h.store, args, io.Discard)
+	return runReadinessWaive(h.dr, h.store, h.primary, args, io.Discard)
 }
 
 // fakeMetastore holds tables as name -> partition count; nil partitions means
@@ -335,7 +338,10 @@ func TestReadyViaWaiverOfReconciliationAndAuthorization(t *testing.T) {
 	}
 }
 
-func TestCheckGatesOnANamedNonCriticalDataset(t *testing.T) {
+// Every declared dataset gates the overall verdict (pentest E-5: a blocked
+// "non-critical" dataset used to leave the gate READY). Naming datasets
+// gates on exactly those.
+func TestEveryDatasetGatesTheVerdictAndNamingNarrowsIt(t *testing.T) {
 	h := newHarness(t, daemonconfig.DatasetRequirements{})
 	h.dr.Readiness.Datasets = append(h.dr.Readiness.Datasets,
 		daemonconfig.DatasetConfig{Name: "scratch", Database: "sandbox"})
@@ -344,12 +350,14 @@ func TestCheckGatesOnANamedNonCriticalDataset(t *testing.T) {
 	h.events = append(h.events, hmsstream.Notification{EventID: 1, EventType: "CREATE_FUNCTION",
 		Database: "sandbox", MessageBody: "{}"})
 	h.replicateExisting(1)
-	// Overall: only critical datasets gate.
-	if code, out := h.check(); code != 0 {
-		t.Fatalf("a non-critical dataset blocked the overall verdict:\n%s", out)
+	if code, out := h.check(); code != 1 || !strings.Contains(out, "NOT READY: dataset scratch is not ready") {
+		t.Fatalf("a blocked dataset must block the overall verdict, got %d:\n%s", code, out)
 	}
 	if code, out := h.check("scratch"); code != 1 || !strings.Contains(out, "dataset scratch is not ready") {
 		t.Fatalf("naming the dataset must gate on it, got %d:\n%s", code, out)
+	}
+	if code, out := h.check("ledger"); code != 0 {
+		t.Fatalf("naming only the ready dataset gates on it alone, got %d:\n%s", code, out)
 	}
 }
 

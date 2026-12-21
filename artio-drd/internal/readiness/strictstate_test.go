@@ -24,7 +24,7 @@ func TestOldShapeReconciliationIsNotReadyAndNamesReconcileRequired(t *testing.T)
 		t.Fatal(err)
 	}
 	for _, require := range []Requirements{{}, {Reconciliation: true}} {
-		got, _ := Evaluate([]Dataset{ledger(require)}, state, caughtUp, nil, t0).Dataset("ledger")
+		got, _ := evaluate([]Dataset{ledger(require)}, state, caughtUp, nil, t0).Dataset("ledger")
 		if got.Ready || len(got.Blockers) != 1 || got.Blockers[0].Condition != ConditionReconciliation ||
 			!strings.Contains(got.Blockers[0].Reason, ReconcileRequired) ||
 			!strings.Contains(got.Blockers[0].Reason, `unknown field "skipped"`) {
@@ -40,14 +40,14 @@ func TestOldShapeReconciliationIsNotReadyAndNamesReconcileRequired(t *testing.T)
 func TestUnreadableReconciliationCannotBeWaived(t *testing.T) {
 	store := oldShapeStore()
 	state, _ := LoadState(store)
-	got, _ := Evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
+	got, _ := evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
 	run := RecordKey(got.Reconciliation)
 	if _, err := AddWaiver(store, Waiver{Dataset: "ledger", Condition: ConditionReconciliation, By: "lead",
 		Reason: "looks fine", At: t0, ExpiresAt: in(24 * time.Hour), ReconciliationID: &run}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
+	if got, _ := evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger"); got.Ready ||
 		len(got.Waived) != 0 {
 		t.Fatalf("an unreadable record must not be waivable: %+v", got)
 	}
@@ -77,7 +77,7 @@ func TestReconcileReplacesOnlyItsOwnUnreadableRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{ledger(Requirements{Reconciliation: true})}, state, caughtUp, nil, t0).
+	if got, _ := evaluate([]Dataset{ledger(Requirements{Reconciliation: true})}, state, caughtUp, nil, t0).
 		Dataset("ledger"); !got.Ready {
 		t.Fatalf("a fresh reconciliation should be ready: %+v", got.Blockers)
 	}
@@ -98,7 +98,7 @@ func TestStoredRecordsInAnyOtherShapeAreRefused(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		got, _ := Evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
+		got, _ := evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
 		if got.Ready || !strings.Contains(got.Blockers[0].Reason, c.want) {
 			t.Fatalf("%s: %+v", c.name, got)
 		}

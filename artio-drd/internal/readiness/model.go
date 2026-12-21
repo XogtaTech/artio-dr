@@ -28,12 +28,8 @@ type Dataset struct {
 	Database string
 	// Tables are globs on the table name (path.Match syntax). Empty means
 	// every table in the database.
-	Tables []string
-	// Critical datasets gate the overall verdict, and so the readiness
-	// command's exit status. A non-critical dataset is reported but does not
-	// stop a promotion unless it is named explicitly.
-	Critical bool
-	Require  Requirements
+	Tables  []string
+	Require Requirements
 }
 
 // Requirements are what a dataset declares it needs from the DR site. Skipped
@@ -181,6 +177,18 @@ type Attestation struct {
 	At        time.Time `json:"at"`
 }
 
+// MaxClockSkew is how far into the future a recorded time may lie and still
+// be accepted: the operator's host and the daemon's clocks may disagree by a
+// little. A waiver, attestation or reconciliation dated further ahead is
+// refused as invalid — read as given, it would waive today, or satisfy a
+// maximum age, for as long as the clock takes to catch up with it.
+const MaxClockSkew = 5 * time.Minute
+
+// futureDated reports whether at lies beyond MaxClockSkew after now.
+func futureDated(at, now time.Time) bool {
+	return at.After(now.Add(MaxClockSkew))
+}
+
 // MaxWaiverLifetime bounds a waiver: every waiver expires, at most this long
 // after it was given. A standing exception is a requirement that should be
 // changed in the dataset's declaration, not waived for ever.
@@ -232,10 +240,11 @@ type Waiver struct {
 }
 
 // Active reports whether the waiver applies at now. A waiver with no expiry,
-// or one longer than MaxWaiverLifetime, never applies: AddWaiver refuses
-// both, so such a record did not come from it.
+// one longer than MaxWaiverLifetime, or one dated beyond MaxClockSkew in the
+// future never applies: AddWaiver refuses all three, so such a record did not
+// come from it.
 func (waiver Waiver) Active(now time.Time) bool {
-	if waiver.RevokedAt != nil || waiver.ExpiresAt == nil {
+	if waiver.RevokedAt != nil || waiver.ExpiresAt == nil || futureDated(waiver.At, now) {
 		return false
 	}
 	if waiver.ExpiresAt.Sub(waiver.At) > MaxWaiverLifetime {
@@ -305,10 +314,16 @@ type Reconciliation struct {
 	Unreadable string `json:"-"`
 }
 
-// State is everything persisted that the verdict is computed from.
+// State is everything the verdict is computed from: the persisted records,
+// and the primary's table inventory taken when the report is built.
 type State struct {
 	Skipped         SkippedEvents
 	Attestations    map[string][]Attestation
 	Waivers         []Waiver
 	Reconciliations map[string]Reconciliation
+	// Inventories holds, per dataset name, the primary's tables as listed for
+	// this report. It is never persisted. A dataset with no inventory, or one
+	// whose listing failed, is not ready: its excluded and Hive ACID tables
+	// cannot be ruled out.
+	Inventories map[string]Inventory
 }

@@ -273,12 +273,22 @@ func runDaemon(ctx context.Context, args []string) int {
 	// waivers, and the latest reconciliation into a verdict per dataset.
 	datasets := readinessDatasets(dr.Readiness)
 	readinessTracker := &readiness.Tracker{Datasets: datasets, Store: state}
+	// The primary's table inventory: globs expanded and Hive ACID tables found
+	// at the first check, not only once a reconciliation has run.
+	readinessPrimary, closeReadinessPrimary, err := primaryCatalog(dr, resources.Kerberos)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "readiness inventory:", err)
+		return 2
+	}
+	defer closeReadinessPrimary()
 	readinessService := &readiness.Service{
-		Datasets: datasets,
-		Store:    state,
-		InScope:  scopeOf(filter),
-		CacheFor: 2 * time.Second,
-		Proxy:    proxyenv.Record(),
+		Datasets:     datasets,
+		Store:        state,
+		InScope:      scopeOf(filter),
+		Primary:      readinessPrimary,
+		InventoryFor: time.Minute,
+		CacheFor:     2 * time.Second,
+		Proxy:        proxyenv.Record(),
 		Stream: func() readiness.Stream {
 			return streamReadiness(&phase, state, replicationMetrics.MetadataLagSeconds(), dr.Readiness.MaxMetadataLag)
 		},
@@ -817,7 +827,7 @@ func streamReadiness(phase *atomic.Value, state *zkstate.Client, lagSeconds floa
 // an alert can fire on "caught up but not ready".
 func registerReadinessMetrics(registry *metrics.Registry, service *readiness.Service, datasets []readiness.Dataset) {
 	registry.Gauge("artio_dr_recovery_ready",
-		"1 when the stream is caught up AND every critical declared dataset is ready to serve from DR; 0 "+
+		"1 when the stream is caught up AND every declared dataset is ready to serve from DR; 0 "+
 			"otherwise. A caught-up stream alone does not make this 1. Details on /admin/readiness.",
 		func() float64 {
 			report, err := service.Report()
@@ -828,10 +838,6 @@ func registerReadinessMetrics(registry *metrics.Registry, service *readiness.Ser
 		})
 	for _, dataset := range datasets {
 		name := dataset.Name
-		critical := "false"
-		if dataset.Critical {
-			critical = "true"
-		}
 		lookup := func() (readiness.DatasetReport, bool) {
 			report, err := service.Report()
 			if err != nil {
@@ -842,7 +848,7 @@ func registerReadinessMetrics(registry *metrics.Registry, service *readiness.Ser
 		registry.LabelledGauge("artio_dr_dataset_ready",
 			"1 when the declared dataset has no unwaived blocker: no skipped or excluded change it needs, and "+
 				"its required reconciliation and authorization attestation are in place. Independent of lag.",
-			map[string]string{"dataset": name, "critical": critical},
+			map[string]string{"dataset": name},
 			func() float64 {
 				if report, ok := lookup(); ok && report.Ready {
 					return 1

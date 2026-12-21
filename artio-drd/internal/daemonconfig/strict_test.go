@@ -30,13 +30,18 @@ func TestUnknownKeysAreRefusedAndNamed(t *testing.T) {
 	}{
 		{"misspelt readiness section", baseConfig(
 			"    readines:",
-			"      datasets: [{name: ledger, database: finance, critical: true}]"), "readines"},
+			"      datasets: [{name: ledger, database: finance}]"), "readines"},
 		{"misspelt requireEncryption", strings.Replace(baseConfig(),
 			"namenode: 'hdfs://dr:8020'}", "namenode: 'hdfs://dr:8020', requireEncrytion: true}", 1), "requireEncrytion"},
 		{"unknown dataset requirement", baseConfig(
 			"    readiness:",
-			"      datasets: [{name: ledger, database: finance, critical: true, require: {reconcilation: true}}]"),
+			"      datasets: [{name: ledger, database: finance, require: {reconcilation: true}}]"),
 			"reconcilation"},
+		// Every dataset gates the verdict (pentest E-5): a dataset marked
+		// non-critical used to leave the gate READY while it was blocked.
+		{"retired critical flag", baseConfig(
+			"    readiness:",
+			"      datasets: [{name: ledger, database: finance, critical: false}]"), "critical"},
 		{"unknown top-level key", baseConfig() + "\nartio_dr: {}", "artio_dr"},
 	} {
 		_, err := Load(writeConfig(t, c.yaml))
