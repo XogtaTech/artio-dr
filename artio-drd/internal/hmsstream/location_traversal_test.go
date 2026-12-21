@@ -190,3 +190,35 @@ func TestLocationRewriteRefusesUncleanConfiguredPrefixes(t *testing.T) {
 		t.Error("an unclean source alias was accepted")
 	}
 }
+
+// An Iceberg table in the metastore names its current metadata file in the
+// table's parameters, and the rewrite treats metadata_location and
+// previous_metadata_location exactly as it treats the storage location: the
+// same unsafe spellings refuse the event, raw or JSON-escaped.
+func TestIcebergMetadataLocationParametersFollowTheSameRules(t *testing.T) {
+	rewrite, err := NewLocationRewrite("PREFIX", "hdfs://primary:8020/warehouse", "hdfs://dr:8020/mirror", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	icebergBody := func(param, location string) string {
+		return `{"tableObjJson":"{\"sd\":{\"location\":\"hdfs://primary:8020/warehouse/db.db/t\"},` +
+			`\"parameters\":{\"table_type\":\"ICEBERG\",\"` + param + `\":\"` + location + `\"}}"}`
+	}
+	for _, param := range []string{"metadata_location", "previous_metadata_location"} {
+		for _, suffix := range unsafeLocationSuffixes {
+			location := "hdfs://primary:8020/warehouse/db.db/t/metadata" + suffix
+			if out, err := rewrite.RewriteBody(icebergBody(param, location)); err == nil {
+				t.Errorf("%s %q rewritten to %s", param, location, out)
+			}
+		}
+		foreign := "hdfs://primary:8020/warehouse-evil/db.db/t/metadata/v1.metadata.json"
+		if out, err := rewrite.RewriteBody(icebergBody(param, foreign)); err != nil || !strings.Contains(out, foreign) {
+			t.Errorf("%s %q: %s, %v", param, foreign, out, err)
+		}
+		safe := "hdfs://primary:8020/warehouse/db.db/t/metadata/00001-a.metadata.json"
+		out, err := rewrite.RewriteBody(icebergBody(param, safe))
+		if err != nil || !strings.Contains(out, "hdfs://dr:8020/mirror/db.db/t/metadata/00001-a.metadata.json") {
+			t.Errorf("%s %q: %s, %v", param, safe, out, err)
+		}
+	}
+}

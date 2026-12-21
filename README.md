@@ -914,6 +914,10 @@ every spelling the metastore holds (`nn:8020` and `nameservice1`); the Go
 daemon defaults the list to `primary.namenode`'s authority. A metadata event
 whose owned location fails these checks is skipped as `unsafe-location` and
 recorded for [recovery readiness](#recovery-readiness), not replayed.
+The Iceberg replicator rewrites the locations in metadata files, manifest
+lists and manifests by the same rule; a table that names an unsafe owned
+location is skipped as `unsafe-location`, recorded in its state file, and not
+committed ([docs/ICEBERG-REPLICATION.md](docs/ICEBERG-REPLICATION.md)).
 
 ## Supported platforms
 

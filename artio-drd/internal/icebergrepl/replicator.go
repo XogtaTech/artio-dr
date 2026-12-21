@@ -20,6 +20,7 @@ import (
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/iceberg"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/safepath"
 )
 
 // Config is one replication: a source and a target, which namespaces, how
@@ -46,9 +47,29 @@ type Config struct {
 }
 
 // State is what the replicator remembers between runs: per table, the last
-// metadata location it brought the target to.
+// metadata location it brought the target to, and the metadata it refused.
 type State struct {
 	Tables map[string]TableState `json:"tables"`
+	// Refused is each table whose current metadata names a location that
+	// would step outside the replica (SkipUnsafeLocation). The table is not
+	// replayed from that metadata, and not retried until its pointer moves.
+	Refused map[string]Refusal `json:"refused,omitempty"`
+}
+
+// SkipUnsafeLocation is the reason a table is skipped when a location the
+// rewrite owns carries a path that would step outside the target: a dot
+// segment, an empty segment, a separator or backslash inside a segment,
+// percent-encoded traversal or double encoding — in the metadata file, a
+// manifest list or a manifest. The same rule, and the same name, as the
+// metastore stream's.
+const SkipUnsafeLocation = "unsafe-location"
+
+// Refusal records a table skipped as SkipUnsafeLocation.
+type Refusal struct {
+	Reason           string    `json:"reason"`
+	MetadataLocation string    `json:"metadataLocation"`
+	Detail           string    `json:"detail"`
+	At               time.Time `json:"at"`
 }
 
 // TableState is one table's position.
@@ -75,9 +96,6 @@ type Replicator struct {
 	Target   TargetCatalog
 	SrcStore Store
 	DstStore Store
-	// dstPrefix is where everything outside a table's own directory lands on
-	// the target; a table adds its own map in front of it.
-	dstPrefix string
 
 	state   State
 	stateMu sync.Mutex
@@ -91,7 +109,12 @@ type Outcome struct {
 	FilesCopied      int
 	BytesCopied      int64
 	Registered       bool
-	Err              error
+	// Skipped is SkipUnsafeLocation when the table was refused: nothing of
+	// it was committed to the target catalog. Err is nil then; Detail says
+	// which location and why.
+	Skipped string
+	Detail  string
+	Err     error
 }
 
 // openCatalog builds one side's catalog. The kinds are the servers the
@@ -136,18 +159,24 @@ func New(cfg Config) (*Replicator, error) {
 		return nil, fmt.Errorf("target catalog: %w", err)
 	}
 	r.Target = dst
-	r.dstPrefix = cfg.Target.Store.Scheme() + "://" + cfg.Target.Store.Bucket + "/"
-	if p := strings.Trim(cfg.Target.Store.Prefix, "/"); p != "" {
-		r.dstPrefix += p + "/"
-	}
 	if err := r.loadState(); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
+// dstPrefix is where everything outside a table's own directory lands on the
+// target; a table adds its own map in front of it.
+func (r *Replicator) dstPrefix() string {
+	prefix := r.Config.Target.Store.Scheme() + "://" + r.Config.Target.Store.Bucket + "/"
+	if p := strings.Trim(r.Config.Target.Store.Prefix, "/"); p != "" {
+		prefix += p + "/"
+	}
+	return prefix
+}
+
 func (r *Replicator) loadState() error {
-	r.state = State{Tables: map[string]TableState{}}
+	r.state = State{Tables: map[string]TableState{}, Refused: map[string]Refusal{}}
 	if r.Config.StateFile == "" {
 		return nil
 	}
@@ -158,7 +187,16 @@ func (r *Replicator) loadState() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(raw, &r.state)
+	if err := json.Unmarshal(raw, &r.state); err != nil {
+		return err
+	}
+	if r.state.Tables == nil {
+		r.state.Tables = map[string]TableState{}
+	}
+	if r.state.Refused == nil {
+		r.state.Refused = map[string]Refusal{}
+	}
+	return nil
 }
 
 func (r *Replicator) saveState() error {
@@ -175,7 +213,10 @@ func (r *Replicator) saveState() error {
 	return os.Rename(tmp, r.Config.StateFile)
 }
 
-// keyOf splits a location into bucket and key.
+// keyOf splits a location into bucket and key. The key is checked segment by
+// segment (safepath) and never cleaned: a location that would reach another
+// key than the one it spells — "a/../b", "a//b", "%2e%2e" — is refused, on
+// the source as on the target.
 func keyOf(location string) (string, string, error) {
 	i := strings.Index(location, "://")
 	if i < 0 {
@@ -186,7 +227,11 @@ func keyOf(location string) (string, string, error) {
 	if slash < 0 {
 		return rest, "", nil
 	}
-	return rest[:slash], rest[slash+1:], nil
+	key := rest[slash+1:]
+	if _, err := safepath.Segments("/"+key, false); err != nil {
+		return "", "", &iceberg.UnsafeLocation{Location: location, Err: safepath.Relabel(err, location)}
+	}
+	return rest[:slash], key, nil
 }
 
 func (s *sourceSide) key(location string) (string, error) {
@@ -201,7 +246,10 @@ func (s *sourceSide) key(location string) (string, error) {
 }
 
 func (rep *replica) key(location string) (string, error) {
-	target := rep.rw.Apply(location)
+	target, err := rep.rw.Apply(location)
+	if err != nil {
+		return "", err
+	}
 	bucket, key, err := keyOf(target)
 	if err != nil {
 		return "", err
@@ -258,7 +306,7 @@ func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica
 	counted := &countingReader{r: body}
 	if !stamping {
 		if _, err := rep.store.PutStream(ctx, to, counted, ""); err != nil {
-			return 0, 0, false, fmt.Errorf("write %s: %w", rep.rw.Apply(location), err)
+			return 0, 0, false, fmt.Errorf("write %s (from %s): %w", to, location, err)
 		}
 		return counted.n, 0, true, nil
 	}
@@ -285,7 +333,7 @@ func (r *Replicator) copyFile(ctx context.Context, src *sourceSide, rep *replica
 		return 0, 0, false, fmt.Errorf("stamp %s with the replica's field ids: %w", location, stamped.err)
 	}
 	if perr != nil {
-		return 0, 0, false, fmt.Errorf("write %s: %w", rep.rw.Apply(location), perr)
+		return 0, 0, false, fmt.Errorf("write %s (from %s): %w", to, location, perr)
 	}
 	return counted.n, stamped.n, true, nil
 }
@@ -363,13 +411,15 @@ func (r *Replicator) rewriteAvro(ctx context.Context, src *sourceSide, rep *repl
 	if n := g.RepairStringBounds(rep.stringColumns); n > 0 {
 		r.Log.Printf("%s: %d string bound(s) were not valid UTF-8 and were cut back to a whole character", location, n)
 	}
-	g.RewriteStrings(rep.rw)
+	if err := g.RewriteStrings(rep.rw); err != nil {
+		return nil, fmt.Errorf("%s: %w", location, err)
+	}
 	out, err := g.WriteAvro()
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", location, err)
 	}
 	if err := rep.store.Put(ctx, to, out, "avro/binary"); err != nil {
-		return nil, fmt.Errorf("write %s: %w", rep.rw.Apply(location), err)
+		return nil, fmt.Errorf("write %s (from %s): %w", to, location, err)
 	}
 	return f, nil
 }
@@ -493,7 +543,11 @@ func (r *Replicator) snapshotDataFile(ctx context.Context, src *sourceSide, rep 
 		}
 		for _, df := range manifest.DataFiles() {
 			if df.Content == 0 && df.Status != 2 {
-				rep.lastDataFile = rep.rw.Apply(df.Path)
+				target, err := rep.rw.Apply(df.Path)
+				if err != nil {
+					return "", err
+				}
+				rep.lastDataFile = target
 				return rep.lastDataFile, nil
 			}
 		}
@@ -665,7 +719,10 @@ func (r *Replicator) replicaOf(ctx context.Context, from *sourceSide, namespace,
 	tableDir := r.Config.Target.Catalog.TableDir(namespace, table)
 	rep.rw = iceberg.Rewrites{
 		{From: srcLoc + "/", To: tableDir + "/"},
-		{From: from.prefix(), To: r.dstPrefix},
+		{From: from.prefix(), To: r.dstPrefix()},
+	}
+	if err := rep.rw.Validate(); err != nil {
+		return nil, err
 	}
 	meta, err := r.loadTarget(ctx, rep, namespace, table)
 	if err != nil {
@@ -699,6 +756,9 @@ func (r *Replicator) placedReplica(from *sourceSide, srcMeta *iceberg.TableMetad
 	rep.rw = iceberg.Rewrites{
 		{From: srcLoc + "/metadata/", To: p.MetadataDir + "/"},
 		{From: from.prefix(), To: p.DataDir + "/"},
+	}
+	if err := rep.rw.Validate(); err != nil {
+		return nil, err
 	}
 	// The manifests this replica is given are read by the catalog itself, and
 	// a string bound left invalid by whoever wrote the source is refused
@@ -766,7 +826,31 @@ func (r *Replicator) loadTarget(ctx context.Context, rep *replica, namespace, ta
 
 // ReplicateTable brings one table's replica to the source's current
 // snapshot: every snapshot the replica lacks, in order, then the catalog.
+//
+// A table whose metadata, manifest lists or manifests name an owned location
+// that is unsafe is refused: it is skipped as SkipUnsafeLocation, never
+// committed with that location, recorded in the state file, and not retried
+// until its metadata pointer moves — the same metadata would be refused again.
 func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metadataLocation string) Outcome {
+	out := r.replicateTable(ctx, namespace, table, metadataLocation)
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if out.Err != nil && iceberg.IsUnsafeLocation(out.Err) {
+		out.Skipped, out.Detail, out.Err = SkipUnsafeLocation, out.Err.Error(), nil
+		if r.state.Refused == nil {
+			r.state.Refused = map[string]Refusal{}
+		}
+		r.state.Refused[out.Table] = Refusal{Reason: SkipUnsafeLocation, MetadataLocation: metadataLocation,
+			Detail: out.Detail, At: time.Now().UTC()}
+		return out
+	}
+	if out.Err == nil {
+		delete(r.state.Refused, out.Table)
+	}
+	return out
+}
+
+func (r *Replicator) replicateTable(ctx context.Context, namespace, table, metadataLocation string) Outcome {
 	out := Outcome{Table: namespace + "." + table}
 	src, err := r.sourceOf(ctx, namespace, table)
 	if err != nil {
@@ -800,6 +884,12 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 	tns := r.targetNamespace(namespace)
 	rep, err := r.replicaOf(ctx, src, tns, table, meta)
 	if err != nil {
+		out.Err = err
+		return out
+	}
+	// Every location the metadata file names is checked before anything is
+	// copied, so a table refused for one of them lands nothing at all.
+	if _, err := rep.rw.RewriteJSON(plain); err != nil {
 		out.Err = err
 		return out
 	}
@@ -847,7 +937,12 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 	if ok, _ := rep.store.Exists(ctx, dst); !ok {
 		// The source's storage-location properties describe the source's
 		// storage; the replica's files are where this run put them.
-		body, perr := iceberg.WithoutProperties(rep.rw.RewriteJSON(plain), dataPathProp, metadataPathProp)
+		rewritten, perr := rep.rw.RewriteJSON(plain)
+		if perr != nil {
+			out.Err = fmt.Errorf("write metadata: %w", perr)
+			return out
+		}
+		body, perr := iceberg.WithoutProperties(rewritten, dataPathProp, metadataPathProp)
 		if perr != nil {
 			out.Err = fmt.Errorf("write metadata: %w", perr)
 			return out
@@ -878,7 +973,12 @@ func (r *Replicator) ReplicateTable(ctx context.Context, namespace, table, metad
 		}
 	}
 	tableDir := r.Config.Target.Catalog.TableDir(tns, table)
-	if err := r.Target.Commit(ctx, tns, table, meta, pending, rep.rw, rep.rw.Apply(metadataLocation), tableDir, rep.isNew); err != nil {
+	target, err := rep.rw.Apply(metadataLocation)
+	if err != nil {
+		out.Err = err
+		return out
+	}
+	if err := r.Target.Commit(ctx, tns, table, meta, pending, rep.rw, target, tableDir, rep.isNew); err != nil {
 		out.Err = fmt.Errorf("commit: %w", err)
 		return out
 	}
@@ -928,9 +1028,16 @@ func (r *Replicator) Once(ctx context.Context) ([]Outcome, error) {
 			outcomes = append(outcomes, Outcome{Table: name})
 			continue // the pointer has not moved
 		}
+		if refused, ok := r.state.Refused[name]; ok && refused.MetadataLocation == t.MetadataLocation {
+			outcomes = append(outcomes, Outcome{Table: name, Skipped: refused.Reason, Detail: refused.Detail})
+			continue // refused, and the metadata that was refused has not moved
+		}
 		started := time.Now()
 		o := r.ReplicateTable(ctx, t.Namespace, t.Name, t.MetadataLocation)
-		if o.Err != nil {
+		if o.Skipped != "" {
+			r.Log.Printf("WARNING %s is not replicated: %s. The replica keeps its last good snapshot; "+
+				"this is recorded as %s in the state file.", o.Table, o.Detail, o.Skipped)
+		} else if o.Err != nil {
 			r.Log.Printf("%s: %v", o.Table, o.Err)
 		} else {
 			r.Log.Printf("%s: %d snapshot(s) applied, %d file(s) %s copied%s in %s", o.Table, o.SnapshotsApplied, o.FilesCopied, humanBytes(o.BytesCopied), map[bool]string{true: ", registered", false: ""}[o.Registered], time.Since(started).Round(time.Second))

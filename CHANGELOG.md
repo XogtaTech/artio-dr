@@ -52,6 +52,27 @@ Earlier releases are described on the GitHub releases page.
   artio-ingest's, now 153 cases, which both pass. A JVM given its own
   `-Dhttps.proxyHost` keeps the JDK's selector, whose `http.nonProxyHosts`
   patterns cannot list these forms.
+- Iceberg location rewrite uses the same segment rule (pentest 2026-12-21,
+  E-4, continued). `artio-drd iceberg` matched location prefixes with a
+  plain prefix test and rewrote metadata JSON by text replacement: a
+  metadata file, manifest list or manifest naming
+  `…/metadata/../../../../etc/passwd` or `%2e%2e` was written to that key on
+  the target and committed, a JSON-escaped location (`\/..\/`,
+  `\u002e\u002e`) slipped past the match, and a source prefix matched
+  inside another string (`copy-of=s3://src/…`). Now `Rewrites.Apply`,
+  `RewriteJSON` and the manifest rewrite match only whole locations, at a
+  segment boundary, with exact scheme and authority (`warehouse-evil` is no
+  longer `mirror-evil`), longest prefix first; the path after the prefix is
+  checked by `internal/safepath`; `RewriteJSON` decodes each string before
+  matching and leaves unowned strings byte for byte; object keys on both
+  sides are checked the same way. A table naming an unsafe owned location is
+  skipped as `unsafe-location`: checked before any copy for the metadata
+  file, nothing committed, logged, recorded under `refused` in the state
+  file, and not retried until its metadata pointer moves. Rewrite prefixes
+  (configured or answered by a placing catalog) are validated. The Java
+  engine has no Iceberg rewrite of its own; tests in both engines now show
+  `metadata_location`/`previous_metadata_location` in metastore events
+  follow the metastore rule.
 - Recovery readiness fails closed where it reported ready when DR could not
   serve a dataset (pentest 2026-12-21, E-5):
   - Globs are expanded. Each report lists every table of each dataset on the

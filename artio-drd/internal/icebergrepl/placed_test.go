@@ -261,7 +261,7 @@ func TestPlacedReplicaSendsMetadataAndDataToDifferentDirectories(t *testing.T) {
 		{"s3://lake/artio_demo.db/branch/data/00000-0-a.parquet",
 			"abfss://uc@acct.dfs.core.windows.net/ws/tables/t1/data/artio_demo.db/branch/data/00000-0-a.parquet"},
 	} {
-		if got := rep.rw.Apply(tc.from); got != tc.want {
+		if got, err := rep.rw.Apply(tc.from); err != nil || got != tc.want {
 			t.Fatalf("%s\n  became %s\n  want   %s", tc.from, got, tc.want)
 		}
 	}
