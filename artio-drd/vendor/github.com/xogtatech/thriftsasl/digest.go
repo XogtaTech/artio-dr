@@ -2,10 +2,11 @@ package thriftsasl
 
 import (
 	"crypto/hmac"
-	"crypto/md5"
+	"crypto/md5" // #nosec G501 -- this file implements DIGEST-MD5 SASL (RFC 2831), the only mechanism for Hadoop delegation tokens; the RFC fixes MD5
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -182,7 +183,7 @@ func (d *digestState) digest(initial bool) string {
 }
 
 func md5sum(s string) []byte {
-	sum := md5.Sum([]byte(s))
+	sum := md5.Sum([]byte(s)) // #nosec G401 -- RFC 2831 section 2.1.2.1 defines H() as MD5; the response the server checks must use it // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- same reason
 	return sum[:]
 }
 
@@ -216,9 +217,9 @@ func digestQopMask(values []string) byte {
 // digestIntegrityKeys derives the per-direction signing keys, RFC 2831 §2.3.
 func digestIntegrityKeys(a1 string) (clientToServer, serverToClient []byte) {
 	base := md5sum(a1)
-	kic := md5.Sum(append(append([]byte{}, base...),
+	kic := md5.Sum(append(append([]byte{}, base...), // #nosec G401 -- RFC 2831 section 2.3 defines Kic as MD5(H(A1) + the client-to-server magic constant) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- same reason
 		[]byte("Digest session key to client-to-server signing key magic constant")...))
-	kis := md5.Sum(append(append([]byte{}, base...),
+	kis := md5.Sum(append(append([]byte{}, base...), // #nosec G401 -- RFC 2831 section 2.3 defines Kis as MD5(H(A1) + the server-to-client magic constant) // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- same reason
 		[]byte("Digest session key to server-to-client signing key magic constant")...))
 	return kic[:], kis[:]
 }
@@ -227,10 +228,7 @@ func digestIntegrityKeys(a1 string) (clientToServer, serverToClient []byte) {
 func digestMAC(key []byte, seq uint32, message []byte) []byte {
 	mac := hmac.New(md5.New, key)
 	var seqBytes [4]byte
-	seqBytes[0] = byte(seq >> 24)
-	seqBytes[1] = byte(seq >> 16)
-	seqBytes[2] = byte(seq >> 8)
-	seqBytes[3] = byte(seq)
+	binary.BigEndian.PutUint32(seqBytes[:], seq)
 	mac.Write(seqBytes[:])
 	mac.Write(message)
 	return mac.Sum(nil)[:10]

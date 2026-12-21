@@ -18,7 +18,7 @@ hand-scheduled `distcp`.
 
 ## Status
 
-The current release is v1.4.0 ([CHANGELOG.md](CHANGELOG.md)).
+The current release is v1.5.0 ([CHANGELOG.md](CHANGELOG.md)).
 
 **Early access.** Not yet a population of production deployments. Run it
 alongside your existing DR path before you rely on it as the only one.
