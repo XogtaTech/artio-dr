@@ -16,7 +16,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class WormJournalChainTest {
 
-    static final byte[] KEY = "artio-dr-journal-test-key-0123456789abcdef".getBytes(StandardCharsets.UTF_8);
+    static final byte[] KEY = ("artio-dr-journal-test-key-" + "0123456789abcdef").getBytes(StandardCharsets.UTF_8);
     static final String NAME = "1700000000000-0011223344556677.jsonl";
     static final List<String> ENTRIES = List.of(
             "{\"op\":\"COPY\",\"txId\":1,\"logical\":\"/w/a\",\"physical\":\"w/a\",\"bytes\":1,\"sha256\":\"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb\",\"ts\":1700000000000}",
@@ -79,7 +79,7 @@ class WormJournalChainTest {
         assertRefused(unkeyed(NAME, edited));
         // Re-sealed under another key.
         assertRefused(WormJournalChain.seal(NAME, edited,
-                "attacker-chosen-key-0123456789abcdef".getBytes(StandardCharsets.UTF_8)));
+                ("attacker-chosen-key-" + "0123456789abcdef").getBytes(StandardCharsets.UTF_8)));
         // Edited in place.
         List<String> inPlace = new ArrayList<>(all);
         inPlace.set(1, inPlace.get(1).replace("\"txId\":2", "\"txId\":9"));

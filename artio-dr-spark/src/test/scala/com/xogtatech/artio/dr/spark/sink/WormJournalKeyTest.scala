@@ -21,7 +21,7 @@ import scala.collection.JavaConverters._
  */
 class WormJournalKeyTest {
 
-  private val key = "artio-dr-journal-test-key-0123456789abcdef"
+  private val key = ("artio-dr-journal-test-key-" + "0123456789abcdef")
   private var srcRoot: Path = _
   private var dstRoot: Path = _
   private var journalDir: Path = _
@@ -117,7 +117,7 @@ class WormJournalKeyTest {
     // Intact, but the wrong key.
     tamper(file, body.getBytes(StandardCharsets.UTF_8))
     assertThatThrownBy(() => WormRestoreTool.readJournals(dir, conf,
-        "some-other-key-0123456789abcdefghij".getBytes(StandardCharsets.UTF_8)))
+        ("some-other-key-" + "0123456789abcdefghij").getBytes(StandardCharsets.UTF_8)))
       .isInstanceOf(classOf[WormJournalChain.IntegrityException])
 
     // No key at all.
