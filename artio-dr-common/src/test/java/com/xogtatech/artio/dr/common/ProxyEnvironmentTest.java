@@ -30,13 +30,13 @@ class ProxyEnvironmentTest {
                 .containsEntry("https.proxyPort", "3128");
         List<String> hosts = List.of(m.properties().get("http.nonProxyHosts").split("\\|"));
         // NO_PROXY in the JDK's pattern language...
-        assertThat(hosts).contains("*.corp.example", "corp.example", "vault.local", "*.vault.local", "10.*");
+        assertThat(hosts).contains("*.corp.example", "10.*").doesNotContain("corp.example");
         // ...after what is always direct: loopback, link-local, metadata, the in-cluster API.
         assertThat(hosts).contains("localhost", "127.*", "[::1]", "169.254.*", "metadata.google.internal",
                 "[fd00:ec2::254]", "10.96.0.1");
         assertThat(m.properties().values()).noneMatch(v -> v.contains("pa55word"));
         assertThat(m.summary()).hasValueSatisfying(s -> assertThat(s)
-                .contains("http://***@proxy.corp:3128", "NO_PROXY=.corp.example", "chooses the address",
+                .contains("http://REDACTED@proxy.corp:3128", "NO_PROXY=.corp.example", "chooses the address",
                         "verified against the destination")
                 .doesNotContain("pa55word").doesNotContain("ops:"));
         assertThat(m.proxy()).hasValueSatisfying(p -> assertThat(p.hostPort()).isEqualTo("proxy.corp:3128"));
@@ -79,18 +79,50 @@ class ProxyEnvironmentTest {
     }
 
     @Test
-    void bypassedFollowsNoProxyAndKeepsHostLocalDestinationsDirect() {
-        String noProxy = ".internal.corp,minio.corp:9000,10.0.0.0/8";
-        assertThat(ProxyEnvironment.bypassed("a.internal.corp", noProxy, null)).isTrue();
-        assertThat(ProxyEnvironment.bypassed("minio.corp", noProxy, null)).isTrue();
-        assertThat(ProxyEnvironment.bypassed("10.20.30.40", noProxy, null)).isTrue();
-        assertThat(ProxyEnvironment.bypassed("s3.amazonaws.com", noProxy, null)).isFalse();
-        assertThat(ProxyEnvironment.bypassed("11.0.0.1", noProxy, null)).isFalse();
-        for (String host : List.of("169.254.169.254", "169.254.170.2", "metadata.google.internal", "127.0.0.1",
-                "localhost", "[::1]", "fd00:ec2::254", "10.96.0.1")) {
-            assertThat(ProxyEnvironment.bypassed(host, "", "10.96.0.1")).as(host).isTrue();
+    void theRuleKeepsNoProxyAndHostLocalDestinationsDirectWithPortsHonoured() {
+        ProxyEnvironment.Config c = ProxyEnvironment.load(Map.of(
+                "HTTPS_PROXY", "http://proxy.corp:3128",
+                "NO_PROXY", ".internal.corp,minio.corp:9000,10.0.0.0/8",
+                "KUBERNETES_SERVICE_HOST", "10.96.0.1")::get);
+        assertThat(c.proxyFor("https://a.internal.corp/")).isEmpty();
+        // .name is subdomains only: the bare name still goes to the proxy.
+        assertThat(c.proxyFor("https://internal.corp/")).isPresent();
+        assertThat(c.proxyFor("https://minio.corp:9000/")).isEmpty();
+        // The port is honoured: the same host on another port is proxied.
+        assertThat(c.proxyFor("https://minio.corp/")).isPresent();
+        assertThat(c.proxyFor("https://10.20.30.40/")).isEmpty();
+        assertThat(c.proxyFor("https://s3.amazonaws.com/")).isPresent();
+        assertThat(c.proxyFor("https://11.0.0.1/")).isPresent();
+        for (String url : List.of("http://169.254.169.254/", "http://169.254.170.2/", "http://metadata.google.internal/",
+                "https://127.0.0.1/", "https://localhost/", "https://[::1]/", "http://[fd00:ec2::254]/",
+                "http://[fd00:ec2::23]/", "https://10.96.0.1/", "https://kubernetes.default.svc/")) {
+            assertThat(c.proxyFor(url)).as(url).isEmpty();
         }
-        assertThat(ProxyEnvironment.bypassed("storage.googleapis.com", "*", null)).isTrue();
+    }
+
+    @Test
+    void theSelectorIsInstalledUnlessAnExplicitProxyPropertyWins() {
+        assertThat(plan(Map.of("HTTPS_PROXY", "proxy.corp:3128"), Map.of()).selector()).isTrue();
+        assertThat(plan(Map.of("HTTPS_PROXY", "proxy.corp:3128"), Map.of("https.proxyHost", "other.corp")).selector())
+                .isFalse();
+        assertThat(plan(Map.of(), Map.of()).selector()).isFalse();
+        ProxyEnvironment.Mapping both = plan(Map.of("HTTPS_PROXY", "proxy.corp:3128",
+                "HTTP_PROXY", "http://plain.corp:8080"), Map.of());
+        assertThat(both.properties()).containsEntry("http.proxyHost", "plain.corp")
+                .containsEntry("http.proxyPort", "8080").containsEntry("https.proxyPort", "3128");
+        assertThat(both.record()).hasValue("https:http://proxy.corp:3128 http:http://plain.corp:8080");
+        Map<String, String> conf = new HashMap<>();
+        assertThat(ProxyEnvironment.sparkExecutorConf(both, conf::get))
+                .containsEntry("spark.executorEnv.HTTP_PROXY", "http://plain.corp:8080");
+    }
+
+    @Test
+    void entriesTheJdkPatternsCannotSayAreLeftOutAndWarned() {
+        ProxyEnvironment.Mapping m = plan(Map.of("HTTPS_PROXY", "proxy.corp:3128",
+                "NO_PROXY", "api.corp:8443,10.1.0.0/12,2001:db8::/32,.sub.corp"), Map.of());
+        List<String> hosts = List.of(m.properties().get("http.nonProxyHosts").split("\\|"));
+        assertThat(hosts).contains("*.sub.corp").doesNotContain("sub.corp", "api.corp", "*.api.corp");
+        assertThat(m.warnings()).hasSize(3);
     }
 
     @Test

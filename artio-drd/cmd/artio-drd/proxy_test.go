@@ -12,8 +12,9 @@ import (
 )
 
 // The verify evidence records the proxy the checks went through, as
-// host:port, and never its credentials. The health endpoints here are on
-// loopback, which is reached directly whatever HTTPS_PROXY says.
+// scheme://host:port with any credentials replaced by REDACTED. The health
+// endpoints here are on loopback, which is reached directly whatever
+// HTTPS_PROXY says.
 func TestVerifyEvidenceRecordsTheProxy(t *testing.T) {
 	settings, err := proxyenv.FromEnv(func(k string) string {
 		if k == "HTTPS_PROXY" {
@@ -48,7 +49,7 @@ func TestVerifyEvidenceRecordsTheProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), `"proxy": "proxy.invalid:3128"`) || strings.Contains(string(raw), "pa55word") {
+	if !strings.Contains(string(raw), `"proxy": "http://REDACTED@proxy.invalid:3128"`) || strings.Contains(string(raw), "pa55word") {
 		t.Fatalf("evidence:\n%s", raw)
 	}
 }

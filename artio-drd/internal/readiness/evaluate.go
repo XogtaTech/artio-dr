@@ -105,8 +105,10 @@ type Report struct {
 	Reasons    []string        `json:"reasons,omitempty"`
 	Stream     Stream          `json:"stream"`
 	Datasets   []DatasetReport `json:"datasets"`
-	// Proxy is the HTTPS proxy the daemon's HTTP clients go through, as
-	// host:port (never its credentials), or null for direct connections.
+	// Proxy is the proxy the daemon's HTTP clients go through, as
+	// scheme://host:port with any credentials replaced by REDACTED
+	// ("https:<a> http:<b>" when HTTPS_PROXY and HTTP_PROXY differ), or
+	// null for direct connections.
 	// The proxy chooses the address each proxied connection reaches; TLS is
 	// still verified against the destination.
 	Proxy *string `json:"proxy"`

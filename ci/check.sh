@@ -17,6 +17,25 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
+echo "== shared proxy rule"
+# docs/proxy-conformance.json is a copy of artio-ingest's, the proxy rule
+# (artio-ingest docs/PROXY.md) as test vectors. The Go proxy (internal/proxyenv)
+# and the JVM's (artio-dr-common ProxyEnvironment) test against the copy, so
+# it must equal artio-ingest's or the copies drift apart. An unreachable or
+# missing upstream file fails the check: it is never a pass.
+vectors_ref=${ARTIO_INGEST_PROXY_VECTORS_REF:-main}
+upstream=$(mktemp)
+if ! curl -fsSL --retry 3 --retry-delay 5 -o "$upstream" \
+	"https://raw.githubusercontent.com/XogtaTech/artio-ingest/$vectors_ref/docs/proxy-conformance.json"; then
+	echo "could not read artio-ingest's docs/proxy-conformance.json at $vectors_ref; the shared proxy rule was not checked" >&2
+	exit 1
+fi
+diff -u "$upstream" docs/proxy-conformance.json || {
+	echo "docs/proxy-conformance.json differs from artio-ingest's at $vectors_ref; copy it and make internal/proxyenv and ProxyEnvironment pass it" >&2
+	exit 1
+}
+rm -f "$upstream"
+
 # Every module in the repository, found rather than listed, so a module added
 # without being named here is still gated. Vendored trees and leftover
 # worktrees are not ours to check.

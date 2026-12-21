@@ -28,8 +28,9 @@ type Result struct {
 	Healthy   bool          `json:"healthy"`
 	Reason    string        `json:"reason"`
 	Checks    []ProbeResult `json:"checks"`
-	// Proxy is the HTTPS proxy the checks went through, as host:port (never
-	// its credentials), or null for direct connections.
+	// Proxy is the proxy the checks went through, as scheme://host:port
+	// with any credentials replaced by REDACTED, or null for direct
+	// connections.
 	Proxy *string `json:"proxy"`
 }
 
