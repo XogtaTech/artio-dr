@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/safepath"
 	"gopkg.in/yaml.v3"
 )
 
@@ -606,6 +607,14 @@ func (config *Config) applyDefaults() {
 					metadata.TargetPrefix = dr.Sinks[index].Copy.NameNode
 				}
 			}
+			// RELATIVE strips only the authorities it is told are the
+			// primary's, compared exactly. Unset, that is the primary
+			// NameNode's own authority — never "any authority".
+			if strings.EqualFold(strings.TrimSpace(metadata.LocationMode), "RELATIVE") && len(metadata.StripAuthorities) == 0 {
+				if _, authority, _, qualified := safepath.SplitQualified(dr.Primary.NameNode); qualified && authority != "" {
+					metadata.StripAuthorities = []string{authority}
+				}
+			}
 		}
 	}
 	if dr.Kerberos.Principal != "" && dr.Kerberos.Krb5Conf == "" {
@@ -736,6 +745,9 @@ func (config Config) Validate() error {
 		default:
 			return fmt.Errorf("%s.copy.kind must be HDFS, S3, S3COMPAT, GCS or ADLS", prefix)
 		}
+		if err := validateSinkPaths(prefix, sink.Copy); err != nil {
+			return err
+		}
 		if sink.Copy.IsObjectStore() {
 			// Bucket and WORM-journal requirements are checked in validate().
 			continue
@@ -778,6 +790,11 @@ func (config Config) Validate() error {
 			if locationMode == "PREFIX" && (sink.Metadata.SourcePrefix == "" || sink.Metadata.TargetPrefix == "") {
 				return fmt.Errorf("%s.metadata PREFIX mode requires sourcePrefix and targetPrefix", prefix)
 			}
+			if locationMode == "RELATIVE" && len(sink.Metadata.StripAuthorities) == 0 {
+				return fmt.Errorf("%s.metadata RELATIVE mode requires stripAuthorities (the primary's "+
+					"authorities exactly as locations spell them); none was set and artio.dr.primary.namenode "+
+					"names no authority to default to", prefix)
+			}
 		}
 	}
 	return nil
@@ -787,6 +804,33 @@ func (config Config) Validate() error {
 // TLS and authentication. On loopback the API is open to local processes, as
 // it always was; off loopback it needs a certificate, and either a bearer
 // token from a file or client certificates (mutual TLS).
+// validateSinkPaths refuses a target root, key prefix or source prefix that
+// is not a clean segment list. They are Artio's own settings, so a "..", an
+// empty or a percent-encoded dot segment is reported at startup rather than
+// cleaned into a different place than the one written.
+func validateSinkPaths(prefix string, copyCfg HDFSCopyConfig) error {
+	if root := strings.TrimSpace(copyCfg.TargetRoot); root != "" {
+		if _, err := safepath.Segments(root, true); err != nil {
+			return fmt.Errorf("%s.copy.targetRoot: %w", prefix, err)
+		}
+	}
+	if keyPrefix := strings.Trim(copyCfg.Prefix, "/"); keyPrefix != "" {
+		if _, err := safepath.Segments("/"+keyPrefix, false); err != nil {
+			return fmt.Errorf("%s.copy.prefix: %w", prefix, err)
+		}
+	}
+	if source := copyCfg.SourcePrefix; source != "" {
+		rest, ok := safepath.PathPart(source)
+		if !ok {
+			return fmt.Errorf("%s.copy.sourcePrefix %q is not scheme://authority[/path] or an absolute path", prefix, source)
+		}
+		if _, err := safepath.Segments(rest, true); err != nil {
+			return fmt.Errorf("%s.copy.sourcePrefix: %w", prefix, err)
+		}
+	}
+	return nil
+}
+
 func validateAdmin(admin AdminConfig) error {
 	tls := admin.TLS
 	if tls.Enabled() && (tls.CertFile == "" || tls.KeyFile == "") {

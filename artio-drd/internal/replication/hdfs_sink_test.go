@@ -246,7 +246,7 @@ func TestHDFSSinkRenameRecoversWhenTheSourceNeverArrived(t *testing.T) {
 	})
 	target := newMemoryHDFS(map[string][]byte{})
 
-	sink := HDFSSink{Source: source, Target: target, TargetRoot: "dr"}
+	sink := HDFSSink{Source: source, Target: target, TargetRoot: "/dr"}
 	err := sink.Apply(context.Background(), Operation{
 		TxID: 1, Kind: OperationRename,
 		SourcePath: "/warehouse/original.txt",
@@ -271,7 +271,7 @@ func TestHDFSSinkRenameSkipsWhenBothPathsAreGone(t *testing.T) {
 	sink := HDFSSink{
 		Source:     newMemoryHDFS(map[string][]byte{}),
 		Target:     newMemoryHDFS(map[string][]byte{}),
-		TargetRoot: "dr",
+		TargetRoot: "/dr",
 	}
 	if err := sink.Apply(context.Background(), Operation{
 		TxID: 1, Kind: OperationRename,
@@ -290,7 +290,7 @@ func TestHDFSSinkRenameStillSurfacesRealFailures(t *testing.T) {
 
 	sink := HDFSSink{
 		Source: newMemoryHDFS(map[string][]byte{"/warehouse/b.txt": []byte("x")}),
-		Target: target, TargetRoot: "dr",
+		Target: target, TargetRoot: "/dr",
 	}
 	if err := sink.Apply(context.Background(), Operation{
 		TxID: 1, Kind: OperationRename,
@@ -375,8 +375,8 @@ func TestTargetPathStripsSchemeAndAuthority(t *testing.T) {
 		"hdfs://primary-nn:8020/warehouse/sales.db/x.parq",
 		"hdfs://nameservice1/warehouse/sales.db/x.parq",
 	} {
-		if got := sink.targetPath(source); got != want {
-			t.Errorf("targetPath(%s) = %s, want %s", source, got, want)
+		if got, err := sink.targetPath(source); err != nil || got != want {
+			t.Errorf("targetPath(%s) = %s, %v, want %s", source, got, err, want)
 		}
 	}
 }

@@ -23,6 +23,11 @@ const (
 	SkipOutOfScope  SkipReason = "out-of-scope"
 	SkipACID        SkipReason = "acid"
 	SkipUnsupported SkipReason = "unsupported"
+	// SkipUnsafeLocation: a location the rewrite owns carries a path that
+	// would step outside the target prefix (a dot segment, an empty segment,
+	// percent-encoded traversal, double encoding, an escape). The event is
+	// refused — never replayed with that location — and recorded.
+	SkipUnsafeLocation SkipReason = "unsafe-location"
 )
 
 type ReplayRequest struct {
@@ -73,6 +78,7 @@ type MetadataSink struct {
 	ignored     atomic.Uint64
 	filtered    atomic.Uint64
 	unsupported atomic.Uint64
+	unsafe      atomic.Uint64
 
 	warnMu sync.Mutex
 	warned map[string]unsupportedWarning
@@ -110,7 +116,24 @@ func (sink *MetadataSink) Handle(ctx context.Context, event Event) error {
 		sink.skipUnsupported(event)
 		return nil
 	}
-	request := ReplayRequest{Event: event, RewrittenBody: sink.Rewrite.RewriteBody(event.MessageBody)}
+	rewritten, err := sink.Rewrite.RewriteBody(event.MessageBody)
+	if err != nil {
+		// Refused, not replayed and not retried: the same body would be
+		// refused again, and stopping the stream on it would hand anyone able
+		// to create a table on the primary a way to halt DR metadata. The
+		// skip is recorded against the dataset, so readiness reports it.
+		sink.unsafe.Add(1)
+		sink.skipped(event, SkipUnsafeLocation)
+		logf := sink.Logf
+		if logf == nil {
+			logf = log.Printf
+		}
+		logf("artio-dr: WARNING HMS event %d (%s on %s) is not replayed: %v. The DR metastore "+
+			"will not have this change; it is recorded as %s for recovery readiness.",
+			event.EventID, event.Type, event.ScopePath(), err, SkipUnsafeLocation)
+		return nil
+	}
+	request := ReplayRequest{Event: event, RewrittenBody: rewritten}
 	if err := sink.Replayer.Apply(ctx, request); err != nil {
 		if errors.Is(err, ErrAlreadyExists) || errors.Is(err, ErrNoSuchObject) {
 			sink.ignored.Add(1)
@@ -216,3 +239,7 @@ func (sink *MetadataSink) Filtered() uint64 { return sink.filtered.Load() }
 // Unsupported counts in-scope events skipped because this tier cannot replay
 // them.
 func (sink *MetadataSink) Unsupported() uint64 { return sink.unsupported.Load() }
+
+// UnsafeLocations counts events refused because a location the rewrite owns
+// was unsafe (SkipUnsafeLocation).
+func (sink *MetadataSink) UnsafeLocations() uint64 { return sink.unsafe.Load() }

@@ -58,6 +58,9 @@ public final class ThriftHmsReplayer implements HmsMetadataSink.HmsReplayer {
         HmsClient c = ensureClient();
         try {
             invokeHmsCall(c, event, rewrittenBody);
+        } catch (com.xogtatech.artio.dr.common.SafePath.UnsafePathException e) {
+            // A refused location, not a Thrift failure: the client is fine.
+            throw e;
         } catch (Exception e) {
             // Translate common Hive-Thrift exceptions to our AlreadyExists/NoSuchObject
             // markers. Class-name-based dispatch avoids compile-time dependencies on

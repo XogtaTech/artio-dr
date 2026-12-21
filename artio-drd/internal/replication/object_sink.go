@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/safepath"
 )
 
 // ObjectStore is the object-store surface the sink needs. Both cloud.S3Client
@@ -148,6 +149,11 @@ type ObjectSink struct {
 }
 
 func (sink *ObjectSink) Apply(ctx context.Context, operation Operation) error {
+	// Every path the operation carries is checked before the store is
+	// touched, so a refused path leaves no object and no journal entry.
+	if err := sink.checkPaths(operation); err != nil {
+		return fmt.Errorf("object sink %s: %w", operation.Kind, err)
+	}
 	if sink.WORM {
 		return sink.applyWORM(ctx, operation)
 	}
@@ -157,7 +163,11 @@ func (sink *ObjectSink) Apply(ctx context.Context, operation Operation) error {
 func (sink *ObjectSink) applyOverwrite(ctx context.Context, operation Operation) error {
 	switch operation.Kind {
 	case OperationCopy:
-		_, err := sink.copyObject(ctx, operation.SourcePath, sink.key(operation.SourcePath))
+		key, err := sink.key(operation.SourcePath)
+		if err != nil {
+			return err
+		}
+		_, err = sink.copyObject(ctx, operation.SourcePath, key)
 		return err
 
 	case OperationDelete:
@@ -165,10 +175,14 @@ func (sink *ObjectSink) applyOverwrite(ctx context.Context, operation Operation)
 		// object at the key itself covers the file case; everything under
 		// "<key>/" covers the directory case, where the key itself holds
 		// nothing and deleting only it would silently orphan the whole subtree.
-		if err := sink.Store.Delete(ctx, sink.key(operation.SourcePath)); err != nil {
+		key, err := sink.key(operation.SourcePath)
+		if err != nil {
 			return err
 		}
-		return sink.deletePrefix(ctx, sink.key(operation.SourcePath))
+		if err := sink.Store.Delete(ctx, key); err != nil {
+			return err
+		}
+		return sink.deletePrefix(ctx, key)
 
 	case OperationRename:
 		return sink.renameOverwrite(ctx, operation)
@@ -195,7 +209,10 @@ func (sink *ObjectSink) applyOverwrite(ctx context.Context, operation Operation)
 func (sink *ObjectSink) applyWORM(ctx context.Context, operation Operation) error {
 	switch operation.Kind {
 	case OperationCopy:
-		logical := sink.key(operation.SourcePath)
+		logical, err := sink.key(operation.SourcePath)
+		if err != nil {
+			return err
+		}
 		if sink.SkipUnchangedSameLength && operation.FileSize >= 0 {
 			same, err := sink.latestGenerationHasLength(ctx, logical, operation.FileSize)
 			if err != nil {
@@ -242,17 +259,29 @@ func (sink *ObjectSink) applyWORM(ctx context.Context, operation Operation) erro
 		// The object stays: an immutability policy would refuse the delete, and
 		// refusing is the point. The journal carries the intent so a restore
 		// knows the file was logically removed at this txId.
+		logical, err := sink.key(operation.SourcePath)
+		if err != nil {
+			return err
+		}
 		sink.record(wormEntry{
 			Op: "DELETE", TxID: operation.TxID,
-			Logical: sink.key(operation.SourcePath), Bytes: -1,
+			Logical: logical, Bytes: -1,
 		})
 		return nil
 
 	case OperationRename:
+		logical, err := sink.key(operation.SourcePath)
+		if err != nil {
+			return err
+		}
+		logicalDst, err := sink.key(operation.DestPath)
+		if err != nil {
+			return err
+		}
 		sink.record(wormEntry{
 			Op: "RENAME", TxID: operation.TxID,
-			Logical:    sink.key(operation.SourcePath),
-			LogicalDst: sink.key(operation.DestPath), Bytes: -1,
+			Logical:    logical,
+			LogicalDst: logicalDst, Bytes: -1,
 		})
 		return nil
 
@@ -260,9 +289,13 @@ func (sink *ObjectSink) applyWORM(ctx context.Context, operation Operation) erro
 		// The directory is in DestPath, as it is for the HDFS sink. Reading
 		// SourcePath here journalled every MKDIR against the bare prefix,
 		// losing which directory was created.
+		logical, err := sink.key(operation.DestPath)
+		if err != nil {
+			return err
+		}
 		sink.record(wormEntry{
 			Op: "MKDIR", TxID: operation.TxID,
-			Logical: sink.key(operation.DestPath), Bytes: -1,
+			Logical: logical, Bytes: -1,
 		})
 		return nil
 
@@ -290,9 +323,16 @@ func (sink *ObjectSink) applyWORM(ctx context.Context, operation Operation) erro
 // already happened upstream: the source path no longer exists there and the
 // data is at the destination.
 func (sink *ObjectSink) renameOverwrite(ctx context.Context, operation Operation) error {
+	fromKey, err := sink.key(operation.SourcePath)
+	if err != nil {
+		return err
+	}
+	toKey, err := sink.key(operation.DestPath)
+	if err != nil {
+		return err
+	}
 	if renamer, ok := sink.Store.(AtomicRenamer); ok && sink.AtomicRename {
-		renamed, err := renamer.Rename(ctx,
-			sink.key(operation.SourcePath), sink.key(operation.DestPath))
+		renamed, err := renamer.Rename(ctx, fromKey, toKey)
 		if err != nil {
 			return err
 		}
@@ -303,20 +343,20 @@ func (sink *ObjectSink) renameOverwrite(ctx context.Context, operation Operation
 		// path is correct everywhere, just slower.
 	}
 
-	subtree, err := sink.renameIsSubtree(ctx, operation)
+	subtree, err := sink.renameIsSubtree(ctx, operation, fromKey)
 	if err != nil {
 		return err
 	}
 	if subtree {
-		return sink.renameSubtree(ctx, operation)
+		return sink.renameSubtree(ctx, operation, fromKey)
 	}
 
-	if _, err := sink.copyObject(ctx, operation.DestPath, sink.key(operation.DestPath)); err != nil {
+	if _, err := sink.copyObject(ctx, operation.DestPath, toKey); err != nil {
 		return err
 	}
 	// The source path is gone from the primary either way, so the old key goes
 	// regardless of whether the copy found anything to write.
-	return sink.Store.Delete(ctx, sink.key(operation.SourcePath))
+	return sink.Store.Delete(ctx, fromKey)
 }
 
 // renameIsSubtree decides whether a rename moved a directory.
@@ -324,7 +364,7 @@ func (sink *ObjectSink) renameOverwrite(ctx context.Context, operation Operation
 // The primary is authoritative when it can be asked. When the destination has
 // since been removed there, the store answers instead: keys under "<old>/" mean
 // the old path was a directory, whatever it is now.
-func (sink *ObjectSink) renameIsSubtree(ctx context.Context, operation Operation) (bool, error) {
+func (sink *ObjectSink) renameIsSubtree(ctx context.Context, operation Operation, fromKey string) (bool, error) {
 	if lister, ok := sink.Reader.(SourceLister); ok {
 		info, err := lister.Stat(hdfsPathOf(operation.DestPath))
 		if err == nil {
@@ -335,7 +375,7 @@ func (sink *ObjectSink) renameIsSubtree(ctx context.Context, operation Operation
 				operation.DestPath, err)
 		}
 	}
-	keys, err := sink.Store.List(ctx, sink.key(operation.SourcePath)+"/")
+	keys, err := sink.Store.List(ctx, fromKey+"/")
 	if err != nil {
 		return false, err
 	}
@@ -348,7 +388,7 @@ func (sink *ObjectSink) renameIsSubtree(ctx context.Context, operation Operation
 // listing the store rather than by deriving names from that walk — so a file
 // deleted between the rename and now still has its old object removed instead
 // of being left behind forever.
-func (sink *ObjectSink) renameSubtree(ctx context.Context, operation Operation) error {
+func (sink *ObjectSink) renameSubtree(ctx context.Context, operation Operation, fromKey string) error {
 	moved := operation
 	moved.Kind = OperationSubtreeSync
 	moved.SourcePath = operation.DestPath
@@ -356,10 +396,10 @@ func (sink *ObjectSink) renameSubtree(ctx context.Context, operation Operation) 
 	if err := sink.syncSubtree(ctx, moved, sink.applyOverwrite); err != nil {
 		return err
 	}
-	if err := sink.Store.Delete(ctx, sink.key(operation.SourcePath)); err != nil {
+	if err := sink.Store.Delete(ctx, fromKey); err != nil {
 		return err
 	}
-	return sink.deletePrefix(ctx, sink.key(operation.SourcePath))
+	return sink.deletePrefix(ctx, fromKey)
 }
 
 // deletePrefix removes every key beneath a directory key.
@@ -390,24 +430,122 @@ func (sink *ObjectSink) wormTarget(ctx context.Context, logical string, txID int
 	return fmt.Sprintf("%s@g%d", logical, txID), nil
 }
 
-// key maps an HDFS path to an object key: strip the source authority, strip
-// leading slashes, prepend the configured prefix.
-func (sink *ObjectSink) key(hdfsPath string) string {
-	trimmed := hdfsPath
-	if sink.SourcePrefix != "" && strings.HasPrefix(trimmed, sink.SourcePrefix) {
-		trimmed = trimmed[len(sink.SourcePrefix):]
-	} else if idx := strings.Index(trimmed, "://"); idx >= 0 {
-		// A different authority than configured: keep the path, drop the scheme
-		// and host, so the object still lands somewhere sensible.
-		if slash := strings.Index(trimmed[idx+3:], "/"); slash >= 0 {
-			trimmed = trimmed[idx+3+slash:]
+// checkPaths refuses an operation whose paths cannot be keyed safely, before
+// anything is written or journaled. A SUBTREE_SYNC may name the source root —
+// its files are keyed one by one — and an OVERWRITE MKDIR keys nothing.
+func (sink *ObjectSink) checkPaths(operation Operation) error {
+	var err error
+	switch operation.Kind {
+	case OperationCopy, OperationDelete:
+		_, err = sink.key(operation.SourcePath)
+	case OperationRename:
+		if _, err = sink.key(operation.SourcePath); err == nil {
+			_, err = sink.key(operation.DestPath)
+		}
+	case OperationMkdir:
+		if sink.WORM {
+			_, err = sink.key(operation.DestPath)
+		}
+	case OperationSubtreeSync:
+		_, err = sink.localPath(operation.SourcePath)
+	}
+	return err
+}
+
+// localPath checks a path from the primary and returns it cluster-local.
+//
+// Nothing is cleaned: a dot segment, an empty segment, a separator or
+// traversal hidden behind one percent-decode, or a second layer of encoding is
+// an error (safepath). A qualified path must carry exactly the scheme and
+// authority of the configured sourcePrefix — compared as whole strings, so
+// "hdfs://nn:8020-evil" and "hdfs://user@nn:8020" are not "hdfs://nn:8020" —
+// and is refused otherwise rather than having its authority stripped.
+func (sink *ObjectSink) localPath(hdfsPath string) (string, error) {
+	scheme, authority, rest, qualified := safepath.SplitQualified(hdfsPath)
+	if qualified {
+		prefixScheme, prefixAuthority, _, prefixQualified := safepath.SplitQualified(sink.SourcePrefix)
+		if !prefixQualified || scheme != prefixScheme || !strings.EqualFold(authority, prefixAuthority) {
+			return "", &safepath.Error{Path: hdfsPath, Reason: fmt.Sprintf(
+				"%s://%s is not the configured source %q", scheme, authority, sink.SourcePrefix)}
 		}
 	}
-	trimmed = strings.TrimPrefix(trimmed, "/")
-	if sink.Prefix == "" {
-		return trimmed
+	segments, err := safepath.Segments(rest, false)
+	if err != nil {
+		return "", safepath.Relabel(err, hdfsPath)
 	}
-	return strings.TrimSuffix(sink.Prefix, "/") + "/" + trimmed
+	return safepath.Join("/", segments), nil
+}
+
+// key maps an HDFS path to an object key: check it (localPath), strip the
+// path part of the source prefix at a segment boundary, prepend the
+// configured prefix. A path outside the source prefix, or one that names the
+// prefix itself, has no key: the first would collide with a path inside it,
+// and the second is the whole mirror — a DELETE of it would empty the prefix.
+func (sink *ObjectSink) key(hdfsPath string) (string, error) {
+	local, err := sink.localPath(hdfsPath)
+	if err != nil {
+		return "", err
+	}
+	segments, _ := safepath.Segments(local, false)
+	strip, err := sink.sourcePrefixSegments()
+	if err != nil {
+		return "", err
+	}
+	if len(segments) < len(strip) || !equalSegments(segments[:len(strip)], strip) {
+		return "", &safepath.Error{Path: hdfsPath, Reason: fmt.Sprintf(
+			"outside the configured sourcePrefix %q", sink.SourcePrefix)}
+	}
+	segments = segments[len(strip):]
+	if len(segments) == 0 {
+		return "", &safepath.Error{Path: hdfsPath,
+			Reason: "names the replication root itself; only paths beneath it have object keys"}
+	}
+	prefix, err := sink.keyPrefix()
+	if err != nil {
+		return "", err
+	}
+	if prefix == "" {
+		return strings.Join(segments, "/"), nil
+	}
+	return prefix + "/" + strings.Join(segments, "/"), nil
+}
+
+// sourcePrefixSegments is the path part of sourcePrefix, as segments.
+func (sink *ObjectSink) sourcePrefixSegments() ([]string, error) {
+	if sink.SourcePrefix == "" {
+		return nil, nil
+	}
+	rest, ok := safepath.PathPart(sink.SourcePrefix)
+	if !ok {
+		return nil, fmt.Errorf("object sink sourcePrefix %q is not scheme://authority[/path] or an absolute path", sink.SourcePrefix)
+	}
+	segments, err := safepath.Segments(rest, true)
+	if err != nil {
+		return nil, fmt.Errorf("object sink sourcePrefix: %w", err)
+	}
+	return segments, nil
+}
+
+// keyPrefix is the configured key prefix without its outer slashes, checked
+// like any other path: it is configuration, so it is refused, not cleaned.
+func (sink *ObjectSink) keyPrefix() (string, error) {
+	trimmed := strings.Trim(sink.Prefix, "/")
+	if trimmed == "" {
+		return "", nil
+	}
+	if _, err := safepath.Segments("/"+trimmed, false); err != nil {
+		return "", fmt.Errorf("object sink prefix: %w", err)
+	}
+	return trimmed, nil
+}
+
+func equalSegments(a, b []string) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return len(a) == len(b)
 }
 
 // copyObject streams a primary path straight into the store under the given
@@ -492,7 +630,10 @@ func (sink *ObjectSink) syncSubtree(ctx context.Context, operation Operation,
 		return fmt.Errorf("object sink: SUBTREE_SYNC of %s needs a source that can list directories",
 			operation.SourcePath)
 	}
-	root := hdfsPathOf(operation.SourcePath)
+	root, err := sink.localPath(operation.SourcePath)
+	if err != nil {
+		return err
+	}
 	files, err := listFilesUnder(lister, root)
 	if errors.Is(err, os.ErrNotExist) {
 		// The tree is already gone from the primary — removed again before this
@@ -545,7 +686,10 @@ func listFilesUnder(lister SourceLister, root string) ([]subtreeFile, error) {
 		return nil, err
 	}
 	for _, entry := range entries {
-		child := path.Join(root, entry.Name())
+		if err := safepath.CheckSegment(entry.Name()); err != nil {
+			return nil, fmt.Errorf("%s lists an unsafe name: %w", root, err)
+		}
+		child := safepath.Join(root, []string{entry.Name()})
 		if entry.IsDir() {
 			nested, err := listFilesUnder(lister, child)
 			if err != nil {

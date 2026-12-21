@@ -5,6 +5,40 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Paths from the primary are segment lists, checked and never cleaned
+  (pentest 2026-12-21, E-3/E-4). Go daemon (`internal/safepath`) and Java
+  engine (`SafePath`) refuse the same inputs: a `..`, `.` or empty segment, a
+  separator, backslash or control character, any of those behind one
+  percent-decode (`%2e%2e`, `%2e%2e%2f`), and double encoding (`%252e`).
+  - HDFS sink: `targetPath` used `path.Join`, which cleaned
+    `/warehouse/../../etc/passwd` to `/etc/passwd` and let a DELETE of `/`
+    remove the target root. Both are refused before any target call; DELETE,
+    COPY (overwrite), RENAME (either side) and SET_ATTRS apply only strictly
+    beneath `targetRoot`, never to it. MKDIR and a subtree walk may name the
+    root. The Spark copy engine's `TargetPathResolver` does the same
+    (`resolve` is strictly beneath the base; `resolveAllowingRoot` for MKDIR
+    and subtree walks); a refused path fails its task and, in WORM mode,
+    leaves no journal entry.
+  - Object-store sink keys: `sourcePrefix` is stripped only at a segment
+    boundary; a qualified path must carry exactly the configured scheme and
+    authority (`hdfs://nn:8020-evil/…`, `hdfs://user@nn:8020/…` and a
+    foreign cluster are refused, no longer authority-stripped); a path
+    outside the prefix's path, or the prefix itself, has no key, so a DELETE
+    can no longer empty the whole mirror prefix.
+  - Metastore location rewrite (HMS sinks in both engines, and the Java Glue
+    sink, which used a literal `String.replace`): PREFIX matches only at a
+    segment boundary (`warehouse-evil` is no longer rewritten to
+    `mirror-evil`); RELATIVE strips only authorities listed exactly — no
+    host-only match, and an empty `stripAuthorities` is refused (the Go
+    daemon defaults it to `primary.namenode`'s authority). The path after an
+    owned prefix or authority is checked; JSON escapes inside it (`\/`,
+    unicode escapes) are refused, as the replayer would decode them after the
+    check. An event with an unsafe owned location is not replayed and not
+    retried: it is skipped as `unsafe-location`, logged, counted, and (Go)
+    recorded for recovery readiness. `HmsBootstrapper` stops on one, naming
+    it.
+  - `targetRoot`, the object key `prefix`, `sourcePrefix` and the location
+    prefixes are Artio's own settings: an unclean one stops startup.
 - Recovery readiness fails closed where it reported ready when DR could not
   serve a dataset (pentest 2026-12-21, E-5):
   - Globs are expanded. Each report lists every table of each dataset on the

@@ -32,12 +32,11 @@ class TargetPathResolverTest {
   }
 
   @Test
-  def sourcePathWithoutExpectedPrefixFallsBackToAuthorityStrip(): Unit = {
-    // Path from a different source NN — we fall back to stripping any scheme+authority
+  def sourcePathFromAnotherAuthorityIsRefused(): Unit = {
+    // Not this primary: refused rather than authority-stripped into the mirror.
     val r = TargetPathResolver("hdfs://primary-nn:8020", "s3a://artio-backup/primary-prod")
-    val src = "hdfs://other-nn:8020/warehouse/x.parq"
-    assertThat(r.resolve(src))
-      .isEqualTo("s3a://artio-backup/primary-prod/warehouse/x.parq")
+    assertThatThrownBy(() => r.resolve("hdfs://other-nn:8020/warehouse/x.parq"))
+      .isInstanceOf(classOf[IllegalArgumentException])
   }
 
   @Test

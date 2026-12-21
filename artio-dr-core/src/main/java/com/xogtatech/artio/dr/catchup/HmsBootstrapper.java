@@ -215,6 +215,11 @@ public final class HmsBootstrapper {
         }
     }
 
+    /**
+     * Rewrites one location; an owned location whose path is unsafe stops the
+     * bootstrap with {@link com.xogtatech.artio.dr.common.SafePath.UnsafePathException}
+     * naming it. Exclude the object with an exclude glob to proceed without it.
+     */
     private String rw(String path) {
         return locationRewrite.rewriteLocation(path);
     }
@@ -238,9 +243,9 @@ public final class HmsBootstrapper {
             System.err.println("Usage: HmsBootstrapper <srcHmsUri> <dstHmsUri> " +
                     "<srcFsPrefix|RELATIVE[:auth1,auth2]> <dstFsPrefix|-> " +
                     "[includeGlobs] [excludeGlobs]");
-            System.err.println("  RELATIVE mode strips hdfs://<authority> from locations " +
-                    "(optionally only the listed authorities): pass RELATIVE or " +
-                    "RELATIVE:cluster-a,nameservice1 as arg 3 and '-' as arg 4.");
+            System.err.println("  RELATIVE mode strips hdfs://<authority> from locations, " +
+                    "only for the listed authorities, each exactly as locations spell it: pass " +
+                    "RELATIVE:cluster-a:8020,nameservice1 as arg 3 and '-' as arg 4.");
             System.exit(2);
         }
         PathFilter filter = PathFilter.of(
