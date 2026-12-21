@@ -2,6 +2,15 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.5.1
+
+### Changed
+- The `artio-drd` container image is built on
+  `gcr.io/distroless/static-debian13:nonroot` (Debian 13), pinned by its
+  multi-arch index digest (`sha256:8ce6dd87…79b5`, amd64 and arm64), in place
+  of the unpinned `static-debian12:nonroot`. The image still runs as
+  65532:65532 (nonroot).
+
 ## v1.5.0
 
 ### Security
