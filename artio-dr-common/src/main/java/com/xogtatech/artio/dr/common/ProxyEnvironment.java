@@ -221,8 +221,15 @@ public final class ProxyEnvironment {
                 }
             }
             if (ip == null) {
+                // 2852039166, 0xa9fea9fe, 0251.0376.0251.0376, 169.254.43518:
+                // not an address to the URL parser, but one to a resolver
+                // that reads the host as inet_aton does.
+                ip = inetAton(h);
+            }
+            if (ip == null) {
                 return false;
             }
+            ip = nat64(ip);
             if (ip.isLoopbackAddress() || ip.isLinkLocalAddress()) {
                 return true;
             }
@@ -633,6 +640,67 @@ public final class ProxyEnvironment {
             return colon < 0 ? a : a.substring(0, colon);
         }
         return h;
+    }
+
+    private static final java.util.regex.Pattern ATON_PART =
+            java.util.regex.Pattern.compile("0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*");
+
+    /**
+     * {@code host} as inet_aton reads it: one to four parts, each decimal, 0x
+     * hex or 0-led octal, the last filling the remaining bytes; null for a name.
+     */
+    static InetAddress inetAton(String host) {
+        String[] parts = host.split("\\.", -1);
+        if (parts.length > 4) {
+            return null;
+        }
+        java.math.BigInteger[] vals = new java.math.BigInteger[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i];
+            if (!ATON_PART.matcher(p).matches()) {
+                return null;
+            }
+            if (p.length() > 2 && (p.charAt(1) == 'x' || p.charAt(1) == 'X')) {
+                vals[i] = new java.math.BigInteger(p.substring(2), 16);
+            } else if (p.length() > 1 && p.charAt(0) == '0') {
+                vals[i] = new java.math.BigInteger(p.substring(1), 8);
+            } else {
+                vals[i] = new java.math.BigInteger(p);
+            }
+        }
+        java.math.BigInteger byteMax = java.math.BigInteger.valueOf(0xff);
+        long n = 0;
+        for (int i = 0; i < vals.length - 1; i++) {
+            if (vals[i].compareTo(byteMax) > 0) {
+                return null;
+            }
+            n |= vals[i].longValue() << (8 * (3 - i));
+        }
+        java.math.BigInteger last = vals[vals.length - 1];
+        if (last.compareTo(java.math.BigInteger.ONE.shiftLeft(8 * (5 - vals.length))) >= 0) {
+            return null;
+        }
+        n |= last.longValue();
+        try {
+            return InetAddress.getByAddress(new byte[] {(byte) (n >> 24), (byte) (n >> 16), (byte) (n >> 8), (byte) n});
+        } catch (UnknownHostException e) {
+            return null;
+        }
+    }
+
+    private static final byte[] NAT64_PREFIX = {0, 0x64, (byte) 0xff, (byte) 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
+
+    /** The IPv4 address an address in 64:ff9b::/96 embeds; any other address as it is. */
+    static InetAddress nat64(InetAddress ip) {
+        byte[] a = ip.getAddress();
+        if (a.length != 16 || !java.util.Arrays.equals(java.util.Arrays.copyOf(a, 12), NAT64_PREFIX)) {
+            return ip;
+        }
+        try {
+            return InetAddress.getByAddress(java.util.Arrays.copyOfRange(a, 12, 16));
+        } catch (UnknownHostException e) {
+            return ip;
+        }
     }
 
     /** An IP literal, never resolving a name; IPv4-mapped IPv6 is its IPv4 address. */
