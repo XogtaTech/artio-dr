@@ -365,6 +365,7 @@ public final class DaemonConfig {
                     Object wm = copyMap.get("hadoop.artio.dr.sink.writeMode");
                     if (wm != null && "WORM".equalsIgnoreCase(wm.toString().trim())) {
                         wormSinkSeen = true;
+                        requireWormJournalKey(sinkName, copyMap);
                     } else {
                         overwriteSinkSeen = true;
                     }
@@ -495,6 +496,37 @@ public final class DaemonConfig {
     }
 
     private final com.xogtatech.artio.dr.catchup.CatchupConfig catchupConfig;
+    /**
+     * A WORM copy sink signs its journal with an HMAC key of its own
+     * ({@code hadoop.artio.dr.sink.wormJournalHmacKey}, written as a
+     * {@code vault:<path>#<field>} placeholder, resolved before this runs). Refused when missing, shorter than
+     * {@link com.xogtatech.artio.dr.common.WormJournalChain#MIN_KEY_BYTES}, or
+     * equal to any other value of the sink — the storage credentials that write
+     * the journal must not also be able to re-sign it. Messages never carry
+     * the key.
+     */
+    private static void requireWormJournalKey(String sinkName, Map<?, ?> copyMap) {
+        String prop = "hadoop.artio.dr.sink.wormJournalHmacKey";
+        Object raw = copyMap.get(prop);
+        String key = raw == null ? "" : raw.toString();
+        try {
+            com.xogtatech.artio.dr.common.WormJournalChain.validateKey(
+                    key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            throw new ConfigValidationException("Sink '" + sinkName + "' is in WORM mode and needs "
+                    + prop + " (from the vault): " + e.getMessage());
+        }
+        for (Map.Entry<?, ?> e : copyMap.entrySet()) {
+            if (!prop.equals(String.valueOf(e.getKey())) && e.getValue() != null
+                    && key.equals(e.getValue().toString())) {
+                throw new ConfigValidationException("Sink '" + sinkName + "': " + prop
+                        + " has the same value as " + e.getKey() + "; the journal key must be a "
+                        + "separate secret, or whoever holds the storage credentials can also "
+                        + "re-sign the journal");
+            }
+        }
+    }
+
     private final boolean hasWormCopySinks;
     private final boolean hasOverwriteCopySinks;
     private final com.xogtatech.artio.dr.security.VaultClient vaultClient;

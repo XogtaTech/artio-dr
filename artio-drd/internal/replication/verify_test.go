@@ -56,7 +56,7 @@ func TestObjectSinkSHA256FailsASameLengthCorruption(t *testing.T) {
 		sink := &ObjectSink{
 			Store:  corruptingStore{ObjectStore: client, reader: client},
 			Reader: mapReader{"/w/a.dat": "hello"}, SourcePrefix: "hdfs://nn:8020",
-			WORM: worm, JournalPrefix: "_journal", Verify: VerifySHA256,
+			WORM: worm, JournalPrefix: "_journal", JournalKey: testJournalKey, Verify: VerifySHA256,
 		}
 		err := sink.Apply(context.Background(), Operation{TxID: 1, Kind: OperationCopy,
 			SourcePath: "hdfs://nn:8020/w/a.dat"})

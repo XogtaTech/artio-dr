@@ -76,6 +76,13 @@ func buildObjectStoreSink(sinkConfig daemonconfig.SinkConfig, source *hdfs.Clien
 		return nil, err
 	}
 
+	var journalKey []byte
+	if copyCfg.IsWORM() {
+		if journalKey, err = wormJournalKey(sinkConfig.Name, copyCfg); err != nil {
+			return nil, err
+		}
+	}
+
 	spoolPath := ""
 	if copyCfg.IsWORM() && strings.TrimSpace(copyCfg.WormJournalSpoolDir) != "" {
 		dir := strings.TrimSpace(copyCfg.WormJournalSpoolDir)
@@ -95,10 +102,59 @@ func buildObjectStoreSink(sinkConfig daemonconfig.SinkConfig, source *hdfs.Clien
 		Prefix:        copyCfg.Prefix,
 		WORM:          copyCfg.IsWORM(),
 		JournalPrefix: copyCfg.WormJournalPrefix,
+		JournalKey:    journalKey,
 		AtomicRename:  copyCfg.AtomicRename,
 		SpoolPath:     spoolPath,
 		Verify:        replication.VerifyMode(copyCfg.VerifyMode()),
 	}, nil
+}
+
+// wormJournalKey reads the key that signs a WORM sink's journal: the secret
+// replication.JournalKeySecret, from its _FILE (rendered from the vault) or,
+// under -allow-env-secrets, the variable. A WORM sink does not start without
+// it, and a key that equals one of the sink's own storage credentials is
+// refused: the point of the key is that whoever holds the credentials that
+// write the journal cannot also re-sign it.
+func wormJournalKey(name string, copyCfg daemonconfig.HDFSCopyConfig) ([]byte, error) {
+	key, err := secretenv.Get(replication.JournalKeySecret)
+	if err != nil {
+		return nil, fmt.Errorf("sink %s: %w", name, err)
+	}
+	if err := replication.ValidateJournalKey([]byte(key)); err != nil {
+		return nil, fmt.Errorf("sink %s: writeMode WORM: %w", name, err)
+	}
+	for _, credential := range storageCredentials(copyCfg) {
+		if credential != "" && credential == key {
+			return nil, fmt.Errorf("sink %s: the WORM journal key %s is the same value as one of "+
+				"the sink's storage credentials; it must be a separate secret, or whoever can "+
+				"write the journal can also re-sign it", name, replication.JournalKeySecret)
+		}
+	}
+	return []byte(key), nil
+}
+
+// storageCredentials are the secrets the sink's store client was built with,
+// as its builder resolved them (secretenv remembers each value it read).
+func storageCredentials(copyCfg daemonconfig.HDFSCopyConfig) []string {
+	type source struct{ configured, name string }
+	var sources []source
+	switch {
+	case copyCfg.IsADLS():
+		sources = []source{{copyCfg.AccountKey, "AZURE_STORAGE_KEY"},
+			{copyCfg.SASToken, "AZURE_STORAGE_SAS_TOKEN"}, {copyCfg.ClientSecret, "AZURE_CLIENT_SECRET"}}
+	case copyCfg.IsGCS() && !copyCfg.UsesS3Client():
+		return nil
+	default:
+		sources = []source{{copyCfg.SecretAccessKey, "AWS_SECRET_ACCESS_KEY"},
+			{copyCfg.SessionToken, "AWS_SESSION_TOKEN"}}
+	}
+	var values []string
+	for _, s := range sources {
+		if v, err := orSecret(s.configured, s.name); err == nil {
+			values = append(values, v)
+		}
+	}
+	return values
 }
 
 // sanitizeFilename keeps a sink name from escaping the spool directory or

@@ -128,6 +128,7 @@ func TestBuildObjectStoreSinkCarriesWORMSettings(t *testing.T) {
 	sinkConfig.Copy.AccountKey = azuriteKey
 	sinkConfig.Copy.WriteMode = "WORM"
 	sinkConfig.Copy.WormJournalPrefix = "_journal"
+	journalKeyFile(t, "a-vault-rendered-journal-key-0123456789")
 
 	sink, err := buildObjectStoreSink(sinkConfig, nil, nil)
 	if err != nil {

@@ -383,7 +383,10 @@ services:
     profiles: ["adls"]
 
   # The same sink in WORM mode: no overwrite, no delete, every version kept at
-  # a generation suffix and every operation recorded in a hash-chained journal.
+  # a generation suffix and every operation recorded in an HMAC-chained,
+  # sealed journal. The journal key is a test-only value passed in the
+  # environment (hence the opt-in); a deployment renders it from the vault into
+  # ARTIO_DR_JOURNAL_HMAC_KEY_FILE.
   artio-drd-adls-worm:
     image: artio-test-drd:0.1.0
     build:
@@ -393,6 +396,8 @@ services:
     container_name: artio-test-drd-worm
     environment:
       HADOOP_USER_NAME: root
+      ARTIO_ALLOW_ENV_SECRETS: "1"
+      ARTIO_DR_JOURNAL_HMAC_KEY: test-only-journal-hmac-key-not-a-real-secret
     volumes:
       - ./artio-drd-adls-worm.yaml:/etc/artio-dr/artio-drd.yaml:ro
     networks: [artio-test-net]

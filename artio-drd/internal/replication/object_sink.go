@@ -3,7 +3,6 @@ package replication
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -99,6 +98,10 @@ type ObjectSink struct {
 	// mode: without a journal the deletes and renames leave no trace at all,
 	// and a restore cannot reconstruct the logical history.
 	JournalPrefix string
+	// JournalKey keys the journal's HMAC chain (journal_chain.go). Required in
+	// WORM mode: a journal is never written without it. It is a vault-held
+	// secret of its own, never one of the store credentials above.
+	JournalKey []byte
 
 	// Reader fetches file bodies from the primary cluster.
 	Reader SourceReader
@@ -632,11 +635,12 @@ func (sink *ObjectSink) spoolLocked(line string) error {
 // only pointer to the record of every delete and rename; an auditor
 // reconstructing history needs to know which objects to read.
 //
-// Each line is hash-chained: chain = sha256(previousChain + entryJSON), seeded
-// from the object name. A removed, reordered or edited line breaks every chain
-// value after it, so the journal's own integrity is checkable even where the
-// operator forgot to place the journal prefix under the immutability policy.
-// The chain detects tampering; only the policy prevents wholesale deletion.
+// Each line is chained with HMAC-SHA256 under JournalKey, seeded from the
+// object name, and the object ends with a seal line that counts the entries
+// (see journal_chain.go). A removed, reordered or edited line, or a journal cut
+// short, fails VerifyJournal, and without the key nobody can recompute the
+// chain over an edit. The chain makes tampering evident; only the store's
+// immutability policy prevents wholesale deletion of a journal object.
 //
 // With a spool configured, the entries come from rotating the spool file rather
 // than from memory: the file was fsynced per record, so what it holds is
@@ -716,23 +720,14 @@ func (sink *ObjectSink) writeJournalLines(ctx context.Context, objectName string
 	if sink.JournalPrefix == "" {
 		return "", fmt.Errorf("object sink: WORM mode requires a journal prefix")
 	}
+	if err := ValidateJournalKey(sink.JournalKey); err != nil {
+		return "", fmt.Errorf("object sink: %w", err)
+	}
 
 	key := path.Join(strings.TrimSuffix(sink.JournalPrefix, "/"), path.Base(objectName))
 
-	var body strings.Builder
-	chain := path.Base(objectName)
-	for _, entry := range lines {
-		entry = strings.TrimSuffix(entry, "\n")
-		sum := sha256.Sum256([]byte(chain + entry))
-		chain = hex.EncodeToString(sum[:])
-		// Splice the chain into the entry's trailing brace, matching the
-		// engine's journal format exactly.
-		body.WriteString(entry[:len(entry)-1])
-		body.WriteString(`,"chain":"`)
-		body.WriteString(chain)
-		body.WriteString("\"}\n")
-	}
-	if err := sink.Store.Put(ctx, key, []byte(body.String()), "application/x-ndjson"); err != nil {
+	body := SealJournal(path.Base(objectName), lines, sink.JournalKey)
+	if err := sink.Store.Put(ctx, key, []byte(body), "application/x-ndjson"); err != nil {
 		return "", err
 	}
 	return key, nil

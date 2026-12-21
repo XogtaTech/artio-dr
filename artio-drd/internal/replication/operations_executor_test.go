@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -176,6 +177,7 @@ func TestWORMJournalFlushesThroughSpoolFile(t *testing.T) {
 		Store:         fake.client(t),
 		WORM:          true,
 		JournalPrefix: "_journal",
+		JournalKey:    testJournalKey,
 		SpoolPath:     filepath.Join(spoolDir, "cold.jsonl"),
 	}
 	ctx := context.Background()
@@ -198,11 +200,8 @@ func TestWORMJournalFlushesThroughSpoolFile(t *testing.T) {
 	if !ok {
 		t.Fatalf("journal object %s missing", key)
 	}
-	if lines := strings.Count(string(body), "\n"); lines != 2 {
-		t.Fatalf("journal holds %d lines, want 2: %s", lines, body)
-	}
-	if strings.Count(string(body), `"chain"`) != 2 {
-		t.Fatal("journal entries are not hash-chained")
+	if entries, err := VerifyJournal(path.Base(key), []byte(body), testJournalKey); err != nil || entries != 2 {
+		t.Fatalf("journal holds %d verified entries (%v), want 2: %s", entries, err, body)
 	}
 	// The spool rotated away on success.
 	if _, err := os.Stat(sink.SpoolPath); !os.IsNotExist(err) {
@@ -221,6 +220,7 @@ func TestWORMJournalSpoolSurvivesFailedUpload(t *testing.T) {
 		Store:         newFailingPutStore(fake.client(t)),
 		WORM:          true,
 		JournalPrefix: "_journal",
+		JournalKey:    testJournalKey,
 		SpoolPath:     filepath.Join(t.TempDir(), "cold.jsonl"),
 	}
 	ctx := context.Background()

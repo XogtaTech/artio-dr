@@ -2,9 +2,6 @@ package replication
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -319,7 +316,7 @@ func TestWORMNeverOverwrites(t *testing.T) {
 	sink := &ObjectSink{
 		Store: fake.client(t), Reader: reader,
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	src := "hdfs://nn:8020/w/a.dat"
@@ -348,7 +345,7 @@ func TestWORMDeleteLeavesTheObject(t *testing.T) {
 	sink := &ObjectSink{
 		Store: fake.client(t), Reader: mapReader{"/w/a.dat": "v1"},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	src := "hdfs://nn:8020/w/a.dat"
@@ -369,7 +366,7 @@ func TestWORMJournalChainDetectsTampering(t *testing.T) {
 	sink := &ObjectSink{
 		Store: fake.client(t), Reader: mapReader{"/w/a.dat": "v1", "/w/b.dat": "v2"},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	_ = sink.Apply(ctx, Operation{TxID: 1, Kind: OperationCopy, SourcePath: "hdfs://nn:8020/w/a.dat"})
@@ -385,32 +382,14 @@ func TestWORMJournalChainDetectsTampering(t *testing.T) {
 	}
 	body, _ := fake.get(keys[0])
 	lines := strings.Split(strings.TrimSpace(body), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("journal has %d lines, want 3", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("journal has %d lines, want 3 entries and a seal", len(lines))
 	}
 
 	objectName := strings.TrimPrefix(keys[0], "_j/")
 	verify := func(lines []string) error {
-		chain := objectName
-		for i, line := range lines {
-			var entry map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
-				return fmt.Errorf("line %d: %w", i, err)
-			}
-			claimed := strings.Trim(string(entry["chain"]), `"`)
-			// Recompute over the entry as written, without its chain field.
-			cut := strings.LastIndex(line, `,"chain":"`)
-			if cut < 0 {
-				return fmt.Errorf("line %d has no chain", i)
-			}
-			original := line[:cut] + "}"
-			sum := sha256.Sum256([]byte(chain + original))
-			chain = hex.EncodeToString(sum[:])
-			if chain != claimed {
-				return fmt.Errorf("line %d chain mismatch", i)
-			}
-		}
-		return nil
+		_, err := VerifyJournal(objectName, []byte(strings.Join(lines, "\n")+"\n"), testJournalKey)
+		return err
 	}
 
 	if err := verify(lines); err != nil {
@@ -418,7 +397,7 @@ func TestWORMJournalChainDetectsTampering(t *testing.T) {
 	}
 
 	// Removing a line must break every chain value after it.
-	if err := verify([]string{lines[0], lines[2]}); err == nil {
+	if err := verify([]string{lines[0], lines[2], lines[3]}); err == nil {
 		t.Fatal("a removed journal line went undetected")
 	}
 	// So must editing one.
@@ -516,7 +495,7 @@ func TestWORMReseedSkipsUnchangedLength(t *testing.T) {
 	sink := &ObjectSink{
 		Store: fake.client(t), Reader: mapReader{"/w/a.dat": "12345"},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j", SkipUnchangedSameLength: true,
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey, SkipUnchangedSameLength: true,
 	}
 	ctx := context.Background()
 	src := "hdfs://nn:8020/w/a.dat"
@@ -539,8 +518,8 @@ func TestWORMReseedSkipsUnchangedLength(t *testing.T) {
 	}
 	keys := fake.keysWithPrefix("_j/")
 	body, _ := fake.get(keys[0])
-	if lines := strings.Count(strings.TrimSpace(body), "\n") + 1; lines != 1 {
-		t.Fatalf("journal has %d entries, want only the first copy", lines)
+	if entries, err := VerifyJournal(strings.TrimPrefix(keys[0], "_j/"), []byte(body), testJournalKey); err != nil || entries != 1 {
+		t.Fatalf("journal has %d entries (%v), want only the first copy", entries, err)
 	}
 }
 
@@ -668,7 +647,7 @@ func TestWORMMkdirJournalsTheDirectory(t *testing.T) {
 	sink := &ObjectSink{
 		Store: fake.client(t), Reader: mapReader{},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "m",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	if err := sink.Apply(ctx, Operation{TxID: 7, Kind: OperationMkdir,

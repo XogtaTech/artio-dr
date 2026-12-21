@@ -4,6 +4,7 @@
 package com.xogtatech.artio.dr.spark.tools
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.xogtatech.artio.dr.common.WormJournalChain
 import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.fs.{FileSystem, Path}
 import org.slf4j.LoggerFactory
@@ -48,16 +49,23 @@ import scala.collection.mutable
  * {{{
  * java -cp artio-dr-spark.jar com.xogtatech.artio.dr.spark.tools.WormRestoreTool \
  *   --journal s3a://dr-bucket/_artio_worm_journal \
+ *   --journal-key-file /run/secrets/artio-dr-journal-key \
  *   --mode plan \
  *   [--as-of-txid 123456789]
  *
  * java -cp artio-dr-spark.jar com.xogtatech.artio.dr.spark.tools.WormRestoreTool \
  *   --journal s3a://dr-bucket/_artio_worm_journal \
+ *   --journal-key-file /run/secrets/artio-dr-journal-key \
  *   --mode materialize \
  *   --source-prefix hdfs://primary-nn:8020 \
  *   --restore-root hdfs://recovery-nn:8020/restored \
  *   [--as-of-txid 123456789] [--threads 8] [--no-verify]
  * }}}
+ *
+ * Every journal object is verified first, with the journal key (from the
+ * vault; `--journal-key-file`, or ARTIO_DR_JOURNAL_HMAC_KEY_FILE): an empty,
+ * cut-short, edited, reordered or differently-keyed journal stops the tool
+ * before anything is planned or restored.
  *
  * Materialize verifies each copied file's SHA-256 against the digest
  * recorded in the journal at write time — a tamper check independent of the
@@ -86,7 +94,12 @@ object WormRestoreTool {
     // The restore reads the journal and objects from the store: the same
     // HTTPS_PROXY/NO_PROXY mapping as the copy sinks (a malformed value stops it).
     com.xogtatech.artio.dr.spark.sink.HadoopProxy.configure(conf)
-    val entries = readJournals(URI.create(journalDir), conf)
+    val keyFile = opts.get("journal-key-file")
+      .orElse(sys.env.get(WormJournalChain.KEY_SECRET + "_FILE").filter(_.nonEmpty))
+      .getOrElse(usage(s"--journal-key-file (or ${WormJournalChain.KEY_SECRET}_FILE) is required: " +
+        "the journal key, from the vault, verifies every journal before anything is restored"))
+    val key = WormJournalChain.readKeyFile(java.nio.file.Path.of(keyFile))
+    val entries = readJournals(URI.create(journalDir), conf, key)
     log.info(s"Read ${entries.size} journal entries from $journalDir")
 
     val namespace = replay(entries, asOfTxId)
@@ -113,47 +126,31 @@ object WormRestoreTool {
 
   // ── Journal reading ─────────────────────────────────────────────────────
 
-  def readJournals(journalDir: URI, conf: Configuration): Seq[Entry] = {
+  /**
+   * Reads and verifies every journal object under `journalDir` with the
+   * journal key. Nothing is trusted that does not verify: a directory with no
+   * journals, an empty or cut-short journal, an edited, reordered or renamed
+   * one, or one sealed under another key throws
+   * [[WormJournalChain.IntegrityException]] and the restore does not run.
+   */
+  def readJournals(journalDir: URI, conf: Configuration, key: Array[Byte]): Seq[Entry] = {
+    WormJournalChain.validateKey(key)
     val fs = FileSystem.get(journalDir, conf)
     val dir = new Path(journalDir)
     if (!fs.exists(dir)) usage(s"Journal dir does not exist: $journalDir")
 
     val files = fs.listStatus(dir).filter(s => s.isFile && s.getPath.getName.endsWith(".jsonl"))
+    if (files.isEmpty) {
+      throw new WormJournalChain.IntegrityException(
+        s"no journal objects under $journalDir: there is no history to restore from")
+    }
     val out = mutable.ArrayBuffer.empty[Entry]
     files.foreach { st =>
-      val objectName = st.getPath.getName
-      val md = java.security.MessageDigest.getInstance("SHA-256")
-      var expectedChain = objectName
-      var chainBroken = false
       val in = fs.open(st.getPath)
-      try {
-        scala.io.Source.fromInputStream(in, "UTF-8").getLines().foreach { line =>
-          val t = line.trim
-          if (t.nonEmpty) {
-            try {
-              // Verify the hash chain: chain_n = sha256(chain_{n-1} + entryWithoutChainField)
-              val chainIdx = t.lastIndexOf(",\"chain\":\"")
-              if (chainIdx > 0 && !chainBroken) {
-                val entryPart  = t.substring(0, chainIdx) + "}"
-                val storedChain = t.substring(chainIdx + 10, t.length - 2)
-                md.reset()
-                md.update(expectedChain.getBytes("UTF-8"))
-                md.update(entryPart.getBytes("UTF-8"))
-                val computed = md.digest().map("%02x".format(_)).mkString
-                if (computed != storedChain) {
-                  chainBroken = true
-                  log.error(s"JOURNAL CHAIN BROKEN in $objectName — entries in this object " +
-                            s"after this point may be tampered, removed, or reordered. " +
-                            s"Treat this restore with suspicion and investigate the object.")
-                }
-                expectedChain = storedChain
-              }
-              out += parseEntry(t)
-            } catch { case e: Exception =>
-              log.warn(s"Skipping unparseable journal line in ${st.getPath}: ${e.getMessage}") }
-          }
-        }
-      } finally in.close()
+      val body =
+        try new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+        finally in.close()
+      WormJournalChain.verify(st.getPath.getName, body, key).asScala.foreach(e => out += parseEntry(e))
     }
     out.sortBy(e => (e.txId, e.ts))
   }
@@ -316,8 +313,8 @@ object WormRestoreTool {
     System.err.println("ERROR: " + msg)
     System.err.println(
       """Usage:
-        |  WormRestoreTool --journal <uri> --mode plan [--as-of-txid N]
-        |  WormRestoreTool --journal <uri> --mode materialize
+        |  WormRestoreTool --journal <uri> --journal-key-file <path> --mode plan [--as-of-txid N]
+        |  WormRestoreTool --journal <uri> --journal-key-file <path> --mode materialize
         |                  --source-prefix <uri> --restore-root <uri>
         |                  [--as-of-txid N] [--threads 8] [--no-verify]
         |""".stripMargin)

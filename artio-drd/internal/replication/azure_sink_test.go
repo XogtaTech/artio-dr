@@ -3,9 +3,6 @@ package replication
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand" // nosemgrep: go.lang.security.audit.crypto.math_random.math-random-used -- test only; random names for emulator buckets and containers, not secrets
@@ -130,7 +127,7 @@ func TestAzureSinkWORMLayoutMatchesS3(t *testing.T) {
 	sink := &ObjectSink{
 		Store: store, Reader: reader,
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 	src := "hdfs://nn:8020/w/a.dat"
@@ -167,7 +164,7 @@ func TestAzureSinkJournalVerifiesAfterRoundTrip(t *testing.T) {
 	sink := &ObjectSink{
 		Store: store, Reader: mapReader{"/w/a.dat": "v1"},
 		SourcePrefix: "hdfs://nn:8020", Prefix: "w",
-		WORM: true, JournalPrefix: "_j",
+		WORM: true, JournalPrefix: "_j", JournalKey: testJournalKey,
 	}
 	ctx := context.Background()
 
@@ -188,8 +185,8 @@ func TestAzureSinkJournalVerifiesAfterRoundTrip(t *testing.T) {
 
 	name, raw := readJournal(t, store, journalKey)
 	lines := strings.Split(strings.TrimSpace(raw), "\n")
-	if len(lines) != 3 {
-		t.Fatalf("journal has %d lines, want 3", len(lines))
+	if len(lines) != 4 {
+		t.Fatalf("journal has %d lines, want 3 entries and a seal", len(lines))
 	}
 	if err := verifyChain(name, lines); err != nil {
 		t.Fatalf("journal written to Azure does not verify: %v", err)
@@ -245,24 +242,8 @@ func readJournal(t *testing.T, store *cloud.AzureClient, key string) (string, st
 }
 
 func verifyChain(objectName string, lines []string) error {
-	chain := objectName
-	for index, line := range lines {
-		var entry map[string]any
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			return fmt.Errorf("line %d is not JSON: %w", index, err)
-		}
-		claimed, _ := entry["chain"].(string)
-		delete(entry, "chain")
-		// Re-render exactly as the sink did: the chain covers the entry JSON
-		// before the chain field was spliced in.
-		payload := line[:strings.LastIndex(line, `,"chain":"`)] + "}"
-		sum := sha256.Sum256([]byte(chain + payload))
-		chain = hex.EncodeToString(sum[:])
-		if claimed != chain {
-			return fmt.Errorf("line %d chain mismatch", index)
-		}
-	}
-	return nil
+	_, err := VerifyJournal(objectName, []byte(strings.Join(lines, "\n")+"\n"), testJournalKey)
+	return err
 }
 
 type bytesReader map[string][]byte
