@@ -39,7 +39,7 @@ type SnapshotProvider interface {
 
 // ReadinessSource is the optional per-dataset recovery-readiness report. A
 // provider that implements it gets GET /admin/readiness: 200 when the stream
-// is caught up and every critical dataset is ready, 503 otherwise — so a load
+// is caught up and every declared dataset is ready, 503 otherwise — so a load
 // balancer or a promotion script can gate on the status alone — with the full
 // report, blockers and their actions, as the body either way.
 type ReadinessSource interface {

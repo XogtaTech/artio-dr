@@ -21,7 +21,7 @@ func in(d time.Duration) *time.Time {
 }
 
 func ledger(require Requirements) Dataset {
-	return Dataset{Name: "ledger", Database: "finance", Tables: []string{"entries", "acct_*"}, Critical: true, Require: require}
+	return Dataset{Name: "ledger", Database: "finance", Tables: []string{"entries", "acct_*"}, Require: require}
 }
 
 func observe(tracker *Tracker, id int64, reason, eventType, table string) {
@@ -117,7 +117,7 @@ func TestTrackerKeepsRecordsWhenAFlushFails(t *testing.T) {
 
 func TestTrackerFoldsOverflowIntoADatabaseRecordThatStillBlocks(t *testing.T) {
 	store := &MemoryStore{}
-	everything := Dataset{Name: "all", Database: "finance", Critical: true}
+	everything := Dataset{Name: "all", Database: "finance"}
 	tracker := &Tracker{Datasets: []Dataset{everything, ledger(Requirements{})}, Store: store, MaxRecords: 2}
 	observe(tracker, 1, ReasonUnsupported, "ADD_CHECKCONSTRAINT", "a")
 	observe(tracker, 2, ReasonUnsupported, "ADD_CHECKCONSTRAINT", "b")
@@ -134,7 +134,7 @@ func TestTrackerFoldsOverflowIntoADatabaseRecordThatStillBlocks(t *testing.T) {
 	}
 	// "c" is not one of ledger's tables, but folded it can no longer be told
 	// apart, so it blocks every dataset on the database.
-	report := Evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0)
+	report := evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0)
 	if report.Ready {
 		t.Fatal("an overflow record must block conservatively")
 	}
@@ -149,7 +149,7 @@ func TestExcludedTablesBlockUntilWaivedAndANewOneBlocksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ := LoadState(store)
-	report := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0)
+	report := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0)
 	got, _ := report.Dataset("ledger")
 	if got.Ready || got.Blockers[0].Condition != ConditionExcluded ||
 		!strings.Contains(got.Blockers[0].Reason, "finance.entries (Hive ACID table)") {
@@ -161,7 +161,7 @@ func TestExcludedTablesBlockUntilWaivedAndANewOneBlocksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready || len(got.Waived) != 1 {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger"); !got.Ready || len(got.Waived) != 1 {
 		t.Fatalf("waived report = %+v", got)
 	}
 	observe(tracker, 2, ReasonOutOfScope, "CREATE_TABLE", "acct_us")
@@ -169,7 +169,7 @@ func TestExcludedTablesBlockUntilWaivedAndANewOneBlocksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
-	got, _ = Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger")
+	got, _ = evaluate([]Dataset{dataset}, state, caughtUp, nil, t0).Dataset("ledger")
 	if got.Ready || !strings.Contains(got.Blockers[0].Reason, "finance.acct_us (outside the replication filter)") {
 		t.Fatalf("a newly excluded table must block again: %+v", got)
 	}
@@ -178,7 +178,7 @@ func TestExcludedTablesBlockUntilWaivedAndANewOneBlocksAgain(t *testing.T) {
 func TestReplicationFilterThatExcludesTheDatasetIsReportedWithoutAnyEvent(t *testing.T) {
 	// A filter written in filesystem terms excludes every metastore object.
 	inScope := func(database, table string) bool { return strings.HasPrefix("/"+database, "/warehouse") }
-	report := Evaluate([]Dataset{ledger(Requirements{})}, State{}, caughtUp, inScope, t0)
+	report := evaluate([]Dataset{ledger(Requirements{})}, State{}, caughtUp, inScope, t0)
 	got, _ := report.Dataset("ledger")
 	if got.Ready || got.Excluded[0].Object != "finance" || got.Excluded[0].Reason != "outside the replication filter" {
 		t.Fatalf("report = %+v", got)
@@ -192,10 +192,10 @@ func TestStaleRequirementsBlock(t *testing.T) {
 		Reconciliations: map[string]Reconciliation{"ledger": {Dataset: "ledger", At: t0, Passed: true}},
 		Attestations:    map[string][]Attestation{"ledger": {{Dataset: "ledger", Status: AuthorizationRestored, By: "sec", Note: "n", At: t0}}},
 	}
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(30*time.Minute)).Dataset("ledger"); !got.Ready {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(30*time.Minute)).Dataset("ledger"); !got.Ready {
 		t.Fatalf("fresh results should be ready: %+v", got.Blockers)
 	}
-	got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(48*time.Hour)).Dataset("ledger")
+	got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(48*time.Hour)).Dataset("ledger")
 	if len(got.Blockers) != 2 || !strings.Contains(got.Blockers[0].Reason, "older than the required 1h0m0s") ||
 		!strings.Contains(got.Blockers[1].Reason, "older than the required 24h0m0s") {
 		t.Fatalf("stale results should block: %+v", got.Blockers)
@@ -205,7 +205,7 @@ func TestStaleRequirementsBlock(t *testing.T) {
 func TestFailedReconciliationBlocksEvenWhenNotRequired(t *testing.T) {
 	state := State{Reconciliations: map[string]Reconciliation{"ledger": {Dataset: "ledger", At: t0,
 		Error: "list DR tables: connection refused"}}}
-	got, _ := Evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
+	got, _ := evaluate([]Dataset{ledger(Requirements{})}, state, caughtUp, nil, t0).Dataset("ledger")
 	if got.Ready || !strings.Contains(got.Blockers[0].Reason, "connection refused") {
 		t.Fatalf("report = %+v", got)
 	}
@@ -231,10 +231,10 @@ func TestExpiredAndRevokedWaiversDoNotApply(t *testing.T) {
 		t.Fatal("a waiver must not be revoked twice")
 	}
 	state, _ := LoadState(store)
-	if got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(time.Minute)).Dataset("ledger"); !got.Ready {
+	if got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(time.Minute)).Dataset("ledger"); !got.Ready {
 		t.Fatal("the unexpired waiver should apply")
 	}
-	got, _ := Evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(2*time.Hour)).Dataset("ledger")
+	got, _ := evaluate([]Dataset{dataset}, state, caughtUp, nil, t0.Add(2*time.Hour)).Dataset("ledger")
 	if got.Ready || len(got.Waivers) != 2 || got.Waivers[1].RevokedBy != "c" {
 		t.Fatalf("expired and revoked waivers stay on record and do not apply: %+v", got)
 	}
@@ -254,24 +254,13 @@ func TestWaiverNeedsWhoAndWhy(t *testing.T) {
 }
 
 func TestStreamNotCaughtUpIsNotReadyEvenWithReadyDatasets(t *testing.T) {
-	report := Evaluate([]Dataset{ledger(Requirements{})}, State{},
+	report := evaluate([]Dataset{ledger(Requirements{})}, State{},
 		Stream{Phase: "HDFS_LIVE", Detail: "phase is HDFS_LIVE"}, nil, t0)
 	if report.Ready || !strings.Contains(report.Reasons[0], "not caught up: phase is HDFS_LIVE") {
 		t.Fatalf("report = %+v", report)
 	}
 	if got, _ := report.Dataset("ledger"); !got.Ready {
 		t.Fatal("dataset readiness is independent of the stream; the overall verdict needs both")
-	}
-}
-
-func TestNonCriticalDatasetDoesNotGateTheOverallVerdict(t *testing.T) {
-	scratch := Dataset{Name: "scratch", Database: "sandbox", Require: Requirements{AuthorizationAttestation: true}}
-	report := Evaluate([]Dataset{ledger(Requirements{}), scratch}, State{}, caughtUp, nil, t0)
-	if !report.Ready {
-		t.Fatalf("report = %+v", report.Reasons)
-	}
-	if got, _ := report.Dataset("scratch"); got.Ready {
-		t.Fatal("the non-critical dataset itself is still not ready")
 	}
 }
 
@@ -417,4 +406,21 @@ func TestReconcileSkipsTablesOutsideTheFilter(t *testing.T) {
 	if !result.Passed || len(result.Skipped) != 1 || result.Skipped[0].Reason != ReasonOutOfScope {
 		t.Fatalf("result = %+v", result)
 	}
+}
+
+// evaluate is Evaluate with an inventory taken for each dataset that has
+// none: the primary lists no tables beyond those the records name. Tests
+// about the inventory itself call Evaluate.
+func evaluate(datasets []Dataset, state State, stream Stream, inScope InScope, now time.Time) Report {
+	inventories := map[string]Inventory{}
+	for name, inventory := range state.Inventories {
+		inventories[name] = inventory
+	}
+	for _, dataset := range datasets {
+		if _, ok := inventories[dataset.Name]; !ok {
+			inventories[dataset.Name] = Inventory{At: now}
+		}
+	}
+	state.Inventories = inventories
+	return Evaluate(datasets, state, stream, inScope, now)
 }

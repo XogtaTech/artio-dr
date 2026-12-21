@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -247,19 +246,7 @@ func hasCheck(mismatches []Mismatch, check string) bool {
 }
 
 func (reconciler Reconciler) tablesOf(ctx context.Context, metastore Metastore, dataset Dataset) ([]string, error) {
-	names, err := metastore.TableNames(ctx, strings.ToLower(dataset.Database))
-	if err != nil {
-		return nil, err
-	}
-	var tables []string
-	for _, name := range names {
-		name = strings.ToLower(name)
-		if dataset.Covers(dataset.Database, name) {
-			tables = append(tables, name)
-		}
-	}
-	sort.Strings(tables)
-	return tables, nil
+	return tablesOf(ctx, metastore, dataset)
 }
 
 // compare checks one table. A non-empty skip is the reason (ReasonACID,

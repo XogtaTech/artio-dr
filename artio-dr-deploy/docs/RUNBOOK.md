@@ -365,7 +365,7 @@ artio-drd readiness check \
 
 (On the daemon host itself, `http://127.0.0.1:8080/admin/readiness` needs
 neither.) Exit `0` means the active daemon's stream is caught up and every
-critical dataset (or each one named) is ready. A daemon with no dataset
+declared dataset (or each one named) is ready. A daemon with no dataset
 declared is NOT READY; `--allow-empty` gates on the stream alone, for a
 deployment that deliberately declares none. Exit `1` prints every blocker
 with its action:
@@ -374,13 +374,23 @@ with its action:
   (or confirm the dataset does not need it), then
   `artio-drd readiness waive <config> --dataset <name> --condition unsupported:<EVENT_TYPE> --by <you> --reason <why> --expires <72h>`.
 - `excluded` — the dataset has an ACID table or a filtered-out table, found
-  by the stream or by the latest reconciliation (which lists every table it
-  did not compare); bring it into scope, or waive with `--condition excluded`.
+  by the stream, by the daemon's inventory of the primary metastore, or by
+  the latest reconciliation (which lists every table it did not compare);
+  bring it into scope, or waive with `--condition excluded`.
+- `inventory` — the daemon could not list the dataset's tables on the
+  primary metastore (`artio.dr.primary.hms` unset or unreachable), so it
+  cannot rule out an excluded or ACID table. No waiver covers it; restore
+  access to the primary metastore.
 - `reconciliation` — `artio-drd readiness reconcile <config> --dataset <name>`;
   investigate any mismatch it lists.
 - `authorization` — restore the dataset's Ranger policies with Ranger's export
   and import, then
   `artio-drd readiness attest <config> --dataset <name> --status restored --by <you> --note <what>`.
+
+A waiver, attestation or reconciliation dated more than 5 minutes ahead of
+the clock is refused as invalid where it is written and, if one is on
+record, named in the blocker and never counted. Check the clocks, then
+attest, reconcile or waive again.
 
 A waiver is on record with who and why and stays visible in the report.
 `--expires` is required and at most `2160h` (90 days). A waiver covers what

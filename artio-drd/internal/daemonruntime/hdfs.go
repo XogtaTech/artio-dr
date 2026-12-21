@@ -451,6 +451,15 @@ func (resources *HDFSResources) ReconcileClientsFrom(config daemonconfig.DRConfi
 	return clients
 }
 
+// LoginKerberos logs in with the configured principal, or returns nil when
+// none is configured. The caller destroys the client.
+func LoginKerberos(config daemonconfig.DRConfig) (*krbclient.Client, error) {
+	if config.Kerberos.Principal == "" {
+		return nil, nil
+	}
+	return loginKerberos(config.Kerberos)
+}
+
 // BuildReconcileClients opens only what reconciliation needs — no sinks, no
 // object-store clients, no journals — for the command-line reconcile.
 // Listing needs no key material, so neither client is given a KMS.

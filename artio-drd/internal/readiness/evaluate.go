@@ -1,6 +1,7 @@
 package readiness
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -76,19 +77,21 @@ type RequirementsView struct {
 
 // DatasetReport is one dataset's recovery readiness.
 type DatasetReport struct {
-	Name           string              `json:"name"`
-	Database       string              `json:"database"`
-	Tables         []string            `json:"tables,omitempty"`
-	Critical       bool                `json:"critical"`
-	Ready          bool                `json:"ready"`
-	Requirements   RequirementsView    `json:"requirements"`
-	Blockers       []Blocker           `json:"blockers,omitempty"`
-	Waived         []WaivedBlocker     `json:"waived,omitempty"`
-	Unsupported    []EventSummary      `json:"unsupportedEvents,omitempty"`
-	Excluded       []ExcludedItem      `json:"excluded,omitempty"`
-	Reconciliation *Reconciliation     `json:"reconciliation,omitempty"`
-	Authorization  AuthorizationStatus `json:"authorization"`
-	Waivers        []Waiver            `json:"waivers,omitempty"`
+	Name           string           `json:"name"`
+	Database       string           `json:"database"`
+	Tables         []string         `json:"tables,omitempty"`
+	Ready          bool             `json:"ready"`
+	Requirements   RequirementsView `json:"requirements"`
+	Blockers       []Blocker        `json:"blockers,omitempty"`
+	Waived         []WaivedBlocker  `json:"waived,omitempty"`
+	Unsupported    []EventSummary   `json:"unsupportedEvents,omitempty"`
+	Excluded       []ExcludedItem   `json:"excluded,omitempty"`
+	Reconciliation *Reconciliation  `json:"reconciliation,omitempty"`
+	// Inventory is the primary's view of the dataset this report was built
+	// from: the tables it covers and which are Hive ACID tables.
+	Inventory     *Inventory          `json:"inventory,omitempty"`
+	Authorization AuthorizationStatus `json:"authorization"`
+	Waivers       []Waiver            `json:"waivers,omitempty"`
 }
 
 // NoDatasetsReason is the verdict's reason when no dataset is declared.
@@ -151,10 +154,15 @@ func Evaluate(datasets []Dataset, state State, stream Stream, inScope InScope, n
 	}
 	for _, dataset := range datasets {
 		datasetReport := evaluateDataset(dataset, state, inScope, now)
-		if dataset.Critical && !datasetReport.Ready {
+		// Every declared dataset gates the verdict: a blocked dataset on the
+		// page with READY beneath it is a promotion onto a DR site that cannot
+		// serve it. To promote without one, waive its blockers (recorded, with
+		// who and why) or gate on the datasets named with `readiness check
+		// --dataset`.
+		if !datasetReport.Ready {
 			report.Ready = false
 			report.Reasons = append(report.Reasons, fmt.Sprintf(
-				"critical dataset %s is not ready: %s", dataset.Name, datasetReport.Blockers[0].Reason))
+				"dataset %s is not ready: %s", dataset.Name, datasetReport.Blockers[0].Reason))
 		}
 		report.Datasets = append(report.Datasets, datasetReport)
 	}
@@ -166,7 +174,6 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 		Name:     dataset.Name,
 		Database: dataset.Database,
 		Tables:   dataset.Tables,
-		Critical: dataset.Critical,
 		Requirements: RequirementsView{
 			Reconciliation:           dataset.Require.Reconciliation,
 			AuthorizationAttestation: dataset.Require.AuthorizationAttestation,
@@ -187,13 +194,49 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 	}
 	report.Waivers = waivers
 	block := func(blocker Blocker, covered func(Waiver) bool) {
+		var refused []string
 		for _, waiver := range waivers {
-			if waiver.Condition == blocker.Condition && waiver.Active(now) && covered(waiver) {
+			if waiver.Condition != blocker.Condition {
+				continue
+			}
+			if waiver.RevokedAt == nil && futureDated(waiver.At, now) {
+				// Never silently ignored: a waiver dated ahead is named, with
+				// why it does not count.
+				refused = append(refused, fmt.Sprintf("waiver %s by %s is dated %s, in the future beyond the "+
+					"allowed clock skew of %s, and is refused as invalid", waiver.ID, waiver.By,
+					waiver.At.UTC().Format(time.RFC3339), MaxClockSkew))
+				continue
+			}
+			if waiver.Active(now) && covered(waiver) {
 				report.Waived = append(report.Waived, WaivedBlocker{Blocker: blocker, Waiver: waiver})
 				return
 			}
 		}
+		if len(refused) > 0 {
+			blocker.Reason += "; " + strings.Join(refused, "; ")
+		}
 		report.Blockers = append(report.Blockers, blocker)
+	}
+
+	// The primary's table inventory. Without one nothing below can rule out
+	// a table outside the replication filter or a Hive ACID table that
+	// existed before replication began, so the dataset is not ready.
+	if inventory, ok := state.Inventories[dataset.Name]; ok {
+		inventory := inventory
+		report.Inventory = &inventory
+	}
+	if report.Inventory == nil || report.Inventory.Error != "" {
+		why := "no inventory was taken"
+		if report.Inventory != nil {
+			why = report.Inventory.Error
+		}
+		block(Blocker{
+			Condition: ConditionInventory,
+			Reason: "the dataset's tables on the primary metastore could not be listed (" + why + "), so a " +
+				"table outside the replication filter, or a Hive ACID table that existed before replication " +
+				"began, cannot be ruled out",
+			Action: "configure artio.dr.primary.hms and make sure the daemon can reach and read it",
+		}, func(Waiver) bool { return false })
 	}
 
 	// Skipped events, by type.
@@ -296,6 +339,12 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 		block(Blocker{Condition: ConditionReconciliation, Reason: reason,
 			Action: "resolve the listed mismatches (or wait for replication to settle), then " + reconcileAction},
 			reconcileCovered)
+	case dataset.Require.Reconciliation && result != nil && futureDated(result.At, now):
+		block(Blocker{Condition: ConditionReconciliation,
+			Reason: fmt.Sprintf("the latest reconciliation (%s) is dated %s, in the future beyond the allowed "+
+				"clock skew of %s, and is refused as invalid", RecordKey(result),
+				result.At.UTC().Format(time.RFC3339), MaxClockSkew),
+			Action: reconcileAction}, func(Waiver) bool { return false })
 	case dataset.Require.Reconciliation && result == nil:
 		block(Blocker{Condition: ConditionReconciliation,
 			Reason: "the dataset requires a reconciliation and none has been recorded",
@@ -331,6 +380,14 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 			block(Blocker{Condition: ConditionAuthorization,
 				Reason: "the dataset requires an authorization restore attestation and none has been recorded",
 				Action: attestAction}, attestCovered)
+		case futureDated(latest.At, now):
+			// Read as given it would satisfy any maximum age until the clock
+			// caught up with it. No waiver covers it: attest again.
+			block(Blocker{Condition: ConditionAuthorization,
+				Reason: fmt.Sprintf("attestation %s by %s is dated %s, in the future beyond the allowed clock "+
+					"skew of %s, and is refused as invalid", AttestationKey(latest), latest.By,
+					latest.At.UTC().Format(time.RFC3339), MaxClockSkew),
+				Action: attestAction}, func(Waiver) bool { return false })
 		case latest.Status != AuthorizationRestored:
 			block(Blocker{Condition: ConditionAuthorization,
 				Reason: fmt.Sprintf("%s attested at %s that authorization is %s: %s", latest.By,
@@ -381,17 +438,41 @@ func ExcludedItems(dataset Dataset, state State, inScope InScope) []ExcludedItem
 					result.At.UTC().Format(time.RFC3339)})
 		}
 	}
+	database := strings.ToLower(dataset.Database)
+	// The primary's inventory: every table the dataset covers, its globs
+	// expanded, checked exactly as a named table is. A Hive ACID table shows
+	// here at the first check, before any reconciliation.
+	inventory, inventoried := state.Inventories[dataset.Name]
+	inventoried = inventoried && inventory.Error == ""
+	if inventoried {
+		taken := inventory.At.UTC().Format(time.RFC3339)
+		for _, table := range inventory.ACID {
+			object := database + "." + table
+			if seen[object] {
+				continue
+			}
+			seen[object] = true
+			items = append(items, ExcludedItem{Object: object,
+				Reason: describeReason(ReasonACID) + ", found on the primary at " + taken})
+		}
+	}
 	if inScope != nil {
-		database := strings.ToLower(dataset.Database)
 		if !inScope(database, "") && !seen[database] {
 			items = append(items, ExcludedItem{Object: database, Reason: describeReason(ReasonOutOfScope)})
 		} else {
+			var tables []string
 			for _, table := range dataset.Tables {
-				if strings.ContainsAny(table, "*?[") {
-					continue
+				if !strings.ContainsAny(table, "*?[") {
+					tables = append(tables, strings.ToLower(table))
 				}
-				object := database + "." + strings.ToLower(table)
-				if !seen[object] && !inScope(database, strings.ToLower(table)) {
+			}
+			if inventoried {
+				tables = append(tables, inventory.Tables...)
+			}
+			for _, table := range tables {
+				object := database + "." + table
+				if !seen[object] && !inScope(database, table) {
+					seen[object] = true
 					items = append(items, ExcludedItem{Object: object, Reason: describeReason(ReasonOutOfScope)})
 				}
 			}
@@ -457,16 +538,53 @@ type Service struct {
 	Store    Store
 	Stream   func() Stream
 	InScope  InScope
-	Now      func() time.Time
-	CacheFor time.Duration
+	// Primary is the primary metastore every dataset's tables are listed
+	// from (Inventory). Nil leaves every dataset not ready.
+	Primary Metastore
+	// InventoryFor reuses an inventory for this long; zero takes a new one
+	// with every report. InventoryTimeout bounds one listing (default 30 s).
+	InventoryFor     time.Duration
+	InventoryTimeout time.Duration
+	Now              func() time.Time
+	CacheFor         time.Duration
 	// Proxy is recorded in every report (Report.Proxy).
 	Proxy *string
 
-	mu       sync.Mutex
-	cached   Report
-	cachedAt time.Time
-	err      error
+	mu          sync.Mutex
+	cached      Report
+	cachedAt    time.Time
+	err         error
+	inventories map[string]Inventory
+	inventoryAt time.Time
 }
+
+// inventoriesLocked returns the primary's inventory of every dataset, taking
+// a new one when the last is older than InventoryFor — or, when a listing
+// failed, older than failedInventoryRetry, so an unreachable metastore is
+// neither hammered on every scrape nor left blocking for long once back.
+func (service *Service) inventoriesLocked(current time.Time) map[string]Inventory {
+	reuseFor := service.InventoryFor
+	for _, inventory := range service.inventories {
+		if inventory.Error != "" && reuseFor > failedInventoryRetry {
+			reuseFor = failedInventoryRetry
+		}
+	}
+	if service.inventories != nil && current.Sub(service.inventoryAt) < reuseFor {
+		return service.inventories
+	}
+	timeout := service.InventoryTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	service.inventories = TakeInventories(ctx, service.Primary, service.Datasets, current)
+	service.inventoryAt = current
+	return service.inventories
+}
+
+// failedInventoryRetry bounds how long a failed inventory is reused.
+const failedInventoryRetry = 10 * time.Second
 
 // Report returns the current report.
 func (service *Service) Report() (Report, error) {
@@ -488,6 +606,7 @@ func (service *Service) Report() (Report, error) {
 	if err != nil {
 		service.cached, service.err = Report{GeneratedAt: current.UTC(), Stream: stream}, err
 	} else {
+		state.Inventories = service.inventoriesLocked(current)
 		service.cached, service.err = Evaluate(service.Datasets, state, stream, service.InScope, current), nil
 	}
 	service.cached.Proxy = service.Proxy

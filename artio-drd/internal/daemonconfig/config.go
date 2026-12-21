@@ -63,10 +63,9 @@ type DatasetConfig struct {
 	Database string `yaml:"database"`
 	// Tables are globs on table names; empty means the whole database.
 	Tables []string `yaml:"tables"`
-	// Critical datasets gate `artio-drd readiness check` and the overall
-	// verdict on /admin/readiness.
-	Critical bool                `yaml:"critical"`
-	Require  DatasetRequirements `yaml:"require"`
+	// Every declared dataset gates `artio-drd readiness check` and the
+	// overall verdict on /admin/readiness; there is no non-critical dataset.
+	Require DatasetRequirements `yaml:"require"`
 }
 
 // DatasetRequirements are a dataset's recovery requirements. Skipped and

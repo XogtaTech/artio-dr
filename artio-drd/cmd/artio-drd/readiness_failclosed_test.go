@@ -98,8 +98,9 @@ func TestReconciliationWaiverIsPinnedToTheRun(t *testing.T) {
 }
 
 func TestCheckSendsTheAdminTokenAndRefusesPlainHTTPOffLoopback(t *testing.T) {
-	service := &readiness.Service{Datasets: []readiness.Dataset{{Name: "ledger", Database: "finance", Critical: true}},
-		Store: &readiness.MemoryStore{}, Stream: func() readiness.Stream {
+	service := &readiness.Service{Datasets: []readiness.Dataset{{Name: "ledger", Database: "finance"}},
+		Primary: fakeMetastore{tables: map[string]int64{}},
+		Store:   &readiness.MemoryStore{}, Stream: func() readiness.Stream {
 			return readiness.Stream{Phase: "LIVE", Role: "ACTIVE", CaughtUp: true}
 		}}
 	server, err := admin.StartWithOptions("127.0.0.1:0", readinessProvider{service}, nil,
@@ -166,5 +167,27 @@ func TestCheckRefusesAReportInAnotherShape(t *testing.T) {
 	var out bytes.Buffer
 	if code := runReadinessCheck([]string{"--readiness-url", server.URL, "--allow-empty"}, &out); code == 0 {
 		t.Fatalf("a report in another shape must not pass, exit %d:\n%s", code, out.String())
+	}
+}
+
+// Pentest E-5: a Hive ACID table that predates replication used to be
+// invisible until a reconciliation ran. The daemon's inventory of the primary
+// finds it at the first check, and the waive command pins a waiver to it.
+func TestPreExistingACIDTableBlocksAtTheFirstCheckAndCanBeWaived(t *testing.T) {
+	h := newHarness(t, daemonconfig.DatasetRequirements{})
+	h.primary.tables["entries"] = 0
+	h.primary.tables["ledger_acid"] = 0
+	h.primary.acid["ledger_acid"] = true
+	out := h.expectNotReady("excluded")
+	if !strings.Contains(out, "finance.ledger_acid (Hive ACID table, found on the primary at") {
+		t.Fatalf("the ACID table must be named:\n%s", out)
+	}
+	if code := h.waive("--dataset", "ledger", "--condition", "excluded", "--by", "dba",
+		"--reason", "rebuilt on DR from the lake", "--expires", "24h"); code != 0 {
+		t.Fatalf("waive exit %d", code)
+	}
+	h.service.CacheFor = 0
+	if out := h.expectReady(); !strings.Contains(out, "waived [excluded] by dba") {
+		t.Fatalf("the waiver must be listed:\n%s", out)
 	}
 }
