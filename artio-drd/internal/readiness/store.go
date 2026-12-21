@@ -100,6 +100,13 @@ func RecordAttestation(store Store, attestation Attestation) error {
 		strings.TrimSpace(attestation.Note) == "" {
 		return errors.New("an attestation needs a dataset, who is attesting, and a note saying what was restored")
 	}
+	if attestation.ID == "" {
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		attestation.ID = id
+	}
 	return store.UpdateDocument(DocAttestations, func(current []byte) ([]byte, error) {
 		var document attestationsDoc
 		if err := decode(current, &document); err != nil {
@@ -117,7 +124,10 @@ func RecordAttestation(store Store, attestation Attestation) error {
 	})
 }
 
-// AddWaiver records a waiver, assigning its ID, and returns it.
+// AddWaiver records a waiver, assigning its ID, and returns it. A waiver
+// must expire, within MaxWaiverLifetime, and must be pinned to what it
+// covers: ThroughEventID for skipped events, Items for excluded tables,
+// ReconciliationID for a reconciliation, AttestationID for authorization.
 func AddWaiver(store Store, waiver Waiver) (Waiver, error) {
 	if strings.TrimSpace(waiver.Dataset) == "" || strings.TrimSpace(waiver.By) == "" ||
 		strings.TrimSpace(waiver.Reason) == "" {
@@ -125,6 +135,31 @@ func AddWaiver(store Store, waiver Waiver) (Waiver, error) {
 	}
 	if err := ValidCondition(waiver.Condition); err != nil {
 		return Waiver{}, err
+	}
+	if waiver.At.IsZero() {
+		return Waiver{}, errors.New("a waiver needs the time it was given")
+	}
+	if waiver.ExpiresAt == nil || !waiver.ExpiresAt.After(waiver.At) {
+		return Waiver{}, fmt.Errorf("a waiver must expire: give it a lifetime of at most %s", MaxWaiverLifetime)
+	}
+	if waiver.ExpiresAt.Sub(waiver.At) > MaxWaiverLifetime {
+		return Waiver{}, fmt.Errorf("a waiver may last at most %s (90 days); change the dataset's declared "+
+			"requirements for a standing exception", MaxWaiverLifetime)
+	}
+	var pinned bool
+	switch {
+	case strings.HasPrefix(waiver.Condition, ConditionUnsupportedPrefix):
+		pinned = waiver.ThroughEventID != nil
+	case waiver.Condition == ConditionExcluded:
+		pinned = len(waiver.Items) > 0
+	case waiver.Condition == ConditionReconciliation:
+		pinned = waiver.ReconciliationID != nil
+	case waiver.Condition == ConditionAuthorization:
+		pinned = waiver.AttestationID != nil
+	}
+	if !pinned {
+		return Waiver{}, fmt.Errorf("a %s waiver must be pinned to what it covers "+
+			"(the skipped events, excluded tables, reconciliation run or attestation on record)", waiver.Condition)
 	}
 	id, err := newID()
 	if err != nil {
@@ -173,8 +208,16 @@ func RevokeWaiver(store Store, id, by, reason string, at time.Time) error {
 	})
 }
 
-// RecordReconciliation stores a dataset's latest reconciliation result.
+// RecordReconciliation stores a dataset's latest reconciliation result,
+// giving it an ID if it has none.
 func RecordReconciliation(store Store, result Reconciliation) error {
+	if result.ID == "" {
+		id, err := newID()
+		if err != nil {
+			return err
+		}
+		result.ID = id
+	}
 	return store.UpdateDocument(DocReconciliations, func(current []byte) ([]byte, error) {
 		var document reconciliationsDoc
 		if err := decode(current, &document); err != nil {
@@ -224,7 +267,7 @@ func pruneWaivers(waivers []Waiver, now time.Time) []Waiver {
 func newID() (string, error) {
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate waiver ID: %w", err)
+		return "", fmt.Errorf("generate an ID: %w", err)
 	}
 	return hex.EncodeToString(raw), nil
 }

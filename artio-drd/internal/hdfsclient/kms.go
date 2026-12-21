@@ -13,6 +13,7 @@ import (
 
 	krb "github.com/jcmturner/gokrb5/v8/client"
 	"github.com/jcmturner/gokrb5/v8/spnego"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
@@ -30,17 +31,20 @@ type KMSClient struct {
 }
 
 // NewKMSClient creates a KMS decryptor. baseURL is the KMS service root, such
-// as https://kms.internal:16000/kms, without the /v1 API suffix.
+// as https://kms.internal:16000/kms, without the /v1 API suffix. It must be
+// https: the KMS answers with data encryption keys, so plain http would hand
+// them to anyone on the path. Plain http is accepted only to a loopback
+// address with ARTIO_ALLOW_LOOPBACK_HTTP=1 (see linkpolicy), for development.
 func NewKMSClient(baseURL string, httpClient HTTPDoer) (*KMSClient, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse KMS URL: %w", err)
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, errors.New("KMS URL must use http or https")
-	}
 	if parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return nil, errors.New("KMS URL must have a host and no credentials, query, or fragment")
+	}
+	if err := linkpolicy.CheckParsed("KMS URL", parsed); err != nil {
+		return nil, err
 	}
 	if httpClient == nil {
 		return nil, errors.New("KMS HTTP client is required")
@@ -54,6 +58,11 @@ func NewKMSClient(baseURL string, httpClient HTTPDoer) (*KMSClient, error) {
 func NewSPNEGOKMSClient(baseURL string, kerberosClient *krb.Client, httpClient *http.Client, spn string) (*KMSClient, error) {
 	if kerberosClient == nil || httpClient == nil || strings.TrimSpace(spn) == "" {
 		return nil, errors.New("a Kerberos client, an HTTP client and a KMS SPN are required")
+	}
+	// A redirect must never take the key request from https to http. The
+	// SPNEGO client wraps this check rather than replacing it.
+	if httpClient.CheckRedirect == nil {
+		httpClient.CheckRedirect = linkpolicy.NoDowngrade
 	}
 	return NewKMSClient(baseURL, spnego.NewClient(kerberosClient, httpClient, spn))
 }

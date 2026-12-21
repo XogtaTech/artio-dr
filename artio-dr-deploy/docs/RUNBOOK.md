@@ -357,20 +357,25 @@ A caught-up stream is necessary, not sufficient. Ask the gate:
 
 ```bash
 artio-drd readiness check \
-  --readiness-url http://<dr-node-1>:8080/admin/readiness \
-  --readiness-url http://<dr-node-2>:8080/admin/readiness \
+  --readiness-url https://<dr-node-1>:8080/admin/readiness \
+  --readiness-url https://<dr-node-2>:8080/admin/readiness \
+  --token-file <admin-token-file> --ca-file <admin-ca.pem> \
   [--dataset <name>]
 ```
 
-Exit `0` means the active daemon's stream is caught up and every critical
-dataset (or each one named) is ready. Exit `1` prints every blocker with its
-action:
+(On the daemon host itself, `http://127.0.0.1:8080/admin/readiness` needs
+neither.) Exit `0` means the active daemon's stream is caught up and every
+critical dataset (or each one named) is ready. A daemon with no dataset
+declared is NOT READY; `--allow-empty` gates on the stream alone, for a
+deployment that deliberately declares none. Exit `1` prints every blocker
+with its action:
 
 - `unsupported:<EVENT_TYPE>` — apply the skipped change to the DR metastore
   (or confirm the dataset does not need it), then
-  `artio-drd readiness waive <config> --dataset <name> --condition unsupported:<EVENT_TYPE> --by <you> --reason <why>`.
-- `excluded` — the dataset has an ACID table or a filtered-out table; bring it
-  into scope, or waive with `--condition excluded`.
+  `artio-drd readiness waive <config> --dataset <name> --condition unsupported:<EVENT_TYPE> --by <you> --reason <why> --expires <72h>`.
+- `excluded` — the dataset has an ACID table or a filtered-out table, found
+  by the stream or by the latest reconciliation (which lists every table it
+  did not compare); bring it into scope, or waive with `--condition excluded`.
 - `reconciliation` — `artio-drd readiness reconcile <config> --dataset <name>`;
   investigate any mismatch it lists.
 - `authorization` — restore the dataset's Ranger policies with Ranger's export
@@ -378,7 +383,10 @@ action:
   `artio-drd readiness attest <config> --dataset <name> --status restored --by <you> --note <what>`.
 
 A waiver is on record with who and why and stays visible in the report.
-Revoke one with `artio-drd readiness unwaive <config> --id <id> --by <you> --reason <why>`.
+`--expires` is required and at most `2160h` (90 days). A waiver covers what
+was on record when it was given — those skipped events, those excluded
+tables, that reconciliation run, that attestation — so a new one blocks
+again and needs its own decision. Revoke one with `artio-drd readiness unwaive <config> --id <id> --by <you> --reason <why>`.
 Alert on `artio_dr_recovery_ready == 0` alongside lag.
 
 ---

@@ -90,6 +90,7 @@ public final class DaemonConfig {
     private final int     adminHttpPort;
     private final String  adminBindAddress;
     private final String  adminToken;
+    private final com.xogtatech.artio.dr.admin.AdminHttpServer.Tls adminTls;
     private final int     metricsPort;
 
     // ── Spark dispatch ─────────────────────────────────────────────────────
@@ -147,6 +148,7 @@ public final class DaemonConfig {
         this.adminBindAddress           = b.adminBindAddress == null
                                             ? "127.0.0.1" : b.adminBindAddress;
         this.adminToken                 = b.adminToken;
+        this.adminTls                   = b.adminTls;
         this.metricsPort                = b.metricsPort;
         this.sinkNames                  = b.sinkNames == null
                                             ? Collections.emptyList()
@@ -214,6 +216,15 @@ public final class DaemonConfig {
             }
         }
         if (root == null) throw new ConfigValidationException("Empty config file");
+        // From here every mapping remembers which keys were read, so a key
+        // nobody read is refused by name at the end rather than ignored.
+        root = (Map<String, Object>) StrictConfigMap.wrap(root);
+        if (vaultRaw instanceof Map<?, ?>) {
+            // Read above, before the tree was wrapped.
+            Object wrappedVault = ((Map<?, ?>) ((Map<?, ?>) root.get("artio")).get("dr")).get("vault");
+            ((StrictConfigMap) wrappedVault).markRead(
+                    "addr", "namespace", "authMethod", "roleIdFile", "secretIdFile", "tokenFile");
+        }
 
         Map<String, Object> artio = requireSection(root,  "artio");
         Map<String, Object> dr    = requireSection(artio, "dr");
@@ -274,22 +285,33 @@ public final class DaemonConfig {
             bind = System.getenv().getOrDefault("ARTIO_DR_ADMIN_BIND", "127.0.0.1");
         }
         b.adminBindAddress           = bind;
-        // Token: yaml may name it, but ARTIO_DR_ADMIN_TOKEN_FILE wins — a
-        // value in yaml tends to be committed. Never a flag; a flag is in the
-        // process list. The plain ARTIO_DR_ADMIN_TOKEN variable is refused
-        // unless the operator opted in (-allow-env-secrets or
-        // ARTIO_ALLOW_ENV_SECRETS=1); see SecretEnv.
+        // Token: from a file, never inline in the yaml (a value there tends to
+        // be committed) and never a flag (a flag is in the process list).
+        // ARTIO_DR_ADMIN_TOKEN_FILE wins over admin.tokenFile. The plain
+        // ARTIO_DR_ADMIN_TOKEN variable is refused unless the operator opted
+        // in (-allow-env-secrets or ARTIO_ALLOW_ENV_SECRETS=1); see SecretEnv.
         String token;
         try {
             token = com.xogtatech.artio.dr.security.SecretEnv.read(System.getenv(),
                     "ARTIO_DR_ADMIN_TOKEN", com.xogtatech.artio.dr.security.SecretEnv.processStrict());
+            String tokenFile = strOr(admin, "tokenFile", null);
+            if ((token == null || token.isBlank()) && tokenFile != null && !tokenFile.isBlank()) {
+                token = com.xogtatech.artio.dr.security.SecretEnv.readSecretFile(
+                        java.nio.file.Path.of(tokenFile.trim()), "admin.tokenFile");
+                if (token.isBlank()) {
+                    throw new ConfigValidationException("admin.tokenFile " + tokenFile + " is empty");
+                }
+            }
         } catch (IOException | IllegalArgumentException e) {
             throw new ConfigValidationException("admin token: " + e.getMessage(), e);
         }
-        if (token == null || token.isBlank()) {
-            token = strOr(admin, "token", null);
-        }
         b.adminToken                 = (token == null || token.isBlank()) ? null : token;
+        b.adminTls                   = parseAdminTls(subMap(admin, "tls"));
+        String exposure = com.xogtatech.artio.dr.admin.AdminHttpServer.exposureProblem(
+                bind, b.adminToken != null, b.adminTls);
+        if (exposure != null) {
+            throw new ConfigValidationException(exposure);
+        }
         b.metricsPort                = intv(metrics,"port",        9090);
 
         // Parse optional kerberos: section. Absent = simple auth.
@@ -391,6 +413,12 @@ public final class DaemonConfig {
         }
 
         b.vaultClient = vaultClient;
+        try {
+            StrictConfigMap.refuseUnknown(root);
+        } catch (ConfigValidationException e) {
+            if (vaultClient != null) vaultClient.close();
+            throw e;
+        }
         return b.build();
     }
 
@@ -431,6 +459,8 @@ public final class DaemonConfig {
     public int    getAdminHttpPort()           { return adminHttpPort; }
     public String getAdminBindAddress()        { return adminBindAddress; }
     public String getAdminToken()              { return adminToken; }
+    /** The admin listener's TLS, or null for plain http (loopback only). */
+    public com.xogtatech.artio.dr.admin.AdminHttpServer.Tls getAdminTls() { return adminTls; }
     public int    getMetricsPort()             { return metricsPort; }
 
     /**
@@ -537,7 +567,14 @@ public final class DaemonConfig {
         @SuppressWarnings("unchecked")
         Map<String, Object> audit = (Map<String, Object>) a;
         boolean enabled = boolOr(audit, "enabled", false);
-        if (!enabled) return null;
+        if (!enabled) {
+            // Switched off: its settings may stay written down, but a key that
+            // is not one of them is still a mistake.
+            StrictConfigMap.known(audit, "mode", "jdbcUrl", "username", "password", "driverClassName",
+                    "driverClasspath", "properties", "schema", "poolSize", "borrowTimeoutMs", "queueCapacity",
+                    "flushMaxRows", "flushIntervalMs", "inlineFailureThreshold", "spill");
+            return null;
+        }
 
         String modeStr = strOr(audit, "mode", d.mode.name()).trim().toUpperCase();
         com.xogtatech.artio.dr.audit.AuditConfig.Mode mode;
@@ -588,6 +625,38 @@ public final class DaemonConfig {
                 intOr(audit, "inlineFailureThreshold", d.inlineFailureThreshold),
                 boolOr(spill, "enabled", d.spillEnabled),
                 strOr(spill, "dir", d.spillDir));
+    }
+
+    /**
+     * {@code admin.tls}: a PKCS#12 key store for the listener and, for mutual
+     * TLS, a PKCS#12 trust store. Passwords come from owner-only files.
+     */
+    private static com.xogtatech.artio.dr.admin.AdminHttpServer.Tls parseAdminTls(Map<String, Object> tls) {
+        String keyStore = strOr(tls, "keyStore", null);
+        String trustStore = strOr(tls, "trustStore", null);
+        String keyStorePasswordFile = strOr(tls, "keyStorePasswordFile", null);
+        String trustStorePasswordFile = strOr(tls, "trustStorePasswordFile", null);
+        if (keyStore == null || keyStore.isBlank()) {
+            if (trustStore != null || keyStorePasswordFile != null || trustStorePasswordFile != null) {
+                throw new ConfigValidationException("admin.tls needs keyStore: mutual TLS is TLS first");
+            }
+            return null;
+        }
+        try {
+            return new com.xogtatech.artio.dr.admin.AdminHttpServer.Tls(
+                    java.nio.file.Path.of(keyStore.trim()),
+                    password(keyStorePasswordFile, "admin.tls.keyStorePasswordFile"),
+                    trustStore == null || trustStore.isBlank() ? null : java.nio.file.Path.of(trustStore.trim()),
+                    password(trustStorePasswordFile, "admin.tls.trustStorePasswordFile"));
+        } catch (IOException e) {
+            throw new ConfigValidationException(e.getMessage(), e);
+        }
+    }
+
+    private static char[] password(String file, String what) throws IOException {
+        if (file == null || file.isBlank()) return null;
+        return com.xogtatech.artio.dr.security.SecretEnv.readSecretFile(
+                java.nio.file.Path.of(file.trim()), what).toCharArray();
     }
 
     /** Flatten a YAML map to {@code String -> String}, dropping null values. */
@@ -823,6 +892,7 @@ public final class DaemonConfig {
         public int    adminHttpPort              = 8080;
         public String adminBindAddress          = "127.0.0.1";
         public String adminToken;
+        public com.xogtatech.artio.dr.admin.AdminHttpServer.Tls adminTls;
         public int    metricsPort                = 9090;
         public java.util.List<String> sinkNames;
         public String sparkMaster;

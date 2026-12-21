@@ -91,14 +91,20 @@ type DatasetReport struct {
 	Waivers        []Waiver            `json:"waivers,omitempty"`
 }
 
+// NoDatasetsReason is the verdict's reason when no dataset is declared.
+const NoDatasetsReason = "no datasets declared: nothing under artio.dr.readiness.datasets, so no dataset's " +
+	"readiness can be judged (`artio-drd readiness check --allow-empty` gates on the stream alone)"
+
 // Report is the recovery-readiness report: the stream, then every declared
 // dataset.
 type Report struct {
-	GeneratedAt time.Time       `json:"generatedAt"`
-	Ready       bool            `json:"ready"`
-	Reasons     []string        `json:"reasons,omitempty"`
-	Stream      Stream          `json:"stream"`
-	Datasets    []DatasetReport `json:"datasets"`
+	GeneratedAt time.Time `json:"generatedAt"`
+	Ready       bool      `json:"ready"`
+	// NoDatasets is set when none is declared; Ready is then false.
+	NoDatasets bool            `json:"noDatasets,omitempty"`
+	Reasons    []string        `json:"reasons,omitempty"`
+	Stream     Stream          `json:"stream"`
+	Datasets   []DatasetReport `json:"datasets"`
 }
 
 // Dataset returns the named dataset's report.
@@ -129,8 +135,12 @@ func Evaluate(datasets []Dataset, state State, stream Stream, inScope InScope, n
 		report.Reasons = append(report.Reasons, "replication stream is not caught up: "+detail)
 	}
 	if len(datasets) == 0 {
-		report.Reasons = append(report.Reasons,
-			"no datasets are declared under artio.dr.readiness.datasets; only the stream is assessed")
+		// Nothing declared is nothing judged, never "ready": a promotion
+		// gate that passes on an empty requirement set passes on a config
+		// mistake. `readiness check --allow-empty` accepts it explicitly.
+		report.Ready = false
+		report.NoDatasets = true
+		report.Reasons = append(report.Reasons, NoDatasetsReason)
 	}
 	for _, dataset := range datasets {
 		datasetReport := evaluateDataset(dataset, state, inScope, now)
@@ -171,7 +181,7 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 	report.Waivers = waivers
 	block := func(blocker Blocker, covered func(Waiver) bool) {
 		for _, waiver := range waivers {
-			if waiver.Condition == blocker.Condition && waiver.Active(now) && (covered == nil || covered(waiver)) {
+			if waiver.Condition == blocker.Condition && waiver.Active(now) && covered(waiver) {
 				report.Waived = append(report.Waived, WaivedBlocker{Blocker: blocker, Waiver: waiver})
 				return
 			}
@@ -255,6 +265,12 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 		report.Reconciliation = &result
 	}
 	reconcileAction := fmt.Sprintf("run `artio-drd readiness reconcile <config> --dataset %s`", dataset.Name)
+	// A reconciliation waiver covers the run on record when it was given
+	// (or the absence of one), and no later run.
+	currentRun := RecordKey(report.Reconciliation)
+	reconcileCovered := func(waiver Waiver) bool {
+		return waiver.ReconciliationID != nil && *waiver.ReconciliationID == currentRun
+	}
 	switch result := report.Reconciliation; {
 	case result != nil && !result.Passed:
 		reason := "the latest reconciliation, at " + result.At.UTC().Format(time.RFC3339) + ", failed"
@@ -266,17 +282,18 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 				result.MismatchCount, first.Object, first.Check, first.Primary, first.DR)
 		}
 		block(Blocker{Condition: ConditionReconciliation, Reason: reason,
-			Action: "resolve the listed mismatches (or wait for replication to settle), then " + reconcileAction}, nil)
+			Action: "resolve the listed mismatches (or wait for replication to settle), then " + reconcileAction},
+			reconcileCovered)
 	case dataset.Require.Reconciliation && result == nil:
 		block(Blocker{Condition: ConditionReconciliation,
 			Reason: "the dataset requires a reconciliation and none has been recorded",
-			Action: reconcileAction}, nil)
+			Action: reconcileAction}, reconcileCovered)
 	case dataset.Require.Reconciliation && dataset.Require.ReconciliationMaxAge > 0 &&
 		now.Sub(result.At) > dataset.Require.ReconciliationMaxAge:
 		block(Blocker{Condition: ConditionReconciliation,
 			Reason: fmt.Sprintf("the latest passing reconciliation, at %s, is older than the required %s",
 				result.At.UTC().Format(time.RFC3339), dataset.Require.ReconciliationMaxAge),
-			Action: reconcileAction}, nil)
+			Action: reconcileAction}, reconcileCovered)
 	}
 
 	// Authorization, as attested.
@@ -289,23 +306,29 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 	attestAction := fmt.Sprintf("restore the dataset's Ranger (or Sentry) policies on the DR site with Ranger's "+
 		"own export and import, then record it with `artio-drd readiness attest <config> --dataset %s "+
 		"--status %s --by <who> --note <what was restored>`", dataset.Name, AuthorizationRestored)
+	// An authorization waiver covers the attestation on record when it was
+	// given (or the absence of one), and no later attestation.
+	currentAttestation := AttestationKey(report.Authorization.Latest)
+	attestCovered := func(waiver Waiver) bool {
+		return waiver.AttestationID != nil && *waiver.AttestationID == currentAttestation
+	}
 	if dataset.Require.AuthorizationAttestation {
 		latest := report.Authorization.Latest
 		switch {
 		case latest == nil:
 			block(Blocker{Condition: ConditionAuthorization,
 				Reason: "the dataset requires an authorization restore attestation and none has been recorded",
-				Action: attestAction}, nil)
+				Action: attestAction}, attestCovered)
 		case latest.Status != AuthorizationRestored:
 			block(Blocker{Condition: ConditionAuthorization,
 				Reason: fmt.Sprintf("%s attested at %s that authorization is %s: %s", latest.By,
 					latest.At.UTC().Format(time.RFC3339), latest.Status, latest.Note),
-				Action: attestAction}, nil)
+				Action: attestAction}, attestCovered)
 		case dataset.Require.AuthorizationMaxAge > 0 && now.Sub(latest.At) > dataset.Require.AuthorizationMaxAge:
 			block(Blocker{Condition: ConditionAuthorization,
 				Reason: fmt.Sprintf("the latest attestation, at %s, is older than the required %s",
 					latest.At.UTC().Format(time.RFC3339), dataset.Require.AuthorizationMaxAge),
-				Action: attestAction}, nil)
+				Action: attestAction}, attestCovered)
 		}
 	}
 
@@ -328,6 +351,23 @@ func ExcludedItems(dataset Dataset, state State, inScope InScope) []ExcludedItem
 		seen[object] = true
 		items = append(items, ExcludedItem{Object: object, Reason: describeReason(record.Reason),
 			Count: record.Count, LastEventID: record.LastEventID, LastEventAt: record.LastEventAt})
+	}
+	// Tables the latest reconciliation found on the primary and did not
+	// compare. A Hive ACID table that existed before replication started
+	// produces no event, so this is where it shows: DR does not hold it, and
+	// a reconciliation that merely skipped it must not make the dataset
+	// ready.
+	if result, ok := state.Reconciliations[dataset.Name]; ok {
+		for _, skipped := range result.Skipped {
+			object := strings.ToLower(skipped.Object)
+			if seen[object] {
+				continue
+			}
+			seen[object] = true
+			items = append(items, ExcludedItem{Object: object,
+				Reason: describeReason(skipped.Reason) + ", found by the reconciliation at " +
+					result.At.UTC().Format(time.RFC3339)})
+		}
 	}
 	if inScope != nil {
 		database := strings.ToLower(dataset.Database)
@@ -355,8 +395,36 @@ func describeReason(reason string) string {
 		return "Hive ACID table"
 	case ReasonOutOfScope:
 		return "outside the replication filter"
+	case ReasonDroppedDuringReconcile:
+		return "dropped on the primary while reconciliation ran, so not compared"
 	default:
 		return reason
+	}
+}
+
+// RecordKey identifies a reconciliation run for a waiver pin: its ID, or for
+// a record written before runs had IDs, its time. "" means none on record.
+func RecordKey(result *Reconciliation) string {
+	switch {
+	case result == nil:
+		return ""
+	case result.ID != "":
+		return result.ID
+	default:
+		return "at:" + result.At.UTC().Format(time.RFC3339Nano)
+	}
+}
+
+// AttestationKey identifies an attestation for a waiver pin, as RecordKey
+// does a reconciliation.
+func AttestationKey(attestation *Attestation) string {
+	switch {
+	case attestation == nil:
+		return ""
+	case attestation.ID != "":
+		return attestation.ID
+	default:
+		return "at:" + attestation.At.UTC().Format(time.RFC3339Nano)
 	}
 }
 

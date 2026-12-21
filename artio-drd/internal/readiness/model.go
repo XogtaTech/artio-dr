@@ -170,6 +170,9 @@ const (
 // policies on the DR site. Artio does not read or write Ranger; this is the
 // record of what the operator said, who said it and when.
 type Attestation struct {
+	// ID identifies this attestation, so an authorization waiver can be
+	// pinned to the one on record when it was given.
+	ID        string    `json:"id,omitempty"`
 	Dataset   string    `json:"dataset"`
 	Status    string    `json:"status"`
 	By        string    `json:"by"`
@@ -177,6 +180,11 @@ type Attestation struct {
 	Reference string    `json:"reference,omitempty"`
 	At        time.Time `json:"at"`
 }
+
+// MaxWaiverLifetime bounds a waiver: every waiver expires, at most this long
+// after it was given. A standing exception is a requirement that should be
+// changed in the dataset's declaration, not waived for ever.
+const MaxWaiverLifetime = 90 * 24 * time.Hour
 
 // Waiver conditions. Unsupported events are waived per type, as
 // "unsupported:<EVENT_TYPE>".
@@ -190,6 +198,11 @@ const (
 // Waiver records an operator's decision to promote a dataset despite one
 // blocker. It never hides the blocker: the report lists it as waived, with the
 // waiver beside it.
+//
+// Every waiver expires (MaxWaiverLifetime at most) and is pinned to what was
+// on record when it was given, so it covers that and nothing later: skipped
+// events up to ThroughEventID, the excluded tables in Items, the
+// reconciliation run ReconciliationID, the attestation AttestationID.
 type Waiver struct {
 	ID        string     `json:"id"`
 	Dataset   string     `json:"dataset"`
@@ -204,18 +217,31 @@ type Waiver struct {
 	ThroughEventID *int64 `json:"throughEventId,omitempty"`
 	// Items pins an excluded waiver to the tables excluded when it was given:
 	// a newly excluded table blocks again.
-	Items        []string   `json:"items,omitempty"`
-	RevokedAt    *time.Time `json:"revokedAt,omitempty"`
-	RevokedBy    string     `json:"revokedBy,omitempty"`
-	RevokeReason string     `json:"revokeReason,omitempty"`
+	Items []string `json:"items,omitempty"`
+	// ReconciliationID pins a reconciliation waiver to the run on record when
+	// it was given ("" when none was): a later run, passing or failing, is
+	// judged on its own.
+	ReconciliationID *string `json:"reconciliationId,omitempty"`
+	// AttestationID pins an authorization waiver to the attestation on
+	// record when it was given ("" when none was): a later attestation is
+	// judged on its own.
+	AttestationID *string    `json:"attestationId,omitempty"`
+	RevokedAt     *time.Time `json:"revokedAt,omitempty"`
+	RevokedBy     string     `json:"revokedBy,omitempty"`
+	RevokeReason  string     `json:"revokeReason,omitempty"`
 }
 
-// Active reports whether the waiver applies at now.
+// Active reports whether the waiver applies at now. A waiver with no expiry,
+// or one longer than MaxWaiverLifetime, never applies: AddWaiver refuses
+// both, so such a record did not come from it.
 func (waiver Waiver) Active(now time.Time) bool {
-	if waiver.RevokedAt != nil {
+	if waiver.RevokedAt != nil || waiver.ExpiresAt == nil {
 		return false
 	}
-	return waiver.ExpiresAt == nil || now.Before(*waiver.ExpiresAt)
+	if waiver.ExpiresAt.Sub(waiver.At) > MaxWaiverLifetime {
+		return false
+	}
+	return now.Before(*waiver.ExpiresAt)
 }
 
 // Mismatch is one difference reconciliation found between the primary and DR.
@@ -242,20 +268,37 @@ type Totals struct {
 	SnapshotsCompared int64 `json:"snapshotsCompared"`
 }
 
+// SkippedTable is a table reconciliation found on the primary and did not
+// compare: a Hive ACID table, one outside the replication filter, or one
+// dropped while it ran. DR does not hold it, so it blocks readiness as an
+// excluded table until it is brought into scope or waived.
+type SkippedTable struct {
+	Object string `json:"object"`
+	Reason string `json:"reason"`
+}
+
+// ReasonDroppedDuringReconcile is the skip reason, beside ReasonACID and
+// ReasonOutOfScope, for a table dropped on the primary while reconciliation
+// ran.
+const ReasonDroppedDuringReconcile = "dropped-during-reconciliation"
+
 // Reconciliation is the result of comparing one dataset on DR with the
-// primary.
+// primary. Passed says the tables it compared agree; the tables it skipped
+// are in Skipped, and each blocks readiness on its own.
 type Reconciliation struct {
-	Dataset        string     `json:"dataset"`
-	At             time.Time  `json:"at"`
-	By             string     `json:"by"`
-	Passed         bool       `json:"passed"`
-	TablesCompared int        `json:"tablesCompared"`
-	Totals         Totals     `json:"totals"`
-	Mismatches     []Mismatch `json:"mismatches,omitempty"`
-	MismatchCount  int        `json:"mismatchCount"`
-	Skipped        []string   `json:"skipped,omitempty"`
-	Notes          []string   `json:"notes,omitempty"`
-	Error          string     `json:"error,omitempty"`
+	// ID identifies the run, so a reconciliation waiver can be pinned to it.
+	ID             string         `json:"id,omitempty"`
+	Dataset        string         `json:"dataset"`
+	At             time.Time      `json:"at"`
+	By             string         `json:"by"`
+	Passed         bool           `json:"passed"`
+	TablesCompared int            `json:"tablesCompared"`
+	Totals         Totals         `json:"totals"`
+	Mismatches     []Mismatch     `json:"mismatches,omitempty"`
+	MismatchCount  int            `json:"mismatchCount"`
+	Skipped        []SkippedTable `json:"skippedTables,omitempty"`
+	Notes          []string       `json:"notes,omitempty"`
+	Error          string         `json:"error,omitempty"`
 }
 
 // State is everything persisted that the verdict is computed from.

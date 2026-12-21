@@ -364,6 +364,13 @@ the DR NameNode issue an EDEK under the DR zone's own key, decrypted through
 the DR KMS. Neither key leaves its own site, and no configuration asks you to
 copy one across.
 
+The KMS answers with data encryption keys, so `kmsUrl` must be `https`, with
+the certificate and host name verified, and a redirect to plain http is
+refused. Plain http is accepted only to a loopback address, for development,
+with `ARTIO_ALLOW_LOOPBACK_HTTP=1` (or `--allow-loopback-http`), and the
+daemon warns when it is used. The Java daemon applies the same rule to
+`vault.addr`.
+
 A file that is encrypted on the primary is never written to DR as plaintext
 unless the sink says so. Before the first byte is written, the copy checks
 that the file created for it on DR is inside an encryption zone; when it is
@@ -537,7 +544,7 @@ over the opt-in when both are set. A value that is not a boolean is an error.
 | AWS secret key, session token | `AWS_SECRET_ACCESS_KEY_FILE`, `AWS_SESSION_TOKEN_FILE` |
 | EKS/ECS container credentials token | `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (what EKS Pod Identity already sets) |
 | Azure account key, SAS, client secret | `AZURE_STORAGE_KEY_FILE`, `AZURE_STORAGE_SAS_TOKEN_FILE`, `AZURE_CLIENT_SECRET_FILE` |
-| Java daemon admin token | `ARTIO_DR_ADMIN_TOKEN_FILE` |
+| Admin API token (both daemons) | `ARTIO_DR_ADMIN_TOKEN_FILE`, or `admin.tokenFile` |
 | Java daemon audit database password, written as `${NAME}` in `artio-dr.yaml` | `NAME_FILE`, e.g. `ARTIO_DR_DB_PASSWORD_FILE` |
 | `${NAME}` in an `iceberg` config | `NAME_FILE` for every `NAME`; required for a name holding a password, secret, token, credential or key |
 
@@ -563,7 +570,9 @@ providers, a keytab, Vault placeholders in `artio-dr.yaml`).
 
 `artio-drd verify` is a one-shot check: it exits `0` when every instance is
 healthy and one reports `ACTIVE`, `1` when the fleet is unhealthy, and `2` on
-a bad invocation. Schedule it however you schedule one-shot jobs.
+a bad invocation. Schedule it however you schedule one-shot jobs. Against an admin API off
+loopback, pass `--token-file` (and `--ca-file`, or a client certificate with
+`--cert-file`/`--key-file`); see [Admin API security](#admin-api-security).
 
 ```bash
 artio-drd verify \
@@ -606,7 +615,7 @@ A dataset is **ready** when nothing blocks it:
 | Blocker | When | How it clears |
 |---|---|---|
 | `unsupported:<EVENT_TYPE>` | an in-scope event of that type was skipped; the report gives the count and the last occurrence (event ID, object, time) | apply the change to the DR metastore and waive it; or list the type under `toleratedEventTypes` if the dataset never needs it |
-| `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out | bring it into scope, or waive it |
+| `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out — whether a stream event or the latest reconciliation found it | bring it into scope, or waive it |
 | `reconciliation` | the latest reconciliation failed (always), or a required one is missing or older than its maximum age | fix the mismatches and reconcile again |
 | `authorization` | an attestation is required and none is recorded, the latest says `not-restored`, or it is older than its maximum age | restore the policies with Ranger's export and import, then attest |
 
@@ -620,31 +629,43 @@ counts under each table's location (one `getContentSummary` per side, when the
 sink carrying the metadata is an HDFS sink and both locations are on HDFS),
 and the `current-snapshot-id` of Iceberg tables. It reads metadata only. A
 mismatch is re-checked once after a settle delay, so a change still in flight
-is not reported as divergence. ACID tables and tables outside the filter are
-listed as not compared.
+is not reported as divergence. A table it does not compare — a Hive ACID
+table, one outside the filter, one dropped while it ran — is listed as not
+compared and blocks the dataset as `excluded`, so a Hive ACID table that
+existed before replication began, and so never produced an event, is still
+found and still blocks. A daemon with no dataset declared is not ready:
+nothing has been judged.
 
 **Authorization** is the customer's system. Artio never reads or writes
 Ranger; `attest` records what the operator states, who stated it and when.
 
 **Waivers** let an operator promote a dataset despite a blocker. Each records
-who and why, may expire, can be revoked, and never hides the blocker: the
-report lists it as waived beside the waiver. A waiver of skipped events
-covers the events recorded when it was given, and one of excluded tables
-covers those tables; a later event or a newly excluded table blocks again.
+who and why, expires (`--expires` is required, at most 90 days), can be
+revoked, and never hides the blocker: the report lists it as waived beside
+the waiver. Each covers what was on record when it was given and nothing
+later: a waiver of skipped events covers the events recorded then, one of
+excluded tables those tables, one of reconciliation that reconciliation run,
+one of authorization that attestation (or its absence). A later event, a
+newly excluded table, a new reconciliation run or a new attestation is
+judged on its own.
 
 ```bash
 artio-drd readiness reconcile artio-dr.yaml --dataset ledger
 artio-drd readiness attest artio-dr.yaml --dataset ledger --status restored \
   --by "sec-admin" --note "Ranger policies imported" --reference CHG-1042
 artio-drd readiness waive artio-dr.yaml --dataset ledger \
-  --condition unsupported:CREATE_FUNCTION --by "dba" --reason "function recreated on DR"
+  --condition unsupported:CREATE_FUNCTION --by "dba" --reason "function recreated on DR" \
+  --expires 72h
 artio-drd readiness unwaive artio-dr.yaml --id <waiver-id> --by "dba" --reason "..."
 
 # The promotion gate: exit 0 only when the active daemon's stream is caught up
-# and every critical dataset (or each --dataset named) is ready.
+# and every critical dataset (or each --dataset named) is ready. With no
+# dataset declared it is NOT READY, unless --allow-empty gates on the stream
+# alone.
 artio-drd readiness check \
-  --readiness-url http://dr-1.example.com:8080/admin/readiness \
-  --readiness-url http://dr-2.example.com:8080/admin/readiness
+  --readiness-url https://dr-1.example.com:8080/admin/readiness \
+  --readiness-url https://dr-2.example.com:8080/admin/readiness \
+  --token-file /etc/artio-dr/admin-token --ca-file /etc/artio-dr/ca.pem
 ```
 
 The commands that write open the daemon's ZooKeeper namespace with its
@@ -656,6 +677,40 @@ dataset ready), and per dataset `artio_dr_dataset_ready{dataset,critical}`,
 `artio_dr_dataset_waived_blockers{dataset}`.
 
 Recovery readiness is the Go daemon's; the Java daemon does not report it.
+
+### Admin API security
+
+Both daemons bind the admin API to loopback by default. Bound to any other
+address, the daemon refuses to start unless the API is served over TLS and
+every client authenticates, with a bearer token from an owner-only file or a
+client certificate (mutual TLS). With a token configured, every admin
+endpoint requires it, `/health` included (on the Go daemon, `/metrics` too).
+
+```yaml
+artio:
+  dr:
+    admin:
+      httpPort: 8080
+      bindAddress: 10.20.0.15
+      tokenFile: /etc/artio-dr/admin-token      # or ARTIO_DR_ADMIN_TOKEN_FILE
+      tls:                                      # Go daemon: PEM files
+        certFile: /etc/artio-dr/admin.crt
+        keyFile: /etc/artio-dr/admin.key
+        clientCaFile: /etc/artio-dr/clients-ca.pem   # optional: mutual TLS
+```
+
+The Java daemon takes PKCS#12 stores instead: `admin.tls.keyStore` and
+`keyStorePasswordFile`, and for mutual TLS `trustStore` and
+`trustStorePasswordFile`. `artio-drd readiness check` and `artio-drd verify`
+take `--token-file`, `--ca-file` and `--cert-file`/`--key-file`, and refuse a
+plain-http URL that is not loopback.
+
+### Strict configuration
+
+Both daemons refuse a key they do not know, naming it (`artio.dr.readines`,
+`artio.dr.sinks[0].copy.requireEncrytion`), rather than ignoring it and
+leaving the setting at its default. The same holds for `artio-drd iceberg`
+configs.
 
 ## Supported platforms
 

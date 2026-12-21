@@ -394,7 +394,8 @@ public class DaemonLifecycle implements LeaderChangeListener, AutoCloseable {
                     return updated.getLastHmsEventId();
                 },
                 config.getAdminBindAddress(),
-                config.getAdminToken());
+                config.getAdminToken(),
+                config.getAdminTls());
         adminServer.setWatermarkProvider(stateStore::readWatermarks);
         adminServer.start();
 

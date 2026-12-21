@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -56,10 +59,21 @@ func runIceberg(args []string) int {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		return 2
 	}
-	var estate icebergrepl.EstateConfig
-	if err := yaml.Unmarshal([]byte(expanded), &estate); err != nil {
+	// Decoded strictly into whichever form the file is — the estate form
+	// when it has `clouds`, the pair form otherwise — so a misspelt key is
+	// refused, named, rather than dropped.
+	var probe map[string]any
+	if err := yaml.Unmarshal([]byte(expanded), &probe); err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		return 2
+	}
+	_, estateForm := probe["clouds"]
+	var estate icebergrepl.EstateConfig
+	if estateForm {
+		if err := decodeStrict(expanded, &estate); err != nil {
+			fmt.Fprintln(os.Stderr, "config:", err)
+			return 2
+		}
 	}
 	once := false
 	for _, a := range args[1:] {
@@ -73,7 +87,7 @@ func runIceberg(args []string) int {
 		return runEstate(ctx, estate, once)
 	}
 	var cfg icebergrepl.Config
-	if err := yaml.Unmarshal([]byte(expanded), &cfg); err != nil {
+	if err := decodeStrict(expanded, &cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "config:", err)
 		return 2
 	}
@@ -156,4 +170,22 @@ func runEstate(ctx context.Context, estate icebergrepl.EstateConfig, once bool) 
 		}
 	}
 	return 0
+}
+
+// decodeStrict decodes one YAML document, refusing keys the target does not
+// know and a second document.
+func decodeStrict(text string, into any) error {
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(into); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("the file is empty")
+		}
+		return fmt.Errorf("%w (unknown keys are refused, not ignored)", err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return errors.New("the file holds more than one YAML document")
+	}
+	return nil
 }

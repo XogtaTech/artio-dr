@@ -14,6 +14,12 @@ var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 var caughtUp = Stream{Phase: "LIVE", Role: "ACTIVE", CaughtUp: true}
 
+// in is t0 plus d, as a waiver expiry.
+func in(d time.Duration) *time.Time {
+	at := t0.Add(d)
+	return &at
+}
+
 func ledger(require Requirements) Dataset {
 	return Dataset{Name: "ledger", Database: "finance", Tables: []string{"entries", "acct_*"}, Critical: true, Require: require}
 }
@@ -150,7 +156,8 @@ func TestExcludedTablesBlockUntilWaivedAndANewOneBlocksAgain(t *testing.T) {
 		t.Fatalf("report = %+v", got)
 	}
 	if _, err := AddWaiver(store, Waiver{Dataset: "ledger", Condition: ConditionExcluded, By: "dba",
-		Reason: "entries is rebuilt from the lake on DR", At: t0, Items: []string{"finance.entries"}}); err != nil {
+		Reason: "entries is rebuilt from the lake on DR", At: t0, ExpiresAt: in(72 * time.Hour),
+		Items: []string{"finance.entries"}}); err != nil {
 		t.Fatal(err)
 	}
 	state, _ = LoadState(store)
@@ -207,13 +214,13 @@ func TestFailedReconciliationBlocksEvenWhenNotRequired(t *testing.T) {
 func TestExpiredAndRevokedWaiversDoNotApply(t *testing.T) {
 	store := &MemoryStore{}
 	dataset := ledger(Requirements{AuthorizationAttestation: true})
-	expires := t0.Add(time.Hour)
+	none := ""
 	if _, err := AddWaiver(store, Waiver{Dataset: "ledger", Condition: ConditionAuthorization, By: "a",
-		Reason: "r", At: t0, ExpiresAt: &expires}); err != nil {
+		Reason: "r", At: t0, ExpiresAt: in(time.Hour), AttestationID: &none}); err != nil {
 		t.Fatal(err)
 	}
 	revocable, err := AddWaiver(store, Waiver{Dataset: "ledger", Condition: ConditionAuthorization, By: "b",
-		Reason: "r", At: t0})
+		Reason: "r", At: t0, ExpiresAt: in(72 * time.Hour), AttestationID: &none})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +371,7 @@ func TestReconcileComparesTablesPartitionsFilesAndIcebergSnapshots(t *testing.T)
 	if result.MismatchCount != 5 {
 		t.Errorf("mismatch count = %d, want 5: %v", result.MismatchCount, got)
 	}
-	if len(result.Skipped) != 1 || !strings.Contains(result.Skipped[0], "acct_us (Hive ACID") {
+	if len(result.Skipped) != 1 || result.Skipped[0] != (SkippedTable{Object: "finance.acct_us", Reason: ReasonACID}) {
 		t.Errorf("skipped = %v", result.Skipped)
 	}
 	if result.Totals.SnapshotsCompared != 1 || result.Totals.FilesCompared != 2 ||
@@ -407,7 +414,7 @@ func TestReconcileSkipsTablesOutsideTheFilter(t *testing.T) {
 	reconciler := Reconciler{Primary: primary, DR: dr,
 		InScope: func(_, table string) bool { return table != "acct_eu" }}
 	result := reconciler.Reconcile(context.Background(), ledger(Requirements{}), "ops")
-	if !result.Passed || len(result.Skipped) != 1 || !strings.Contains(result.Skipped[0], "outside the replication filter") {
+	if !result.Passed || len(result.Skipped) != 1 || result.Skipped[0].Reason != ReasonOutOfScope {
 		t.Fatalf("result = %+v", result)
 	}
 }

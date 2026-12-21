@@ -7,14 +7,27 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsParameters;
+import com.sun.net.httpserver.HttpsServer;
 import com.xogtatech.artio.dr.common.JsonMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.TrustManagerFactory;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 
@@ -31,12 +44,15 @@ import java.util.concurrent.Executors;
  * for a handful of trivial endpoints. Runs on a small fixed-size executor.
  *
  * <p>Binds to loopback by default so a daemon started with defaults is not
- * reachable from the network. A bearer token (adminToken) is required on the
- * mutating endpoints (/admin/resign, /admin/watermark/hms); take it from the
- * environment, never a flag — a flag is in the process list. Read-only
- * endpoints (/health, /admin/watermark) stay open for load balancers and
- * Prometheus. The token is compared in constant time. Network isolation is a
- * second layer, not the only one.
+ * reachable from the network. The mutating endpoints (/admin/resign,
+ * /admin/watermark/hms) are refused unless a bearer token (adminToken) is
+ * configured; take it from a file, never a flag — a flag is in the process
+ * list. With a token configured, every endpoint requires it, reads included.
+ * The token is compared in constant time.
+ *
+ * <p>Off loopback the server refuses to start unless it serves TLS (a PKCS#12
+ * key store) and authenticates clients, with the token or with client
+ * certificates checked against a trust store (mutual TLS).
  */
 public final class AdminHttpServer implements AutoCloseable {
 
@@ -49,7 +65,48 @@ public final class AdminHttpServer implements AutoCloseable {
     private final HmsWatermarkResetHandler hmsWatermarkResetHandler;   // nullable
     private final String bindAddress;       // "127.0.0.1" unless told otherwise
     private final byte[] adminToken;        // null means mutations are refused
+    private final Tls tls;                  // null serves plain http (loopback only)
     private HttpServer server;
+
+    /**
+     * The listener's TLS: a PKCS#12 key store holding its certificate and
+     * key, and optionally a trust store whose CAs client certificates must
+     * chain to, which makes it mutual TLS.
+     */
+    public record Tls(Path keyStore, char[] keyStorePassword, Path trustStore, char[] trustStorePassword) {
+        public Tls {
+            Objects.requireNonNull(keyStore, "keyStore");
+        }
+
+        public boolean mutual() {
+            return trustStore != null;
+        }
+    }
+
+    /** True for localhost, 127.0.0.0/8 and ::1. Names are not resolved. */
+    public static boolean isLoopback(String host) {
+        if (host == null) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+        if (h.equals("localhost") || h.equals("::1") || h.equals("0:0:0:0:0:0:0:1")) return true;
+        return h.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+    }
+
+    /**
+     * The rule both the config loader and {@link #start()} apply: off
+     * loopback, TLS and client authentication (a token or mutual TLS).
+     * Returns null when the posture is acceptable, else why it is not.
+     */
+    public static String exposureProblem(String bindAddress, boolean tokenSet, Tls tls) {
+        if (isLoopback(bindAddress)) return null;
+        if (tls == null || (!tokenSet && !tls.mutual())) {
+            return "admin.bindAddress " + bindAddress + " is not a loopback address, so the admin API would "
+                    + "be reachable from the network: configure admin.tls.keyStore, and authenticate clients "
+                    + "with admin.tls.trustStore (mutual TLS) or a bearer token in admin.tokenFile "
+                    + "(or ARTIO_DR_ADMIN_TOKEN_FILE); or bind 127.0.0.1";
+        }
+        return null;
+    }
 
     public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler) {
         this(port, healthProvider, resignHandler, null, null, null);
@@ -70,7 +127,20 @@ public final class AdminHttpServer implements AutoCloseable {
     public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler,
                            HmsWatermarkResetHandler hmsWatermarkResetHandler,
                            String bindAddress, String adminToken) {
+        this(port, healthProvider, resignHandler, hmsWatermarkResetHandler, bindAddress, adminToken, null);
+    }
+
+    /**
+     * Full constructor with TLS.
+     *
+     * @param tls null serves plain http, which {@link #start()} accepts only
+     *            on loopback
+     */
+    public AdminHttpServer(int port, HealthProvider healthProvider, ResignHandler resignHandler,
+                           HmsWatermarkResetHandler hmsWatermarkResetHandler,
+                           String bindAddress, String adminToken, Tls tls) {
         this.port = port;
+        this.tls = tls;
         this.healthProvider = Objects.requireNonNull(healthProvider, "healthProvider");
         this.resignHandler  = Objects.requireNonNull(resignHandler, "resignHandler");
         this.hmsWatermarkResetHandler = hmsWatermarkResetHandler;
@@ -97,13 +167,35 @@ public final class AdminHttpServer implements AutoCloseable {
     public void setWatermarkProvider(WatermarkProvider p) { this.watermarkProvider = p; }
 
     public void start() throws IOException {
-        server = HttpServer.create(new InetSocketAddress(bindAddress, port), 0);
-        server.createContext("/health",       new HealthEndpoint());
+        String problem = exposureProblem(bindAddress, adminToken != null, tls);
+        if (problem != null) {
+            throw new IllegalStateException("refusing to start the admin API: " + problem);
+        }
+        InetSocketAddress address = new InetSocketAddress(bindAddress, port);
+        if (tls != null) {
+            HttpsServer https = HttpsServer.create(address, 0);
+            SSLContext context = sslContext(tls);
+            https.setHttpsConfigurator(new HttpsConfigurator(context) {
+                @Override
+                public void configure(HttpsParameters params) {
+                    SSLParameters parameters = context.getDefaultSSLParameters();
+                    parameters.setProtocols(new String[] {"TLSv1.3", "TLSv1.2"});
+                    parameters.setNeedClientAuth(tls.mutual());
+                    params.setSSLParameters(parameters);
+                }
+            });
+            server = https;
+        } else {
+            server = HttpServer.create(address, 0);
+        }
+        // With a token configured every endpoint requires it; without one,
+        // reads are open (loopback only) and mutations are refused.
+        server.createContext("/health",       readGate(new HealthEndpoint()));
         server.createContext("/admin/resign", new TokenGate(new ResignEndpoint()));
         if (hmsWatermarkResetHandler != null) {
             server.createContext("/admin/watermark/hms", new TokenGate(new HmsWatermarkEndpoint()));
         }
-        server.createContext("/admin/watermark", new WatermarkEndpoint());
+        server.createContext("/admin/watermark", readGate(new WatermarkEndpoint()));
         server.setExecutor(Executors.newFixedThreadPool(2, r -> {
             Thread t = new Thread(r, "artio-dr-admin");
             t.setDaemon(true);
@@ -116,8 +208,37 @@ public final class AdminHttpServer implements AutoCloseable {
                    + "ARTIO_DR_ADMIN_TOKEN_FILE). Reads stay open.",
                      bindAddress, port);
         } else {
-            log.info("Admin HTTP server listening on {}:{} (mutating endpoints "
-                   + "require the admin token)", bindAddress, port);
+            log.info("Admin {} server listening on {}:{} (every endpoint requires "
+                   + "the admin token)", tls == null ? "HTTP" : "HTTPS", bindAddress, port);
+        }
+    }
+
+    private HttpHandler readGate(HttpHandler next) {
+        return adminToken == null ? next : new TokenGate(next);
+    }
+
+    private static SSLContext sslContext(Tls tls) throws IOException {
+        try {
+            KeyStore keys = KeyStore.getInstance("PKCS12");
+            try (InputStream in = Files.newInputStream(tls.keyStore())) {
+                keys.load(in, tls.keyStorePassword());
+            }
+            KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            kmf.init(keys, tls.keyStorePassword());
+            TrustManagerFactory tmf = null;
+            if (tls.trustStore() != null) {
+                KeyStore trust = KeyStore.getInstance("PKCS12");
+                try (InputStream in = Files.newInputStream(tls.trustStore())) {
+                    trust.load(in, tls.trustStorePassword());
+                }
+                tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                tmf.init(trust);
+            }
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(kmf.getKeyManagers(), tmf == null ? null : tmf.getTrustManagers(), null);
+            return context;
+        } catch (GeneralSecurityException e) {
+            throw new IOException("admin TLS: " + e.getMessage(), e);
         }
     }
 
