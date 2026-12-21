@@ -272,6 +272,11 @@ func evaluateDataset(dataset Dataset, state State, inScope InScope, now time.Tim
 		return waiver.ReconciliationID != nil && *waiver.ReconciliationID == currentRun
 	}
 	switch result := report.Reconciliation; {
+	case result != nil && result.Unreadable != "":
+		// Nothing on record can be trusted, not even the tables it skipped,
+		// so no waiver covers it: only a new reconciliation does.
+		block(Blocker{Condition: ConditionReconciliation, Reason: result.Unreadable,
+			Action: reconcileAction}, func(Waiver) bool { return false })
 	case result != nil && !result.Passed:
 		reason := "the latest reconciliation, at " + result.At.UTC().Format(time.RFC3339) + ", failed"
 		if result.Error != "" {

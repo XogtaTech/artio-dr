@@ -1,10 +1,12 @@
 package zkstate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -188,11 +190,46 @@ func (client *Client) readWatermarks() (Watermarks, error) {
 	if err != nil {
 		return Watermarks{}, fmt.Errorf("read ZooKeeper watermarks: %w", err)
 	}
-	var watermarks Watermarks
-	if err := json.Unmarshal(payload, &watermarks); err != nil {
+	watermarks, err := DecodeWatermarks(payload)
+	if err != nil {
 		return Watermarks{}, fmt.Errorf("decode ZooKeeper watermarks: %w", err)
 	}
 	return watermarks, nil
+}
+
+// DecodeWatermarks reads the stored watermarks strictly: every field must be
+// present, no other key is allowed, and nothing may follow the document. A
+// missing position read as zero would silently move the stream's resume
+// point, so a record in any other shape is refused.
+func DecodeWatermarks(payload []byte) (Watermarks, error) {
+	var stored struct {
+		LastHDFSTxID   *int64     `json:"lastHdfsTxId"`
+		LastHMSEventID *int64     `json:"lastHmsEventId"`
+		UpdatedAt      *time.Time `json:"updatedAt"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&stored); err != nil {
+		return Watermarks{}, err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return Watermarks{}, errors.New("unexpected data after the watermarks")
+	}
+	var missing []string
+	if stored.LastHDFSTxID == nil {
+		missing = append(missing, "lastHdfsTxId")
+	}
+	if stored.LastHMSEventID == nil {
+		missing = append(missing, "lastHmsEventId")
+	}
+	if stored.UpdatedAt == nil {
+		missing = append(missing, "updatedAt")
+	}
+	if len(missing) > 0 {
+		return Watermarks{}, fmt.Errorf("watermarks lack %s", strings.Join(missing, ", "))
+	}
+	return Watermarks{LastHDFSTxID: *stored.LastHDFSTxID, LastHMSEventID: *stored.LastHMSEventID,
+		UpdatedAt: *stored.UpdatedAt}, nil
 }
 
 func (client *Client) WriteWatermarks(watermarks Watermarks) error {

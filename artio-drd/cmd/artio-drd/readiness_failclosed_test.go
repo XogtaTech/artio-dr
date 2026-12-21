@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +123,48 @@ func TestCheckSendsTheAdminTokenAndRefusesPlainHTTPOffLoopback(t *testing.T) {
 	if code := runReadinessCheck([]string{"--readiness-url", "http://dr1.example:8080/admin/readiness"},
 		io.Discard); code != 2 {
 		t.Fatalf("plain http off loopback must be refused before any request, exit %d", code)
+	}
+}
+
+// A reconciliation stored in the shape before skipped tables were renamed:
+// it passed and skipped a Hive ACID table. The gate must say a reconcile is
+// required, refuse to waive it, and go ready once a new run replaces it.
+func TestOldShapeReconciliationRecordNeedsAReconcile(t *testing.T) {
+	h := newHarness(t, daemonconfig.DatasetRequirements{})
+	h.replicate("CREATE_TABLE", "entries")
+	if err := h.store.UpdateDocument(readiness.DocReconciliations, func([]byte) ([]byte, error) {
+		return []byte(`{"datasets":{"ledger":{"dataset":"ledger","at":"2026-12-01T09:00:00Z","by":"ops",` +
+			`"passed":true,"tablesCompared":1,"totals":{},"mismatchCount":0,"skipped":["finance.balances"]}}}`), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := h.expectNotReady("reconciliation")
+	if !strings.Contains(out, "reconcile required") || !strings.Contains(out, "readiness reconcile") {
+		t.Fatalf("the gate must name that a reconcile is required:\n%s", out)
+	}
+	if code := h.waive("--dataset", "ledger", "--condition", "reconciliation", "--by", "lead",
+		"--reason", "r", "--expires", "4h"); code != 2 {
+		t.Fatalf("an unreadable record must not be waivable, exit %d", code)
+	}
+	if code := h.reconcileACID(map[string]int64{"entries": 1, "balances": 4}, map[string]int64{"entries": 1},
+		map[string]bool{"balances": true}); code != 0 {
+		t.Fatalf("reconcile exit %d", code)
+	}
+	// The new run records the ACID table it skipped, which now blocks as
+	// excluded instead of vanishing.
+	h.expectNotReady("excluded")
+}
+
+// The gate reads the daemon's report strictly: a field it does not know is
+// an unreadable input, not a field read as empty.
+func TestCheckRefusesAReportInAnotherShape(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(response, `{"ready":true,"datasets":[],"stream":{"phase":"LIVE","role":"ACTIVE","caughtUp":true},"blockedBy":["ledger"]}`)
+	}))
+	defer server.Close()
+	var out bytes.Buffer
+	if code := runReadinessCheck([]string{"--readiness-url", server.URL, "--allow-empty"}, &out); code == 0 {
+		t.Fatalf("a report in another shape must not pass, exit %d:\n%s", code, out.String())
 	}
 }
