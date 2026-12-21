@@ -11,8 +11,18 @@ import org.apache.curator.retry.RetryOneTime;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -107,27 +117,13 @@ class ZkStateStoreTest {
      * plus the internal lock must preserve BOTH streams' progress.
      */
     @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES) // a hang guard only; nothing below waits on the clock
     void concurrentAdvancesDoNotLoseUpdates() throws Exception {
         store.writeWatermarks(Watermarks.uninitialized());
-
         int iterations = 200;
-        Thread hdfsThread = new Thread(() -> {
-            for (long i = 1; i <= iterations; i++) {
-                try { store.advanceHdfsTxId(i); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            }
-        }, "test-hdfs-poller");
-        Thread hmsThread = new Thread(() -> {
-            for (long i = 1; i <= iterations; i++) {
-                try { store.advanceHmsEventId(i); }
-                catch (Exception e) { throw new RuntimeException(e); }
-            }
-        }, "test-hms-poller");
-
-        hdfsThread.start();
-        hmsThread.start();
-        hdfsThread.join(30_000);
-        hmsThread.join(30_000);
+        runTogether(
+                () -> { for (long i = 1; i <= iterations; i++) store.advanceHdfsTxId(i); return null; },
+                () -> { for (long i = 1; i <= iterations; i++) store.advanceHmsEventId(i); return null; });
 
         Watermarks final_ = store.readWatermarks();
         assertThat(final_.getLastHdfsTxId())
@@ -136,6 +132,65 @@ class ZkStateStoreTest {
         assertThat(final_.getLastHmsEventId())
                 .as("HMS watermark must reach %d despite concurrent HDFS advances", iterations)
                 .isEqualTo(iterations);
+    }
+
+    /**
+     * The case the in-process monitor cannot cover: two stores — two daemons,
+     * each with its own ZooKeeper session — advancing the same record. Each
+     * advance must be a compare-and-set on the znode's version, or one store's
+     * write of a stale read silently reverts the other's stream.
+     */
+    @Test
+    @Timeout(value = 10, unit = TimeUnit.MINUTES) // a hang guard only
+    void advancesFromTwoStoresDoNotLoseUpdates() throws Exception {
+        store.writeWatermarks(Watermarks.uninitialized());
+        try (CuratorFramework other = CuratorFrameworkFactory.builder()
+                .connectString(zk.getConnectString())
+                .namespace(zk.namespace())
+                .retryPolicy(new RetryOneTime(100))
+                .build()) {
+            other.start();
+            other.blockUntilConnected();
+            ZkStateStore second = new ZkStateStore(other);
+            int iterations = 200;
+            // Each store advances one stream only, so a value one store's
+            // stale write reverts is never written again by anyone.
+            runTogether(
+                    () -> { for (long i = 1; i <= iterations; i++) store.advanceHdfsTxId(i); return null; },
+                    () -> { for (long i = 1; i <= iterations; i++) second.advanceHmsEventId(i); return null; });
+            for (Watermarks w : List.of(store.readWatermarks(), second.readWatermarks())) {
+                assertThat(w.getLastHdfsTxId()).as("HDFS watermark across two stores").isEqualTo(iterations);
+                assertThat(w.getLastHmsEventId()).as("HMS watermark across two stores").isEqualTo(iterations);
+            }
+        }
+    }
+
+    /**
+     * Runs every task at once — all released by one latch — and waits for each
+     * to finish, rethrowing the first failure. Completion is what is awaited,
+     * never a wall-clock budget, so a slow host makes this slower, not wrong.
+     */
+    @SafeVarargs
+    private static void runTogether(Callable<Void>... tasks) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.length);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<Void>> running = new ArrayList<>();
+            for (Callable<Void> task : tasks) {
+                running.add(pool.submit(() -> { start.await(); return task.call(); }));
+            }
+            start.countDown();
+            for (Future<Void> f : running) {
+                try {
+                    f.get();
+                } catch (ExecutionException e) {
+                    if (e.getCause() instanceof Exception cause) throw cause;
+                    throw e;
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     /** Watermark advances are monotonic — a stale/lower value must be ignored. */

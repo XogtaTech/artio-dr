@@ -239,23 +239,76 @@ func (client *Client) WriteWatermarks(watermarks Watermarks) error {
 }
 
 func (client *Client) UpdateHDFSWatermark(txID int64, updatedAt time.Time) error {
-	client.watermarkMu.Lock()
-	defer client.watermarkMu.Unlock()
-	watermarks, err := client.readWatermarks()
-	if err != nil {
-		return err
-	}
-	return client.writeWatermarks(watermarks.WithHDFS(txID, updatedAt))
+	return client.updateWatermarks(func(watermarks Watermarks) Watermarks {
+		return watermarks.WithHDFS(txID, updatedAt)
+	})
 }
 
 func (client *Client) UpdateHMSWatermark(eventID int64, updatedAt time.Time) error {
+	return client.updateWatermarks(func(watermarks Watermarks) Watermarks {
+		return watermarks.WithHMS(eventID, updatedAt)
+	})
+}
+
+// casBackoff is a varying wait of up to attempt+1 milliseconds, at most 20.
+// The clock's nanoseconds are jitter enough to break two writers' lockstep.
+func casBackoff(attempt int) time.Duration {
+	limit := int64(min(attempt+1, 20)) * int64(time.Millisecond)
+	return time.Duration(time.Now().UnixNano() % limit)
+}
+
+// maxWatermarkAttempts bounds how often one update re-reads after another
+// writer got there first.
+const maxWatermarkAttempts = 100
+
+// updateWatermarks changes one stream's watermark as a ZooKeeper
+// compare-and-set: it reads the record and its version, applies update, and
+// writes only if the version is still the one read; a create races the same
+// way. When another writer — the other stream in this process, or another
+// daemon's client — got there first, the write is refused (ErrBadVersion,
+// ErrNodeExists) and the update starts again from what that writer left, so
+// neither stream's progress is overwritten by a stale read. watermarkMu only
+// keeps this process's streams from spinning against each other; correctness
+// across clients is the version check.
+func (client *Client) updateWatermarks(update func(Watermarks) Watermarks) error {
 	client.watermarkMu.Lock()
 	defer client.watermarkMu.Unlock()
-	watermarks, err := client.readWatermarks()
-	if err != nil {
-		return err
+	watermarksPath := client.fullPath(watermarkPath)
+	for attempt := 0; attempt < maxWatermarkAttempts; attempt++ {
+		payload, stat, err := client.connection.Get(watermarksPath)
+		exists := true
+		current := Watermarks{LastHDFSTxID: -1, LastHMSEventID: -1, UpdatedAt: time.Unix(0, 0).UTC()}
+		switch {
+		case errors.Is(err, zk.ErrNoNode):
+			exists = false
+		case err != nil:
+			return fmt.Errorf("read ZooKeeper watermarks: %w", err)
+		default:
+			if current, err = DecodeWatermarks(payload); err != nil {
+				return fmt.Errorf("decode ZooKeeper watermarks: %w", err)
+			}
+		}
+		next, err := json.Marshal(update(current))
+		if err != nil {
+			return err
+		}
+		if exists {
+			_, err = client.connection.Set(watermarksPath, next, stat.Version)
+		} else {
+			_, err = client.connection.Create(watermarksPath, next, 0, client.acl)
+		}
+		if errors.Is(err, zk.ErrBadVersion) || errors.Is(err, zk.ErrNodeExists) || errors.Is(err, zk.ErrNoNode) {
+			// Lost the race: back off a random, growing while before the
+			// re-read, so two writers in lockstep cannot keep colliding.
+			time.Sleep(casBackoff(attempt))
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("write ZooKeeper watermarks: %w", err)
+		}
+		return nil
 	}
-	return client.writeWatermarks(watermarks.WithHMS(eventID, updatedAt))
+	return fmt.Errorf("write ZooKeeper watermarks: lost %d compare-and-set races in a row", maxWatermarkAttempts)
 }
 
 func (client *Client) writeWatermarks(watermarks Watermarks) error {
