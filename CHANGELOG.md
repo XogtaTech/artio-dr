@@ -4,8 +4,38 @@ Earlier releases are described on the GitHub releases page.
 
 ## Unreleased
 
-- The README says `ci/check.sh` needs no network access (artio-drd's
-  dependencies are vendored).
+### Changed
+- One proxy rule: both daemons now follow artio-ingest's `docs/PROXY.md`
+  and pass its test vectors, `docs/proxy-conformance.json` (129 cases),
+  copied here and diff-checked by `ci/check.sh` against artio-ingest's
+  `main` (`ARTIO_INGEST_PROXY_VECTORS_REF` picks another ref; an unreachable
+  upstream fails the check). Go (`internal/proxyenv`) and JVM
+  (`ProxyEnvironment`) each test every case. What changed to get there:
+  - `HTTPS_PROXY` and `https_proxy` (likewise `HTTP_PROXY`, `NO_PROXY`) set
+    to different values stops startup; an empty upper-case value falls back
+    to the lower-case one.
+  - `NO_PROXY`: `.name` and `*.name` match names under it only, not the
+    name itself (the JVM matched the bare name); a `:port` on a name or
+    address is honoured (the JVM dropped it, widening the exemption); a
+    name never matches an IP-literal destination; a malformed entry stops
+    startup naming the variable and position (it was skipped).
+  - Always direct now also covers `kubernetes.default`,
+    `kubernetes.default.svc` and names under it, IPv4-mapped loopback and
+    link-local addresses, and `KUBERNETES_SERVICE_HOST` compared as an
+    address (`fd12::1` = `fd12:0::1`).
+  - JVM: the rule is installed as the default `ProxySelector` (exact,
+    ports and ranges included), unless `-Dhttps.proxyHost` or
+    `-Dhttp.proxyHost` is given; `HTTP_PROXY` is honoured for http
+    destinations (`http.proxyHost`/`http.proxyPort`, and carried to Spark
+    executors); a `NO_PROXY` entry `http.nonProxyHosts` cannot say is
+    warned. The s3a and gcs connector options take the proxy the rule picks
+    for the store's endpoint.
+  - The recorded proxy is `scheme://host:port` with credentials as
+    `REDACTED` (both proxies as `https:<a> http:<b>` when they differ), in
+    the readiness report, the verify health snapshot and the Java daemon's
+    `event=proxy` line; it was the HTTPS proxy's `host:port` alone.
+- The README says `ci/check.sh` builds offline (artio-drd's dependencies
+  are vendored) and reads only the shared proxy vectors from GitHub.
 
 ## v1.5.1
 

@@ -17,9 +17,9 @@ import org.slf4j.LoggerFactory
  * The executor's JVM gets the proxy as its own properties
  * (ProxyEnvironment.applyToSystemProperties), which is what the ABFS
  * connector reads. The s3a and gcs connectors read only their own options,
- * so those are set from the same variables, unless the sink's Hadoop
- * properties set them already (the operator's choice wins) or NO_PROXY names
- * the store's endpoint. The driver carries the variables to the executors
+ * so those are set from the same rule (the proxy it picks for the store's
+ * endpoint, its port honoured), unless the sink's Hadoop properties set them
+ * already (the operator's choice wins) or the rule keeps the endpoint direct. The driver carries the variables to the executors
  * (spark.executorEnv, see SparkContextHolder). TLS is end to end through the
  * proxy's CONNECT tunnel, verified against the store's name.
  */
@@ -38,18 +38,27 @@ object HadoopProxy {
     configure(conf, mapping, System.getenv("KUBERNETES_SERVICE_HOST"))
   }
 
-  /** The connector options for `mapping`, each only where unset. */
+  /**
+   * The connector options for `mapping`, each only where unset: the proxy
+   * the rule picks for the store's endpoint (none when NO_PROXY or the
+   * always-direct rule keeps it direct). `kubernetesHost` is unused: the
+   * mapping's rule already carries KUBERNETES_SERVICE_HOST.
+   */
   def configure(conf: Configuration, mapping: ProxyEnvironment.Mapping, kubernetesHost: String): Unit = {
-    if (!mapping.proxy().isPresent) return
-    val proxy = mapping.proxy().get()
-    def direct(endpoint: String, default: String): Boolean =
-      ProxyEnvironment.bypassed(hostOf(endpoint, default), mapping.noProxy(), kubernetesHost)
-    if (unset(conf, "fs.s3a.proxy.host") && !direct(conf.get("fs.s3a.endpoint"), "s3.amazonaws.com")) {
-      conf.set("fs.s3a.proxy.host", proxy.host())
-      if (unset(conf, "fs.s3a.proxy.port")) conf.set("fs.s3a.proxy.port", proxy.port().toString)
+    if (!mapping.config().configured()) return
+    def proxyFor(endpoint: String, default: String): Option[ProxyEnvironment.Proxy] = {
+      val p = mapping.config().proxyFor(uriOf(endpoint, default))
+      if (p.isPresent) Some(p.get()) else None
     }
-    if (unset(conf, "fs.gs.proxy.address") && !direct(conf.get("fs.gs.storage.root.url"), "storage.googleapis.com"))
-      conf.set("fs.gs.proxy.address", proxy.hostPort())
+    if (unset(conf, "fs.s3a.proxy.host"))
+      proxyFor(conf.get("fs.s3a.endpoint"), "s3.amazonaws.com").foreach { proxy =>
+        conf.set("fs.s3a.proxy.host", proxy.host())
+        if (unset(conf, "fs.s3a.proxy.port")) conf.set("fs.s3a.proxy.port", proxy.port().toString)
+      }
+    if (unset(conf, "fs.gs.proxy.address"))
+      proxyFor(conf.get("fs.gs.storage.root.url"), "storage.googleapis.com").foreach { proxy =>
+        conf.set("fs.gs.proxy.address", proxy.hostPort())
+      }
   }
 
   private def unset(conf: Configuration, key: String): Boolean = {
@@ -57,12 +66,11 @@ object HadoopProxy {
     v == null || v.trim.isEmpty
   }
 
-  /** The host of an endpoint given as a URL or as host[:port]. */
-  private[sink] def hostOf(endpoint: String, default: String): String = {
-    if (endpoint == null || endpoint.trim.isEmpty) return default
-    val e = endpoint.trim
+  /** An endpoint given as a URL or as host[:port] (https), as a URI. */
+  private[sink] def uriOf(endpoint: String, default: String): URI = {
+    val e = if (endpoint == null || endpoint.trim.isEmpty) default else endpoint.trim
     val withScheme = if (e.contains("://")) e else "https://" + e
-    try Option(new URI(withScheme).getHost).getOrElse(default)
-    catch { case _: Exception => default }
+    try new URI(withScheme)
+    catch { case _: Exception => new URI("https://" + default) }
   }
 }

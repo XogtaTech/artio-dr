@@ -186,7 +186,7 @@ public final class SparkContextHolder implements ActiveComponent {
             conf.set(e.getKey(), e.getValue());
         }
         // Executors run in the cluster's environment, not this process's: carry
-        // HTTPS_PROXY (without credentials) and NO_PROXY to them unless the
+        // HTTPS_PROXY and HTTP_PROXY (without credentials) and NO_PROXY to them unless the
         // operator set spark.executorEnv.* already. The copy sinks map them onto
         // the executor JVM and the s3a/gcs connectors there.
         com.xogtatech.artio.dr.common.ProxyEnvironment

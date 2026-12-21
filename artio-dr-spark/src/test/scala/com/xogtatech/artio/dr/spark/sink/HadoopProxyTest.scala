@@ -49,6 +49,13 @@ class HadoopProxyTest {
     val metadata = conf("fs.s3a.endpoint" -> "169.254.169.254")
     HadoopProxy.configure(metadata, mapping(Map("HTTPS_PROXY" -> "proxy.corp:3128")), null)
     assertThat(metadata.get("fs.s3a.proxy.host")).isNull()
+
+    // A NO_PROXY port is honoured: the same store on another port is proxied,
+    // and .name keeps only names under it direct.
+    val ported = conf("fs.s3a.endpoint" -> "https://minio.corp:9443", "fs.gs.storage.root.url" -> "https://local.corp")
+    HadoopProxy.configure(ported, mapping(Map("HTTPS_PROXY" -> "proxy.corp:3128", "NO_PROXY" -> "minio.corp:9000,.local.corp")), null)
+    assertThat(ported.get("fs.s3a.proxy.host")).isEqualTo("proxy.corp")
+    assertThat(ported.get("fs.gs.proxy.address")).isEqualTo("proxy.corp:3128")
   }
 
   @Test

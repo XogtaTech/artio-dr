@@ -109,8 +109,8 @@ public final class VaultClient implements AutoCloseable {
         } catch (IllegalArgumentException e) {
             throw new IOException(e.getMessage(), e);
         }
-        // The JDK client takes its proxy from the JVM's properties, never the
-        // environment: map HTTPS_PROXY/NO_PROXY onto them first (once per
+        // The JDK client takes its proxy from the JVM's default selector,
+        // never the environment: install the proxy rule there first (once per
         // process; an explicit -D wins). TLS stays end to end with Vault.
         try {
             com.xogtatech.artio.dr.common.ProxyEnvironment.applyToSystemProperties();
