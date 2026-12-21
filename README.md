@@ -476,6 +476,9 @@ things it does not cover — the live databases, the cloud accounts, the
 fuzzers beyond their seed corpus. A gate that quietly covers less than the
 reader assumes is how a guarantee turns back into a habit.
 
+`ci/check.sh` needs no network access: artio-drd's dependencies are
+vendored. The Maven build CI runs beside it needs Maven Central.
+
 ### What CI runs
 
 Every push and pull request (`.github/workflows/ci.yml`): `ci/check.sh`, the
