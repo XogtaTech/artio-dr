@@ -115,6 +115,14 @@ Earlier releases are described on the GitHub releases page.
   advisory that has a fixed release.
 
 ### Changed
+- CI: the secure-cluster image build (`artio-drd/integration/secure-hadoop`,
+  run by the `secure-cdp-floor` job) keeps Maven's local repository between
+  runs. The Dockerfiles mount it as the BuildKit cache `artio-m2`;
+  `run.sh` with `ARTIO_M2_DIR=<dir>` loads that directory into the cache
+  before the build and saves it back after (`ci/m2-cache.sh`), and the job
+  keeps the directory with actions/cache, keyed on the POMs. Every mvn in CI
+  and in those builds retries Maven Central's 429 and 5xx answers five times,
+  waiting as Retry-After asks.
 - The compose demo's Go daemon config is `docker/artio-dr/conf/artio-drd.yaml`
   (was `artio-dr.yaml`), a Go config: the old file mixed Java engine
   sections into the file `artio-drd run` loads, so neither strict loader

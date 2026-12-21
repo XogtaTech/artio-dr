@@ -18,13 +18,19 @@ RUN CGO_ENABLED=0 go build -mod=vendor -o /out/secure-hadoop-acceptance ./cmd/ac
 FROM maven:3.9.9-eclipse-temurin-17 AS daemon
 
 WORKDIR /dr
+# Maven fetches from Maven Central here. Its local repository is the BuildKit
+# cache "artio-m2", shared by every Maven stage (named file locks keep the
+# concurrent stages apart) and carried between CI runs by ci/m2-cache.sh. The
+# resolver retries 429 and 5xx answers, waiting as Retry-After asks: Maven
+# reads MAVEN_ARGS, and an ARG is in the environment of the stage's RUNs only.
+ARG MAVEN_ARGS="-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
 COPY pom.xml ./
 COPY artio-dr-common ./artio-dr-common
 COPY artio-dr-core/pom.xml ./artio-dr-core/pom.xml
 COPY artio-dr-core/src ./artio-dr-core/src
 COPY artio-dr-spark/pom.xml ./artio-dr-spark/pom.xml
 COPY artio-dr-spark/src ./artio-dr-spark/src
-RUN mvn -B -ntp -q -DskipTests package -pl artio-dr-core -am \
+RUN --mount=type=cache,id=artio-m2,target=/root/.m2/repository mvn -B -ntp -q -DskipTests package -pl artio-dr-core -am \
  && cp artio-dr-core/target/artio-dr-core-*-all.jar /dr/dr.jar
 COPY artio-drd/integration/secure-hadoop/cdp-floor/dr-client/DrClientCheck.java /dr/check/
 RUN mkdir -p /dr/classes && javac --release 17 -nowarn -d /dr/classes -cp /dr/dr.jar /dr/check/DrClientCheck.java
@@ -33,9 +39,10 @@ RUN mkdir -p /dr/classes && javac --release 17 -nowarn -d /dr/classes -cp /dr/dr
 FROM maven:3.9.9-eclipse-temurin-17 AS hms-server
 
 WORKDIR /hms-server
+ARG MAVEN_ARGS="-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
 COPY artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml ./pom.xml
 COPY artio-drd/integration/secure-hadoop/cdp-floor/hms-server/src ./src
-RUN mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
+RUN --mount=type=cache,id=artio-m2,target=/root/.m2/repository mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
 
 # MiniKdc, MiniKMS and MiniDFS from Hadoop 3.1.4.
 FROM maven:3.9.9-eclipse-temurin-17 AS fixture
@@ -43,11 +50,12 @@ FROM maven:3.9.9-eclipse-temurin-17 AS fixture
 # checkov:skip=CKV_DOCKER_3: test fixture only; MiniKdc, MiniDFS and the KMS write under root-owned build directories inside this throwaway container, which is never shipped.
 
 WORKDIR /fixture
+ARG MAVEN_ARGS="-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
 COPY artio-drd/integration/secure-hadoop/src ./src
 COPY artio-drd/integration/secure-hadoop/cdp-floor/pom.xml ./cdp-floor/pom.xml
 COPY artio-drd/integration/secure-hadoop/cdp-floor/backport ./cdp-floor/backport
 WORKDIR /fixture/cdp-floor
-RUN mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
+RUN --mount=type=cache,id=artio-m2,target=/root/.m2/repository mvn -B -ntp -q -DskipTests package dependency:copy-dependencies
 WORKDIR /fixture
 
 COPY --from=hms-server /hms-server/target /hms-server/target
