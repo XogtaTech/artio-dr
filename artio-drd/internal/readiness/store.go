@@ -1,11 +1,13 @@
 package readiness
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -47,15 +49,65 @@ type waiversDoc struct {
 	Waivers []Waiver `json:"waivers"`
 }
 
-type reconciliationsDoc struct {
-	Datasets map[string]Reconciliation `json:"datasets"`
-}
-
+// decode reads a stored document strictly: a key the current format does not
+// define, or anything after the document, is an error rather than a field
+// silently dropped. A record written in an older shape (a renamed key, say)
+// must never be read as if the key it lost had been empty.
 func decode(payload []byte, into any) error {
 	if len(payload) == 0 {
 		return nil
 	}
-	return json.Unmarshal(payload, into)
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after the document")
+	}
+	return nil
+}
+
+// ReconcileRequired is the reason a stored reconciliation record that cannot
+// be read in the current format gives: the dataset is not ready until a new
+// reconciliation replaces it.
+const ReconcileRequired = "reconcile required"
+
+// storedReconciliationsDoc is the reconciliations document with each record
+// still raw, so a record that fails to decode is judged on its own (not
+// ready, reconcile required) without hiding the others or blocking the
+// reconciliation that replaces it.
+type storedReconciliationsDoc struct {
+	Datasets map[string]json.RawMessage `json:"datasets"`
+}
+
+// decodeReconciliations reads the reconciliations document. A record that
+// fails strict decoding is kept as a failed reconciliation naming why and
+// that a reconcile is required; it never passes.
+func decodeReconciliations(payload []byte) (map[string]Reconciliation, error) {
+	var document storedReconciliationsDoc
+	if err := decode(payload, &document); err != nil {
+		return nil, err
+	}
+	if len(document.Datasets) == 0 {
+		return nil, nil
+	}
+	records := make(map[string]Reconciliation, len(document.Datasets))
+	for dataset, raw := range document.Datasets {
+		var record Reconciliation
+		err := decode(raw, &record)
+		if err == nil && record.Dataset != dataset {
+			err = fmt.Errorf("the record is for dataset %q", record.Dataset)
+		}
+		if err != nil {
+			reason := fmt.Sprintf("the stored reconciliation record cannot be read in the current format (%v); %s",
+				err, ReconcileRequired)
+			records[dataset] = Reconciliation{Dataset: dataset, Error: reason, Unreadable: reason}
+			continue
+		}
+		records[dataset] = record
+	}
+	return records, nil
 }
 
 // LoadState reads every readiness document.
@@ -64,7 +116,6 @@ func LoadState(store Store) (State, error) {
 	var skipped SkippedEvents
 	var attestations attestationsDoc
 	var waivers waiversDoc
-	var reconciliations reconciliationsDoc
 	for _, document := range []struct {
 		name string
 		into any
@@ -72,7 +123,6 @@ func LoadState(store Store) (State, error) {
 		{DocSkipped, &skipped},
 		{DocAttestations, &attestations},
 		{DocWaivers, &waivers},
-		{DocReconciliations, &reconciliations},
 	} {
 		payload, err := store.ReadDocument(document.name)
 		if err != nil {
@@ -82,10 +132,18 @@ func LoadState(store Store) (State, error) {
 			return State{}, fmt.Errorf("decode %s: %w", document.name, err)
 		}
 	}
+	payload, err := store.ReadDocument(DocReconciliations)
+	if err != nil {
+		return State{}, err
+	}
+	reconciliations, err := decodeReconciliations(payload)
+	if err != nil {
+		return State{}, fmt.Errorf("decode %s: %w", DocReconciliations, err)
+	}
 	state.Skipped = skipped
 	state.Attestations = attestations.Datasets
 	state.Waivers = waivers.Waivers
-	state.Reconciliations = reconciliations.Datasets
+	state.Reconciliations = reconciliations
 	return state, nil
 }
 
@@ -218,15 +276,22 @@ func RecordReconciliation(store Store, result Reconciliation) error {
 		}
 		result.ID = id
 	}
+	record, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	// Other datasets' records are carried over as stored: one this release
+	// cannot read stays unreadable (and not ready) until its own dataset is
+	// reconciled, rather than being dropped or rewritten here.
 	return store.UpdateDocument(DocReconciliations, func(current []byte) ([]byte, error) {
-		var document reconciliationsDoc
+		var document storedReconciliationsDoc
 		if err := decode(current, &document); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode %s: %w", DocReconciliations, err)
 		}
 		if document.Datasets == nil {
-			document.Datasets = map[string]Reconciliation{}
+			document.Datasets = map[string]json.RawMessage{}
 		}
-		document.Datasets[result.Dataset] = result
+		document.Datasets[result.Dataset] = record
 		return json.Marshal(document)
 	})
 }

@@ -22,6 +22,21 @@ Earlier releases are described on the GitHub releases page.
   while it ran — now blocks the dataset as `excluded` until it is brought
   into scope or waived, so a pre-existing ACID table missing on DR no longer
   passes on a mismatch count of zero.
+- Stored state is decoded strictly. A reconciliation record written before
+  skipped tables were renamed to `skippedTables` used to lose its skipped
+  list on read while `passed: true` survived, so a dataset with a Hive ACID
+  table absent on DR reported READY until the next reconcile (indefinitely
+  without `reconciliationMaxAge`). Now a stored reconciliation in any other
+  shape — an unknown key, or a record filed under another dataset — is a
+  failed run naming the decode error and "reconcile required"; no waiver
+  covers it, `waive` refuses it, and reconciling the dataset replaces it
+  without touching other datasets' records. The other readiness documents
+  (skipped events, attestations, waivers) refuse unknown keys and trailing
+  data, which makes the report an error and the gate NOT READY. Watermarks
+  must carry all three fields and nothing else, in the Go daemon
+  (`zkstate.DecodeWatermarks`) and the Java daemon (`ZkStateStore`), so a
+  missing position is never read as zero. `readiness check` decodes the
+  daemon's report strictly.
 - Waivers must expire: `--expires` is required, at most 90 days, and a
   stored waiver without an expiry, or longer, does not apply. Every waiver
   is pinned to what it covers: reconciliation waivers to the reconciliation

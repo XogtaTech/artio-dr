@@ -48,3 +48,28 @@ func TestPerStreamWatermarkUpdatesPreservePeerCheckpoint(t *testing.T) {
 		t.Fatalf("HMS update changed peer checkpoint: %#v", afterHMS)
 	}
 }
+
+// Stored watermarks are read strictly: a missing position would read as zero
+// and move the stream's resume point, so any other shape is refused.
+func TestWatermarksInAnyOtherShapeAreRefused(t *testing.T) {
+	for _, payload := range []string{
+		`{"lastHmsEventId":7,"updatedAt":"2026-12-01T12:00:00Z"}`,
+		`{"lastHdfsTxId":5,"lastHmsEventId":7}`,
+		`{"lastHdfsTxId":null,"lastHmsEventId":7,"updatedAt":"2026-12-01T12:00:00Z"}`,
+		`{"lastHdfsTxId":5,"lastHmsEventId":7,"updatedAt":"2026-12-01T12:00:00Z","hdfsTxId":9}`,
+		`{"lastHdfsTxId":5,"lastHmsEventId":7,"updatedAt":"2026-12-01T12:00:00Z"} {}`,
+	} {
+		if _, err := DecodeWatermarks([]byte(payload)); err == nil {
+			t.Errorf("accepted %s", payload)
+		}
+	}
+	got, err := DecodeWatermarks([]byte(`{"lastHdfsTxId":5,"lastHmsEventId":7,"updatedAt":"2026-12-01T12:00:00Z"}`))
+	if err != nil || got.LastHDFSTxID != 5 || got.LastHMSEventID != 7 || got.UpdatedAt.IsZero() {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	// What this daemon writes, it reads back.
+	payload, _ := json.Marshal(Watermarks{LastHDFSTxID: -1, LastHMSEventID: 3, UpdatedAt: time.Unix(0, 0).UTC()})
+	if _, err := DecodeWatermarks(payload); err != nil {
+		t.Fatal(err)
+	}
+}

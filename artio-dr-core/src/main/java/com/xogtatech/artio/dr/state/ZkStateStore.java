@@ -3,7 +3,9 @@
 // Licensed under the Business Source License 1.1; see LICENSE at the repository root.
 package com.xogtatech.artio.dr.state;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.xogtatech.artio.dr.common.DaemonPhase;
 import com.xogtatech.artio.dr.common.JsonMapper;
 import com.xogtatech.artio.dr.common.Watermarks;
@@ -37,6 +39,19 @@ public final class ZkStateStore implements StateStore {
     private final ObjectMapper json = JsonMapper.instance();
 
     /**
+     * Strict watermark reader: every field present and non-null, no unknown
+     * key, nothing after the document. A missing position read as zero would
+     * silently move a stream's resume point, so any other shape is refused.
+     * Mirrors the Go daemon's {@code zkstate.DecodeWatermarks}.
+     */
+    static final ObjectReader WATERMARKS = JsonMapper.instance().readerFor(Watermarks.class)
+            .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
+                  DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES,
+                  DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES,
+                  DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES,
+                  DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
+    /**
      * Serializes watermark read-modify-write cycles. The HDFS poller thread and
      * the HMS poller thread both checkpoint through this store; without this
      * lock their interleaved read-then-write cycles can lose each other's
@@ -68,7 +83,7 @@ public final class ZkStateStore implements StateStore {
             } catch (KeeperException.NoNodeException e) {
                 return Watermarks.uninitialized();
             }
-            return json.readValue(bytes, Watermarks.class);
+            return WATERMARKS.readValue(bytes);
         }
     }
 
@@ -110,7 +125,7 @@ public final class ZkStateStore implements StateStore {
         } catch (KeeperException.NoNodeException e) {
             return Watermarks.uninitialized();
         }
-        return json.readValue(bytes, Watermarks.class);
+        return WATERMARKS.readValue(bytes);
     }
 
     // ── Phase ──────────────────────────────────────────────────────────────

@@ -12,7 +12,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Integration tests for {@link ZkStateStore} against a real in-process ZooKeeper
@@ -64,6 +67,34 @@ class ZkStateStoreTest {
         assertThat(read.getLastHdfsTxId()).isEqualTo(12345L);
         assertThat(read.getLastHmsEventId()).isEqualTo(678L);
         assertThat(read.isInitialized()).isTrue();
+    }
+
+    /**
+     * Stored watermarks are decoded strictly: a record missing a position (which
+     * would read as zero and move the resume point), carrying a key this release
+     * does not define, or followed by trailing data is refused, not repaired.
+     */
+    @Test
+    void watermarksInAnyOtherShapeAreRefused() throws Exception {
+        String[] shapes = {
+            "{\"lastHmsEventId\":7,\"updatedAt\":\"2026-12-01T12:00:00Z\"}",
+            "{\"lastHdfsTxId\":5,\"lastHmsEventId\":7}",
+            "{\"lastHdfsTxId\":null,\"lastHmsEventId\":7,\"updatedAt\":\"2026-12-01T12:00:00Z\"}",
+            "{\"lastHdfsTxId\":5,\"lastHmsEventId\":7,\"updatedAt\":\"2026-12-01T12:00:00Z\",\"hdfsTxId\":9}",
+            "{\"lastHdfsTxId\":5,\"lastHmsEventId\":7,\"updatedAt\":\"2026-12-01T12:00:00Z\"} {}",
+        };
+        for (String shape : shapes) {
+            curator.create().orSetData().creatingParentsIfNeeded()
+                    .forPath(ZkPaths.WATERMARKS, shape.getBytes(StandardCharsets.UTF_8));
+            assertThatThrownBy(store::readWatermarks).as(shape)
+                    .isInstanceOf(com.fasterxml.jackson.core.JacksonException.class);
+            assertThatThrownBy(() -> store.advanceHdfsTxId(100L)).as(shape)
+                    .isInstanceOf(com.fasterxml.jackson.core.JacksonException.class);
+        }
+        curator.setData().forPath(ZkPaths.WATERMARKS,
+                "{\"lastHdfsTxId\":5,\"lastHmsEventId\":7,\"updatedAt\":\"2026-12-01T12:00:00Z\"}"
+                        .getBytes(StandardCharsets.UTF_8));
+        assertThat(store.readWatermarks().getLastHdfsTxId()).isEqualTo(5L);
     }
 
     // ── Regression: concurrent watermark advancement must not lose updates ──

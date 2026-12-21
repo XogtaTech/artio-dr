@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -416,6 +417,11 @@ func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []s
 			return 2
 		}
 		if *condition == readiness.ConditionReconciliation {
+			if current.Reconciliation != nil && current.Reconciliation.Unreadable != "" {
+				fmt.Fprintf(os.Stderr, "%s; a waiver cannot cover a record that cannot be read: run `artio-drd "+
+					"readiness reconcile <config> --dataset %s`\n", current.Reconciliation.Unreadable, *datasetName)
+				return 2
+			}
 			run := readiness.RecordKey(current.Reconciliation)
 			waiver.ReconciliationID = &run
 		} else {
@@ -542,8 +548,16 @@ func fetchReadiness(client *http.Client, url string) (readiness.Report, []byte, 
 	if json.Unmarshal(payload, &failure) == nil && failure.Error != "" {
 		return readiness.Report{}, nil, errors.New(failure.Error)
 	}
+	// Strict: a report field this build does not know, or one it expects in
+	// another shape, is an unreadable gate input, never a field read as empty.
 	var report readiness.Report
-	if err := json.Unmarshal(payload, &report); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(&report)
+	if err == nil && !errors.Is(decoder.Decode(&struct{}{}), io.EOF) {
+		err = errors.New("unexpected data after the report")
+	}
+	if err != nil {
 		return readiness.Report{}, nil, fmt.Errorf("parse readiness report (HTTP %d): %w", response.StatusCode, err)
 	}
 	return report, payload, nil

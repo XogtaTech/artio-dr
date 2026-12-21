@@ -619,12 +619,22 @@ A dataset is **ready** when nothing blocks it:
 |---|---|---|
 | `unsupported:<EVENT_TYPE>` | an in-scope event of that type was skipped; the report gives the count and the last occurrence (event ID, object, time) | apply the change to the DR metastore and waive it; or list the type under `toleratedEventTypes` if the dataset never needs it |
 | `excluded` | a table of the dataset is a Hive ACID table, or the replication filter leaves it (or its database) out — whether a stream event or the latest reconciliation found it | bring it into scope, or waive it |
-| `reconciliation` | the latest reconciliation failed (always), or a required one is missing or older than its maximum age | fix the mismatches and reconcile again |
+| `reconciliation` | the latest reconciliation failed (always), its stored record cannot be read in the current format ("reconcile required"; no waiver covers it), or a required one is missing or older than its maximum age | fix the mismatches and reconcile again |
 | `authorization` | an attestation is required and none is recorded, the latest says `not-restored`, or it is older than its maximum age | restore the policies with Ranger's export and import, then attest |
 
 Each blocker comes with its action. Skipped and excluded items are written to
 ZooKeeper before the HMS checkpoint moves past them, so they survive a
 restart and a failover, and a standby reports what the active recorded.
+
+Stored state is read strictly, in the Go and the Java daemon alike: a key
+the current format does not define, a missing watermark position, or data
+after the document is an error, never a field read as empty. A stored
+reconciliation in any other shape (for example one written before skipped
+tables were recorded as `skippedTables`) is a failed run naming why and
+that a reconcile is required; reconciling the dataset replaces it, and other
+datasets' records are left as stored. Any other readiness document in
+another shape makes the report an error, so the gate is NOT READY. The
+`readiness check` gate reads the daemon's report the same way.
 
 **Reconciliation** compares the dataset on the DR metastore with the primary:
 every table present on both and of the same type, partition counts, file

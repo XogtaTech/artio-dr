@@ -299,6 +299,10 @@ type Reconciliation struct {
 	Skipped        []SkippedTable `json:"skippedTables,omitempty"`
 	Notes          []string       `json:"notes,omitempty"`
 	Error          string         `json:"error,omitempty"`
+	// Unreadable is set, never stored, when the record on file could not be
+	// decoded in the current format; it says why and that a reconcile is
+	// required. Such a record never passes and cannot be waived.
+	Unreadable string `json:"-"`
 }
 
 // State is everything persisted that the verdict is computed from.
