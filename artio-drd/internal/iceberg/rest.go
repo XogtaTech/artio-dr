@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // TokenSource answers a bearer token for each request.
@@ -57,7 +59,7 @@ type restError struct {
 
 func (c *RESTCatalog) client() *http.Client {
 	if c.HTTP == nil {
-		c.HTTP = &http.Client{Timeout: 2 * time.Minute}
+		c.HTTP = &http.Client{Timeout: 2 * time.Minute, Transport: proxyenv.Transport()}
 	}
 	return c.HTTP
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // oauthTokenSource mints bearer tokens with the client-credentials grant,
@@ -69,7 +71,7 @@ func (s *oauthTokenSource) Token(ctx context.Context) (string, error) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	client := s.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: 30 * time.Second, Transport: proxyenv.Transport()}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

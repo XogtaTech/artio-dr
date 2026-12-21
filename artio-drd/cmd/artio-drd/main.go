@@ -25,6 +25,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/metrics"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/readiness"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
@@ -42,6 +43,12 @@ func (values *repeatedStrings) Set(value string) error {
 func main() {
 	if len(os.Args) == 1 {
 		printUsage()
+		os.Exit(2)
+	}
+	// Before anything reaches the network: a malformed HTTPS_PROXY is
+	// refused, naming the variable, and a proxy in use is said once.
+	if _, err := proxyenv.Startup(os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "artio-drd:", err)
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -271,6 +278,7 @@ func runDaemon(ctx context.Context, args []string) int {
 		Store:    state,
 		InScope:  scopeOf(filter),
 		CacheFor: 2 * time.Second,
+		Proxy:    proxyenv.Record(),
 		Stream: func() readiness.Stream {
 			return streamReadiness(&phase, state, replicationMetrics.MetadataLagSeconds(), dr.Readiness.MaxMetadataLag)
 		},
@@ -732,6 +740,7 @@ func runVerify(args []string) int {
 		return 2
 	}
 	result := governance.Check(context.Background(), client, healthURLs, time.Now())
+	result.Proxy = proxyenv.Record()
 	if emitEvidence {
 		if err := governance.WriteBundle(*evidencePath, execContext, runID, result); err != nil {
 			fmt.Fprintln(os.Stderr, "write evidence bundle:", err)

@@ -5,6 +5,23 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Proxies: every HTTP client honours `HTTPS_PROXY`/`NO_PROXY`, with TLS end
+  to end and verified against the destination. Go daemon: one Proxy function
+  (`internal/proxyenv`) for every hand-built transport and
+  `http.DefaultTransport`; the ECS/EKS container-credentials endpoint
+  (`169.254.170.2`) and the GCE metadata server were sent to the proxy when
+  one was set and `NO_PROXY` did not name them, and are now always direct,
+  as are loopback, link-local and metadata addresses and the in-cluster
+  Kubernetes API; a malformed proxy value stops startup naming the variable;
+  a proxy in use is warned once, credentials redacted, and recorded as
+  `proxy` in the readiness report and the verify health snapshot. Java
+  daemon: Vault and the Hadoop HTTP clients read only the JVM's proxy
+  properties, so `HTTPS_PROXY` alone gave direct connections; the variables
+  are now mapped onto `https.proxyHost`, `https.proxyPort` and
+  `http.nonProxyHosts` at startup (explicit `-D` wins, a disagreement is
+  warned), logged once as `event=proxy`. The Spark copy carries them to the
+  executors and sets the s3a and gcs connectors' proxy options from them
+  where the sink does not.
 - The Java daemon's Prometheus endpoint binds loopback by default; it used to
   bind 0.0.0.0 with no authentication. On any other address
   (`metrics.bindAddress` or `ARTIO_DR_METRICS_BIND`) the daemon refuses to

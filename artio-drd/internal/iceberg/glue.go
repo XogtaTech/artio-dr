@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/cloud"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // GlueCatalog reads Iceberg tables from the AWS Glue Data Catalog through
@@ -43,7 +45,7 @@ func (g *GlueCatalog) call(ctx context.Context, target string, body any, out any
 	cloud.SignV4(req, raw, g.Region, "glue", g.Credentials)
 	client := g.HTTP
 	if client == nil {
-		client = &http.Client{Timeout: time.Minute}
+		client = &http.Client{Timeout: time.Minute, Transport: proxyenv.Transport()}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

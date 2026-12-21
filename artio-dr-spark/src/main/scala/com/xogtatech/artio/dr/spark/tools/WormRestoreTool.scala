@@ -83,6 +83,9 @@ object WormRestoreTool {
     val verify      = !opts.contains("no-verify")
 
     val conf = new Configuration()
+    // The restore reads the journal and objects from the store: the same
+    // HTTPS_PROXY/NO_PROXY mapping as the copy sinks (a malformed value stops it).
+    com.xogtatech.artio.dr.spark.sink.HadoopProxy.configure(conf)
     val entries = readJournals(URI.create(journalDir), conf)
     log.info(s"Read ${entries.size} journal entries from $journalDir")
 

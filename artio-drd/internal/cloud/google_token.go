@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // GoogleTokenSource mints OAuth2 access tokens for a Google API from a
@@ -53,7 +55,7 @@ func (s *GoogleTokenSource) Token(ctx context.Context) (string, error) {
 	}
 	client := s.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: time.Minute}
+		client = &http.Client{Timeout: time.Minute, Transport: proxyenv.Transport()}
 	}
 	var req *http.Request
 	var err error

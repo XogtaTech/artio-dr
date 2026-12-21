@@ -55,6 +55,24 @@ public final class ArtioDrDaemon {
         }
         com.xogtatech.artio.dr.security.SecretEnv.setFlags(allowEnvSecrets, requireSecretFiles);
 
+        // Before anything reaches the network: HTTPS_PROXY/NO_PROXY become
+        // the JVM's proxy properties (an explicit -D wins), a malformed value
+        // stops the daemon naming the variable, and a proxy in use is said
+        // once. The JVM daemon keeps no run evidence, so the proxy is recorded
+        // as a structured log line (proxy=host:port, or proxy=none).
+        try {
+            com.xogtatech.artio.dr.common.ProxyEnvironment.Mapping proxy =
+                    com.xogtatech.artio.dr.common.ProxyEnvironment.applyToSystemProperties();
+            proxy.warnings().forEach(w -> log.warn("Proxy: {}", w));
+            proxy.summary().ifPresent(s -> log.warn("Proxy: {}", s));
+            log.info("event=proxy proxy={}", proxy.proxy()
+                    .map(com.xogtatech.artio.dr.common.ProxyEnvironment.Proxy::hostPort).orElse("none"));
+        } catch (IllegalArgumentException e) {
+            System.err.println("Proxy configuration error: " + e.getMessage());
+            System.exit(1);
+            return;
+        }
+
         DaemonConfig config;
         try {
             config = DaemonConfig.loadFromYaml(Path.of(rest.get(0)));
