@@ -2,6 +2,11 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## Unreleased
+
+- The README says `ci/check.sh` needs no network access (artio-drd's
+  dependencies are vendored).
+
 ## v1.5.1
 
 ### Changed
