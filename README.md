@@ -770,6 +770,42 @@ certificate:
 For the Go daemon, point the job at the admin port (8080 by default) with
 the admin token or client certificate.
 
+### Proxies
+
+Both daemons honour `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` (or their
+lower-case forms) for every HTTP client: Vault, the KMS, the cloud stores and
+their catalogs, the admin and health checks. An https destination is reached
+through the proxy's `CONNECT` tunnel; TLS is end to end and verified against
+the destination's name, never the proxy's. Always reached directly, whatever
+the variables say: loopback, link-local and metadata addresses
+(`169.254.0.0/16`, so the ECS/EKS credentials endpoint `169.254.170.2`;
+`fe80::/10`, `fd00:ec2::254`, `fd00:ec2::23`, `metadata.google.internal`)
+and the in-cluster Kubernetes API (`KUBERNETES_SERVICE_HOST`). A malformed
+proxy value stops the daemon at startup, naming the variable and never
+repeating the value. A proxy in use is warned once per process, credentials
+shown as `***`.
+
+- **Go daemon.** Every client takes its proxy from one place
+  (`internal/proxyenv`). The proxy is recorded as `proxy` (`host:port`, or
+  `null`) in every readiness report (`/admin/readiness`, `readiness check
+  --json`) and in the health snapshot `verify --evidence-out` writes.
+- **Java daemon.** The JDK reads only its own properties, so at startup the
+  variables become `https.proxyHost`, `https.proxyPort` and
+  `http.nonProxyHosts`, unless the JVM was given them (`-D` wins; a
+  disagreement is warned). The Java daemon keeps no run evidence; the proxy is
+  logged once as `event=proxy proxy=host:port` (or `proxy=none`). The Spark
+  copy carries the variables to its executors (`spark.executorEnv.HTTPS_PROXY`,
+  without credentials, and `spark.executorEnv.NO_PROXY`, unless you set them),
+  where they become the executor JVM's properties (the ABFS connector reads
+  those) and the s3a (`fs.s3a.proxy.host`, `fs.s3a.proxy.port`) and gcs
+  (`fs.gs.proxy.address`) connectors' options, unless the sink's Hadoop
+  properties set them or `NO_PROXY` names the store's endpoint. The JDK sends
+  no proxy credentials taken from a URL: for a proxy that requires them, give
+  the JVM the JDK's own proxy authentication (and the connectors their
+  `fs.s3a.proxy.username`/`password` options). A `NO_PROXY` CIDR range is
+  carried to the JVM on octet boundaries (`/8`, `/16`, `/24`, `/32`); another
+  is warned and proxied there.
+
 ### Strict configuration
 
 Both daemons refuse a key they do not know, naming it (`artio.dr.readines`,

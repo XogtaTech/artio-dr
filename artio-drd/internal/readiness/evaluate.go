@@ -105,6 +105,11 @@ type Report struct {
 	Reasons    []string        `json:"reasons,omitempty"`
 	Stream     Stream          `json:"stream"`
 	Datasets   []DatasetReport `json:"datasets"`
+	// Proxy is the HTTPS proxy the daemon's HTTP clients go through, as
+	// host:port (never its credentials), or null for direct connections.
+	// The proxy chooses the address each proxied connection reaches; TLS is
+	// still verified against the destination.
+	Proxy *string `json:"proxy"`
 }
 
 // Dataset returns the named dataset's report.
@@ -452,6 +457,8 @@ type Service struct {
 	InScope  InScope
 	Now      func() time.Time
 	CacheFor time.Duration
+	// Proxy is recorded in every report (Report.Proxy).
+	Proxy *string
 
 	mu       sync.Mutex
 	cached   Report
@@ -481,6 +488,7 @@ func (service *Service) Report() (Report, error) {
 	} else {
 		service.cached, service.err = Evaluate(service.Datasets, state, stream, service.InScope, current), nil
 	}
+	service.cached.Proxy = service.Proxy
 	service.cachedAt = current
 	return service.cached, service.err
 }

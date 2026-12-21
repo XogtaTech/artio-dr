@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // defaultHTTPClient is what every store in this package talks over when the
@@ -26,7 +28,7 @@ import (
 // ends it — which is what the caller passes in and what a shutdown cancels.
 func defaultHTTPClient() *http.Client {
 	return &http.Client{Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 proxyenv.Proxy,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,

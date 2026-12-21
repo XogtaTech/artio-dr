@@ -21,6 +21,8 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 type HDFSResources struct {
@@ -363,7 +365,7 @@ func buildKMS(endpoint, spn string, kerberos *krbclient.Client) (hdfs.EDEKDecryp
 	if kerberos == nil {
 		return nil, errors.New("kerberos credentials are required")
 	}
-	return hdfsclient.NewSPNEGOKMSClient(endpoint, kerberos, &http.Client{Timeout: 20 * time.Second}, spn)
+	return hdfsclient.NewSPNEGOKMSClient(endpoint, kerberos, &http.Client{Timeout: 20 * time.Second, Transport: proxyenv.Transport()}, spn)
 }
 
 func parseNameNode(value string) (address string, host string, err error) {

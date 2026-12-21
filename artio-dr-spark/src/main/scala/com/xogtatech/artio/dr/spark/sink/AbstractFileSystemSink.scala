@@ -38,6 +38,9 @@ abstract class AbstractFileSystemSink(
   @transient private lazy val conf: Configuration = {
     val c = new Configuration()
     hadoopProps.foreach { case (k, v) => c.set(k, v) }
+    // HTTPS_PROXY/NO_PROXY onto this executor's JVM (ABFS) and the s3a and
+    // gcs connectors' own options, where the sink has not set them.
+    HadoopProxy.configure(c)
     c
   }
 

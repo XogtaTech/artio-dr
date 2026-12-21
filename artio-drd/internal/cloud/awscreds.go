@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // AWSCredentialsFromEnvironment resolves credentials for the two cases a
@@ -60,7 +62,11 @@ func AWSCredentialsFromEnvironment(ctx context.Context) (AWSCredentials, error) 
 	if tok != "" {
 		req.Header.Set("Authorization", strings.TrimSpace(tok))
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req) // #nosec G704 -- the container-credentials endpoint the platform sets in the environment (ECS/EKS Pod Identity)
+	// proxyenv keeps 169.254.170.2 (and Pod Identity's 169.254.170.23 and
+	// fd00:ec2::23, and a loopback agent) direct whatever HTTPS_PROXY says:
+	// the endpoint is on the node, and the token must not travel through a
+	// proxy.
+	resp, err := (&http.Client{Timeout: 10 * time.Second, Transport: proxyenv.Transport()}).Do(req) // #nosec G704 -- the container-credentials endpoint the platform sets in the environment (ECS/EKS Pod Identity)
 	if err != nil {
 		return AWSCredentials{}, fmt.Errorf("cloud: container credentials: %w", err)
 	}

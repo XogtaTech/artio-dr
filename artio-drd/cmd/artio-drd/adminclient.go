@@ -14,6 +14,8 @@ import (
 
 	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
+
+	"github.com/xogtatech/artio-dr/artio-drd/internal/proxyenv"
 )
 
 // adminFlags are the options `readiness check` and `verify` reach a
@@ -99,6 +101,7 @@ func adminClient(tokenFile, caFile, certFile, keyFile string) (*http.Client, err
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = tlsConfig
+	transport.Proxy = proxyenv.Proxy
 	var roundTripper http.RoundTripper = transport
 	if len(token) > 0 {
 		roundTripper = bearer{token: token, next: transport}
