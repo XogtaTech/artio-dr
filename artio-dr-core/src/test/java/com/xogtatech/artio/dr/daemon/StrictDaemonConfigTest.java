@@ -4,12 +4,15 @@
 package com.xogtatech.artio.dr.daemon;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -106,16 +109,120 @@ class StrictDaemonConfigTest {
                 .hasMessageContaining("not a loopback address");
     }
 
-    /** The configs shipped with the repository still load strictly. */
     @Test
-    void shippedConfigsDecodeStrictly() throws Exception {
+    void sparkPartitionConcurrencyIsRead() {
+        // Documented in the deployment example; it used to be ignored (fixed at 4).
+        assertThat(load(MINIMAL).getPartitionConcurrency()).isEqualTo(4);
+        assertThat(load(MINIMAL.replace("yarnQueue: artio-dr", "yarnQueue: artio-dr\n      partitionConcurrency: 8"))
+                .getPartitionConcurrency()).isEqualTo(8);
+        assertThatThrownBy(() -> load(MINIMAL.replace("yarnQueue: artio-dr",
+                "yarnQueue: artio-dr\n      partitionConcurrency: 0")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("spark.partitionConcurrency");
+    }
+
+    @Test
+    void theMetricsEndpointDefaultsToLoopback() {
+        assertThat(load(MINIMAL).getMetricsBindAddress()).isEqualTo("127.0.0.1");
+        assertThat(load(MINIMAL).getMetricsToken()).isNull();
+        assertThat(load(MINIMAL).getMetricsTls()).isNull();
+    }
+
+    @Test
+    void theMetricsEndpointOffLoopbackNeedsTlsAndAuthentication() throws Exception {
+        assertThatThrownBy(() -> load(MINIMAL.replace("port: 9090", "port: 9090\n      bindAddress: 0.0.0.0")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("metrics.bindAddress 0.0.0.0 is not a loopback address");
+        // The environment's bind address is held to the same rule.
+        assertThatThrownBy(() -> load(MINIMAL, Map.of("ARTIO_DR_METRICS_BIND", "0.0.0.0")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("metrics.bindAddress 0.0.0.0");
+        // A token alone, without TLS, is not enough off loopback.
+        Path token = secretFile("metrics-token", "scrape-token");
+        assertThatThrownBy(() -> load(MINIMAL.replace("port: 9090",
+                "port: 9090\n      bindAddress: 0.0.0.0\n      tokenFile: " + token)))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("not a loopback address");
+        // A trust store without a key store is not TLS.
+        assertThatThrownBy(() -> load(MINIMAL.replace("port: 9090",
+                "port: 9090\n      tls:\n        trustStore: /etc/artio-dr/ca.p12")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("metrics.tls needs keyStore");
+    }
+
+    @Test
+    void theMetricsTokenComesFromAFile() throws Exception {
+        Path token = secretFile("metrics-token", "scrape-token");
+        assertThat(load(MINIMAL.replace("port: 9090", "port: 9090\n      tokenFile: " + token))
+                .getMetricsToken()).isEqualTo("scrape-token");
+        assertThat(load(MINIMAL, Map.of("ARTIO_DR_METRICS_TOKEN_FILE", token.toString()))
+                .getMetricsToken()).isEqualTo("scrape-token");
+        // Never inline, and never the plain variable without the opt-in.
+        assertThatThrownBy(() -> load(MINIMAL.replace("port: 9090", "port: 9090\n      token: abc")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("artio.dr.metrics.token");
+        assertThatThrownBy(() -> load(MINIMAL, Map.of("ARTIO_DR_METRICS_TOKEN", "abc")))
+                .isInstanceOf(ConfigValidationException.class)
+                .hasMessageContaining("ARTIO_DR_METRICS_TOKEN_FILE");
+    }
+
+    @Test
+    void offLoopbackMetricsWithTlsAndATokenLoad() throws Exception {
+        Path token = secretFile("metrics-token", "scrape-token");
+        DaemonConfig config = load(MINIMAL.replace("port: 9090", "port: 9090\n      bindAddress: 0.0.0.0"
+                + "\n      tokenFile: " + token + "\n      tls:\n        keyStore: /etc/artio-dr/metrics.p12"));
+        assertThat(config.getMetricsBindAddress()).isEqualTo("0.0.0.0");
+        assertThat(config.getMetricsTls().keyStore()).hasToString("/etc/artio-dr/metrics.p12");
+        assertThat(config.getMetricsTls().mutual()).isFalse();
+    }
+
+    /**
+     * Every Java engine config shipped in the repository (artio-dr.yaml,
+     * artio-dr-*.yaml and their .example forms under docker/ and
+     * artio-dr-deploy/config/) loads strictly, so the examples an operator
+     * copies are the ones the daemon accepts. The Go daemon's artio-drd*.yaml
+     * files are loaded by its TestShippedDaemonConfigsLoadStrictly.
+     */
+    @Test
+    void everyShippedJavaConfigLoadsStrictly() throws Exception {
         Path root = Paths.get("..").toAbsolutePath().normalize();
-        for (String config : new String[] {"docker/test/artio-dr.yaml", "docker/test/artio-dr-handoff.yaml"}) {
-            Path path = root.resolve(config);
-            assertThat(path).exists();
-            String yaml = Files.readString(path);
-            load(yaml);
+        java.util.List<Path> configs = new java.util.ArrayList<>();
+        for (String dir : new String[] {"docker", "artio-dr-deploy/config"}) {
+            try (java.util.stream.Stream<Path> files = Files.walk(root.resolve(dir))) {
+                files.filter(Files::isRegularFile)
+                        .filter(p -> SHIPPED_JAVA_CONFIG.matcher(p.getFileName().toString()).matches())
+                        .forEach(configs::add);
+            }
+        }
+        // Fail closed: a walk that found nothing has proved nothing.
+        assertThat(configs).as("shipped Java configs").hasSizeGreaterThanOrEqualTo(3)
+                .contains(root.resolve("artio-dr-deploy/config/artio-dr.yaml.example"));
+        // ${ARTIO_DR_DB_PASSWORD} in audit.password is read from this file.
+        Map<String, String> env = Map.of("ARTIO_DR_DB_PASSWORD_FILE",
+                secretFile("db-password", "not-a-real-password").toString());
+        for (Path config : configs) {
+            try (java.io.InputStream in = Files.newInputStream(config)) {
+                assertThat(DaemonConfig.loadFromYaml(in, env)).as(config.toString()).isNotNull();
+            } catch (ConfigValidationException e) {
+                throw new AssertionError(root.relativize(config) + ": " + e.getMessage(), e);
+            }
         }
     }
 
+    private static final java.util.regex.Pattern SHIPPED_JAVA_CONFIG =
+            java.util.regex.Pattern.compile("artio-dr(-[A-Za-z0-9-]+)?\\.yaml(\\.example)?");
+
+    @TempDir
+    Path tmp;
+
+    private Path secretFile(String name, String content) throws Exception {
+        Path file = tmp.resolve(name);
+        Files.writeString(file, content);
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        return file;
+    }
+
+    private static DaemonConfig load(String yaml, Map<String, String> env) {
+        return DaemonConfig.loadFromYaml(new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), env);
+    }
 }

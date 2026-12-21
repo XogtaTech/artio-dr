@@ -50,7 +50,7 @@ class AdminSecurityTest {
                 com.xogtatech.artio.dr.common.DaemonPhase.LIVE, true, 0L, 0L, 0L);
     }
 
-    private AdminHttpServer admin(String bind, String token, AdminHttpServer.Tls tls) {
+    private AdminHttpServer admin(String bind, String token, com.xogtatech.artio.dr.security.ListenerSecurity.Tls tls) {
         return new AdminHttpServer(0, healthy(), () -> { }, id -> id, bind, token, tls);
     }
 
@@ -67,7 +67,7 @@ class AdminSecurityTest {
     @Test
     void offLoopbackWithoutTlsAndAuthenticationIsRefused() throws Exception {
         Path serverStore = keyPair("server");
-        AdminHttpServer.Tls tlsOnly = new AdminHttpServer.Tls(serverStore, PASSWORD, null, null);
+        com.xogtatech.artio.dr.security.ListenerSecurity.Tls tlsOnly = new com.xogtatech.artio.dr.security.ListenerSecurity.Tls(serverStore, PASSWORD, null, null);
         for (AdminHttpServer candidate : List.of(admin("0.0.0.0", null, null), admin("0.0.0.0", "t", null),
                 admin("0.0.0.0", null, tlsOnly))) {
             assertThatThrownBy(candidate::start).isInstanceOf(IllegalStateException.class)
@@ -91,7 +91,7 @@ class AdminSecurityTest {
         Path clientStore = keyPair("client");
         Path trust = trustStoreOf(clientStore, "client", "client-trust");
         Path serverTrust = trustStoreOf(serverStore, "server", "server-trust");
-        server = admin("0.0.0.0", null, new AdminHttpServer.Tls(serverStore, PASSWORD, trust, PASSWORD));
+        server = admin("0.0.0.0", null, new com.xogtatech.artio.dr.security.ListenerSecurity.Tls(serverStore, PASSWORD, trust, PASSWORD));
         server.start();
         String url = "https://localhost:" + server.getPortForTest() + "/health";
 

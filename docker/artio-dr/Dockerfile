@@ -32,7 +32,7 @@ COPY --from=builder /out/artio-drd /opt/artio-dr/bin/artio-drd
 RUN chmod +x /opt/artio-dr/bin/artio-drd
 
 # Copy config
-COPY docker/artio-dr/conf/artio-dr.yaml /etc/artio-dr/artio-dr.yaml
+COPY docker/artio-dr/conf/artio-drd.yaml /etc/artio-dr/artio-drd.yaml
 
 # Copy scripts
 COPY docker/scripts/ /scripts/
@@ -57,4 +57,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["curl", "-s", "-o", "/dev/null", "-m", "4", "http://127.0.0.1:8080/health"]
 
 ENTRYPOINT ["/scripts/wait-for-clusters.sh"]
-CMD ["artio-drd", "run", "/etc/artio-dr/artio-dr.yaml"]
+CMD ["artio-drd", "run", "/etc/artio-dr/artio-drd.yaml"]

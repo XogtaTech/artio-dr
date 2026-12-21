@@ -545,6 +545,7 @@ over the opt-in when both are set. A value that is not a boolean is an error.
 | EKS/ECS container credentials token | `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` (what EKS Pod Identity already sets) |
 | Azure account key, SAS, client secret | `AZURE_STORAGE_KEY_FILE`, `AZURE_STORAGE_SAS_TOKEN_FILE`, `AZURE_CLIENT_SECRET_FILE` |
 | Admin API token (both daemons) | `ARTIO_DR_ADMIN_TOKEN_FILE`, or `admin.tokenFile` |
+| Java daemon metrics scrape token | `ARTIO_DR_METRICS_TOKEN_FILE`, or `metrics.tokenFile` |
 | Java daemon audit database password, written as `${NAME}` in `artio-dr.yaml` | `NAME_FILE`, e.g. `ARTIO_DR_DB_PASSWORD_FILE` |
 | `${NAME}` in an `iceberg` config | `NAME_FILE` for every `NAME`; required for a name holding a password, secret, token, credential or key |
 
@@ -562,7 +563,9 @@ providers, a keytab, Vault placeholders in `artio-dr.yaml`).
 
 - `GET  /health`       — daemon health snapshot (JSON)
 - `POST /admin/resign` — planned leadership handoff (active node only)
-- `GET  /metrics`      — Prometheus scrape (port 9090 by default)
+- `GET  /metrics`      — Prometheus scrape: the Java daemon serves it on its
+  own listener (`metrics.port`, 9090 by default); the Go daemon serves it on
+  the admin listener
 - `GET  /admin/readiness` — per-dataset recovery readiness (Go daemon; see
   [Recovery readiness](#recovery-readiness))
 
@@ -691,7 +694,7 @@ artio:
   dr:
     admin:
       httpPort: 8080
-      bindAddress: 10.20.0.15
+      bindAddress: 0.0.0.0
       tokenFile: /etc/artio-dr/admin-token      # or ARTIO_DR_ADMIN_TOKEN_FILE
       tls:                                      # Go daemon: PEM files
         certFile: /etc/artio-dr/admin.crt
@@ -705,12 +708,66 @@ The Java daemon takes PKCS#12 stores instead: `admin.tls.keyStore` and
 take `--token-file`, `--ca-file` and `--cert-file`/`--key-file`, and refuse a
 plain-http URL that is not loopback.
 
+### Metrics endpoint security
+
+The Java daemon's Prometheus endpoint is a separate listener under the same
+rule: it binds loopback by default (`metrics.bindAddress`, or
+`ARTIO_DR_METRICS_BIND`), and on any other address it refuses to start
+unless it serves TLS and the scraper authenticates, with a bearer token
+(`metrics.tokenFile`, or `ARTIO_DR_METRICS_TOKEN_FILE`) or a client
+certificate. With a token set, every scrape must present it. The Go daemon
+serves `/metrics` on its admin listener, so the admin API's TLS and token
+cover it.
+
+```yaml
+artio:
+  dr:
+    metrics:
+      port: 9090
+      bindAddress: 0.0.0.0
+      tokenFile: /etc/artio-dr/metrics-token    # or ARTIO_DR_METRICS_TOKEN_FILE
+      tls:
+        keyStore: /etc/artio-dr/metrics.p12
+        keyStorePasswordFile: /etc/artio-dr/metrics.p12.pass
+        # trustStore: /etc/artio-dr/scrapers.p12          # mutual TLS
+        # trustStorePasswordFile: /etc/artio-dr/scrapers.p12.pass
+```
+
+A Prometheus job that scrapes it with the token:
+
+```yaml
+scrape_configs:
+  - job_name: artio-dr
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/artio-dr-metrics-token
+    tls_config:
+      ca_file: /etc/prometheus/artio-dr-ca.pem
+    static_configs:
+      - targets: ['dr-1.example.com:9090', 'dr-2.example.com:9090']
+```
+
+With mutual TLS instead, drop `authorization` and give Prometheus its client
+certificate:
+
+```yaml
+    tls_config:
+      ca_file: /etc/prometheus/artio-dr-ca.pem
+      cert_file: /etc/prometheus/scraper.crt
+      key_file: /etc/prometheus/scraper.key
+```
+
+For the Go daemon, point the job at the admin port (8080 by default) with
+the admin token or client certificate.
+
 ### Strict configuration
 
 Both daemons refuse a key they do not know, naming it (`artio.dr.readines`,
 `artio.dr.sinks[0].copy.requireEncrytion`), rather than ignoring it and
 leaving the setting at its default. The same holds for `artio-drd iceberg`
-configs.
+configs. Every config shipped in this repository is loaded strictly by the
+tests (`artio-dr*.yaml` by the Java engine's, `artio-drd*.yaml` by the Go
+daemon's), so the examples cannot drift from what the daemons accept.
 
 ## Supported platforms
 

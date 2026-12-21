@@ -3,7 +3,6 @@
 // Licensed under the Business Source License 1.1; see LICENSE at the repository root.
 package com.xogtatech.artio.dr.security;
 
-import com.xogtatech.artio.dr.admin.AdminHttpServer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,7 +44,7 @@ public final class LinkPolicy {
         if (!scheme.equals("http")) {
             throw new IllegalArgumentException(what + " must be an https URL, not " + url);
         }
-        if (!AdminHttpServer.isLoopback(uri.getHost())) {
+        if (!ListenerSecurity.isLoopback(uri.getHost())) {
             throw new IllegalArgumentException(what + " must use https: " + uri.getHost()
                     + " would receive it in clear across the network (plain http is accepted only to a "
                     + "loopback address, for development, with " + ENV + "=1)");

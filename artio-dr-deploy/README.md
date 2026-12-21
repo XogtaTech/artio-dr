@@ -84,13 +84,20 @@ cp /opt/artio-dr/conf/artio-dr.yaml.example /etc/artio-dr/artio-dr.yaml
 $EDITOR /etc/artio-dr/artio-dr.yaml
 ```
 
-Fields that must be set for any deployment:
+Every section under `artio.dr` in the example is required except `audit`,
+`sinks`, `vault`, `kerberos` and `filter`, and a key the daemon does not know
+is refused by name. Fields that must be set for any deployment:
 
-- `zookeeper.connectString`
-- `primary.nameNodeUri`, `primary.hmsThriftUri`
-- `dr.nameNodeUri`
+- `zk.connect`, `zk.namespace`
+- `primary.namenode`, `primary.hms`
+- `dr.namenode`, `dr.hms`
 - `audit.*` (see schema/ for the CREATE TABLE for your RDBMS)
 - `sinks:` — at minimum one sink, even if it's a dry-run `NOOP`
+
+The admin API and the Prometheus endpoint bind 127.0.0.1. To scrape from
+another host, set `metrics.bindAddress`, `metrics.tls` and
+`metrics.tokenFile` (or a `metrics.tls.trustStore` for mutual TLS); the
+example's `metrics:` comment has the matching `prometheus.yml` job.
 
 ### 3. Create the audit schema
 

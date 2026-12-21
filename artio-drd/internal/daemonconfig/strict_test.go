@@ -52,19 +52,36 @@ func TestUnknownKeysAreRefusedAndNamed(t *testing.T) {
 	}
 }
 
-// Every daemon config shipped in the repository still decodes strictly, so
-// the examples an operator copies are the ones the daemon accepts.
-func TestShippedDaemonConfigsDecodeStrictly(t *testing.T) {
-	paths, err := filepath.Glob(filepath.Join("..", "..", "..", "docker", "test", "artio-drd*.yaml"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("no shipped artio-drd configs found: %v", err)
-	}
-	for _, path := range paths {
-		payload, err := os.ReadFile(path)
+// Every Go daemon config shipped in the repository (artio-drd*.yaml under
+// docker/ and artio-dr-deploy/config/) loads strictly, defaults and
+// validation included, so the examples an operator copies are the ones the
+// daemon accepts. The Java engine's artio-dr*.yaml files are loaded by
+// DaemonConfig's ShippedConfigsTest.
+func TestShippedDaemonConfigsLoadStrictly(t *testing.T) {
+	repo := filepath.Join("..", "..", "..")
+	var paths []string
+	for _, dir := range []string{"docker", filepath.Join("artio-dr-deploy", "config")} {
+		err := filepath.WalkDir(filepath.Join(repo, dir), func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			name := entry.Name()
+			if !entry.IsDir() && strings.HasPrefix(name, "artio-drd") &&
+				(strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yaml.example")) {
+				paths = append(paths, path)
+			}
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Decode(payload); err != nil {
+	}
+	// Fail closed: a glob that matched nothing has proved nothing.
+	if len(paths) < 9 {
+		t.Fatalf("found %d shipped artio-drd configs, want at least 9: %v", len(paths), paths)
+	}
+	for _, path := range paths {
+		if _, err := Load(path); err != nil {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
