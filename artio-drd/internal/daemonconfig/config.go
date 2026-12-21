@@ -1,14 +1,17 @@
 package daemonconfig
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"gopkg.in/yaml.v3"
 )
 
@@ -361,18 +364,45 @@ type AdminConfig struct {
 	// BindAddress is what the admin listener binds. Empty (or the yaml
 	// omitted) binds loopback: a daemon started with defaults is not
 	// reachable from the network. Set it explicitly for a management
-	// interface.
+	// interface; an address other than loopback needs TLS and
+	// authentication (below), or the daemon refuses to start.
 	BindAddress string `yaml:"bindAddress"`
+	// TokenFile holds the bearer token every admin request must present
+	// (Authorization: Bearer <token>). The file must be readable by its
+	// owner only. ARTIO_DR_ADMIN_TOKEN_FILE overrides it, as for the Java
+	// daemon.
+	TokenFile string `yaml:"tokenFile"`
+	// TLS serves the admin API over https. With ClientCAFile set, every
+	// client must present a certificate signed by that CA (mutual TLS).
+	TLS AdminTLSConfig `yaml:"tls"`
 }
 
+// AdminTLSConfig is the admin listener's certificate and, for mutual TLS,
+// the CA its clients' certificates must chain to.
+type AdminTLSConfig struct {
+	CertFile     string `yaml:"certFile"`
+	KeyFile      string `yaml:"keyFile"`
+	ClientCAFile string `yaml:"clientCaFile"`
+}
+
+// Enabled reports whether the admin listener serves https.
+func (t AdminTLSConfig) Enabled() bool { return t.CertFile != "" || t.KeyFile != "" }
+
+// AdminOnLoopback reports whether the admin listener binds loopback only.
+func (a AdminConfig) AdminOnLoopback() bool { return linkpolicy.IsLoopbackHost(a.BindAddress) }
+
+// Load reads, strictly decodes, defaults and validates the daemon config. A
+// key the daemon does not know — a misspelt `readiness:` or
+// `requireEncryption:`, say — is refused with the key and its line named,
+// never ignored: an ignored safety setting is a setting silently off.
 func Load(path string) (Config, error) {
 	payload, err := os.ReadFile(path) // #nosec G304 -- the path is operator configuration (CLI argument, config file or environment), read with the daemon's own permissions
 	if err != nil {
 		return Config{}, fmt.Errorf("read daemon config: %w", err)
 	}
-	var config Config
-	if err := yaml.Unmarshal(payload, &config); err != nil {
-		return Config{}, fmt.Errorf("decode daemon config: %w", err)
+	config, err := Decode(payload)
+	if err != nil {
+		return Config{}, err
 	}
 	config.applyDefaults()
 	if err := config.validate(); err != nil {
@@ -380,6 +410,25 @@ func Load(path string) (Config, error) {
 	}
 	if err := config.Validate(); err != nil {
 		return Config{}, err
+	}
+	return config, nil
+}
+
+// Decode decodes a daemon config strictly: unknown keys, and more than one
+// YAML document, are errors.
+func Decode(payload []byte) (Config, error) {
+	var config Config
+	decoder := yaml.NewDecoder(bytes.NewReader(payload))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&config); err != nil {
+		if errors.Is(err, io.EOF) {
+			return Config{}, errors.New("decode daemon config: the file is empty")
+		}
+		return Config{}, fmt.Errorf("decode daemon config (unknown keys are refused, not ignored): %w", err)
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Config{}, errors.New("decode daemon config: the file holds more than one YAML document")
 	}
 	return config, nil
 }
@@ -588,6 +637,11 @@ func (config *Config) applyDefaults() {
 			dr.Admin.BindAddress = "127.0.0.1"
 		}
 	}
+	// The token file from the environment wins over the YAML, as for the
+	// Java daemon: a deployment mounts the secret and names it there.
+	if v := strings.TrimSpace(os.Getenv("ARTIO_DR_ADMIN_TOKEN_FILE")); v != "" {
+		dr.Admin.TokenFile = v
+	}
 	dr.Readiness.MaxMetadataLag = time.Minute
 	if dr.Readiness.MaxMetadataLagMS > 0 {
 		dr.Readiness.MaxMetadataLag = time.Duration(dr.Readiness.MaxMetadataLagMS) * time.Millisecond
@@ -652,6 +706,15 @@ func (config Config) Validate() error {
 	if dr.Primary.KMSURL != "" && dr.Kerberos.Principal == "" {
 		return errors.New("artio.dr.primary KMS requires artio.dr.kerberos credentials")
 	}
+	if dr.Primary.KMSURL != "" {
+		// The KMS answers with data encryption keys: https only.
+		if err := linkpolicy.CheckURL("artio.dr.primary.kmsUrl", dr.Primary.KMSURL); err != nil {
+			return err
+		}
+	}
+	if err := validateAdmin(dr.Admin); err != nil {
+		return err
+	}
 	if dr.ZK.DigestAuth != "" && !strings.Contains(dr.ZK.DigestAuth, ":") {
 		return errors.New("artio.dr.zk.digestAuth must be user:password")
 	}
@@ -696,6 +759,11 @@ func (config Config) Validate() error {
 		if sink.Copy.KMSURL != "" && dr.Kerberos.Principal == "" {
 			return fmt.Errorf("%s KMS requires artio.dr.kerberos credentials", prefix)
 		}
+		if sink.Copy.KMSURL != "" {
+			if err := linkpolicy.CheckURL(prefix+".copy.kmsUrl", sink.Copy.KMSURL); err != nil {
+				return err
+			}
+		}
 		metadataKind := strings.ToUpper(strings.TrimSpace(sink.Metadata.Kind))
 		if metadataKind == "HMS" {
 			if strings.TrimSpace(dr.Primary.HMS) == "" {
@@ -712,6 +780,30 @@ func (config Config) Validate() error {
 				return fmt.Errorf("%s.metadata PREFIX mode requires sourcePrefix and targetPrefix", prefix)
 			}
 		}
+	}
+	return nil
+}
+
+// validateAdmin refuses an admin listener reachable from the network without
+// TLS and authentication. On loopback the API is open to local processes, as
+// it always was; off loopback it needs a certificate, and either a bearer
+// token from a file or client certificates (mutual TLS).
+func validateAdmin(admin AdminConfig) error {
+	tls := admin.TLS
+	if tls.Enabled() && (tls.CertFile == "" || tls.KeyFile == "") {
+		return errors.New("artio.dr.admin.tls needs both certFile and keyFile")
+	}
+	if tls.ClientCAFile != "" && !tls.Enabled() {
+		return errors.New("artio.dr.admin.tls.clientCaFile needs certFile and keyFile: mutual TLS is TLS first")
+	}
+	if admin.AdminOnLoopback() {
+		return nil
+	}
+	if !tls.Enabled() || (admin.TokenFile == "" && tls.ClientCAFile == "") {
+		return fmt.Errorf("artio.dr.admin.bindAddress %q is not a loopback address, so the admin API would be "+
+			"reachable from the network: set artio.dr.admin.tls.certFile and keyFile, and authenticate clients "+
+			"with artio.dr.admin.tls.clientCaFile (mutual TLS) or a bearer token in artio.dr.admin.tokenFile "+
+			"(or ARTIO_DR_ADMIN_TOKEN_FILE); or bind 127.0.0.1", admin.BindAddress)
 	}
 	return nil
 }

@@ -101,7 +101,16 @@ public final class VaultClient implements AutoCloseable {
                                       String roleIdFile, String secretIdFile,
                                       String tokenFile) throws IOException {
         Objects.requireNonNull(addr, "vault.addr");
+        // Vault hands out the credentials the rest of the config resolves
+        // to: https only. The JDK client verifies the certificate and host,
+        // and follows no redirect (Redirect.NEVER, its default).
+        try {
+            LinkPolicy.check("vault.addr", addr);
+        } catch (IllegalArgumentException e) {
+            throw new IOException(e.getMessage(), e);
+        }
         HttpClient http = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(15))
                 .build();
 

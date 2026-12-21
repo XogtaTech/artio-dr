@@ -87,6 +87,9 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, dataset Dataset, by 
 	}
 	// Stamped with the start: everything it reports was true no earlier.
 	result := Reconciliation{Dataset: dataset.Name, By: by, At: now().UTC()}
+	// The ID is what a reconciliation waiver pins to; RecordReconciliation
+	// assigns one if this fails.
+	result.ID, _ = newID()
 	database := strings.ToLower(dataset.Database)
 
 	primaryTables, err := reconciler.tablesOf(ctx, reconciler.Primary, dataset)
@@ -104,7 +107,7 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, dataset Dataset, by 
 	comparisons := map[string]tableComparison{}
 	for _, table := range primaryTables {
 		if reconciler.InScope != nil && !reconciler.InScope(database, table) {
-			result.Skipped = append(result.Skipped, database+"."+table+" (outside the replication filter)")
+			result.Skipped = append(result.Skipped, SkippedTable{Object: database + "." + table, Reason: ReasonOutOfScope})
 			continue
 		}
 		comparison, skip, err := reconciler.compare(ctx, database, table)
@@ -113,7 +116,7 @@ func (reconciler Reconciler) Reconcile(ctx context.Context, dataset Dataset, by 
 			return result
 		}
 		if skip != "" {
-			result.Skipped = append(result.Skipped, database+"."+table+" ("+skip+")")
+			result.Skipped = append(result.Skipped, SkippedTable{Object: database + "." + table, Reason: skip})
 			continue
 		}
 		compared = append(compared, table)
@@ -259,8 +262,8 @@ func (reconciler Reconciler) tablesOf(ctx context.Context, metastore Metastore, 
 	return tables, nil
 }
 
-// compare checks one table. A non-empty skip says why the table is not
-// compared at all.
+// compare checks one table. A non-empty skip is the reason (ReasonACID,
+// ReasonDroppedDuringReconcile) the table is not compared at all.
 func (reconciler Reconciler) compare(ctx context.Context, database, table string) (tableComparison, string, error) {
 	var comparison tableComparison
 	object := database + "." + table
@@ -270,10 +273,10 @@ func (reconciler Reconciler) compare(ctx context.Context, database, table string
 	}
 	if !primary.Exists {
 		// Dropped between the listing and now.
-		return comparison, "dropped on the primary during reconciliation", nil
+		return comparison, ReasonDroppedDuringReconcile, nil
 	}
 	if primary.transactional() {
-		return comparison, "Hive ACID table, not replicated", nil
+		return comparison, ReasonACID, nil
 	}
 	dr, err := reconciler.DR.Table(ctx, database, table)
 	if err != nil {

@@ -168,7 +168,10 @@ func (h *harness) waive(args ...string) int {
 
 // fakeMetastore holds tables as name -> partition count; nil partitions means
 // the table is absent.
-type fakeMetastore struct{ tables map[string]int64 }
+type fakeMetastore struct {
+	tables map[string]int64
+	acid   map[string]bool
+}
 
 func (m fakeMetastore) TableNames(context.Context, string) ([]string, error) {
 	var names []string
@@ -179,14 +182,24 @@ func (m fakeMetastore) TableNames(context.Context, string) ([]string, error) {
 }
 func (m fakeMetastore) Table(_ context.Context, _, table string) (readiness.TableInfo, error) {
 	_, ok := m.tables[table]
-	return readiness.TableInfo{Exists: ok, TableType: "EXTERNAL_TABLE"}, nil
+	info := readiness.TableInfo{Exists: ok, TableType: "EXTERNAL_TABLE"}
+	if m.acid[table] {
+		info.TableType, info.Parameters = "MANAGED_TABLE", map[string]string{"transactional": "true"}
+	}
+	return info, nil
 }
 func (m fakeMetastore) PartitionCount(_ context.Context, _, table string) (int64, error) {
 	return m.tables[table], nil
 }
 
 func (h *harness) reconcile(primary, dr map[string]int64) int {
-	reconciler := readiness.Reconciler{Primary: fakeMetastore{primary}, DR: fakeMetastore{dr}}
+	return h.reconcileACID(primary, dr, nil)
+}
+
+// reconcileACID is reconcile with some primary tables transactional.
+func (h *harness) reconcileACID(primary, dr map[string]int64, acid map[string]bool) int {
+	reconciler := readiness.Reconciler{Primary: fakeMetastore{tables: primary, acid: acid},
+		DR: fakeMetastore{tables: dr}}
 	return reconcileAndRecord(context.Background(), reconciler, h.store,
 		readinessDatasets(h.dr.Readiness), "test", io.Discard)
 }
@@ -208,11 +221,12 @@ func TestCaughtUpButNotReadyAfterAnUnsupportedEventThenReadyViaWaiver(t *testing
 	}
 
 	// A waiver needs who and why, and is recorded with both.
-	if code := h.waive("--dataset", "ledger", "--condition", "unsupported:CREATE_FUNCTION", "--by", "ops-oncall"); code != 2 {
+	if code := h.waive("--dataset", "ledger", "--condition", "unsupported:CREATE_FUNCTION", "--by", "ops-oncall",
+		"--expires", "24h"); code != 2 {
 		t.Fatalf("a waiver without a reason was accepted (exit %d)", code)
 	}
 	if code := h.waive("--dataset", "ledger", "--condition", "unsupported:CREATE_FUNCTION",
-		"--by", "ops-oncall", "--reason", "function recreated on DR by hand"); code != 0 {
+		"--by", "ops-oncall", "--reason", "function recreated on DR by hand", "--expires", "24h"); code != 0 {
 		t.Fatalf("waive exit %d", code)
 	}
 	out = h.expectReady()
@@ -312,7 +326,7 @@ func TestReadyViaWaiverOfReconciliationAndAuthorization(t *testing.T) {
 		t.Fatalf("waive exit %d", code)
 	}
 	if code := h.waive("--dataset", "ledger", "--condition", "authorization", "--by", "dr-lead",
-		"--reason", "dataset has no Ranger policies"); code != 0 {
+		"--reason", "dataset has no Ranger policies", "--expires", "24h"); code != 0 {
 		t.Fatalf("waive exit %d", code)
 	}
 	out := h.expectReady()

@@ -165,6 +165,14 @@ public final class SecretEnv {
                 + ALLOW_FLAG + " (or " + ALLOW_ENV + "=1)";
     }
 
+    /**
+     * Reads a secret file, refusing one that is not a regular file or that
+     * its group or others can access; the content is trimmed.
+     */
+    public static String readSecretFile(Path path, String what) throws IOException {
+        return readFile(path, what);
+    }
+
     private static String readFile(Path path, String what) throws IOException {
         if (!Files.isRegularFile(path)) {
             throw new IOException(what + ": " + path + " is not a regular file");

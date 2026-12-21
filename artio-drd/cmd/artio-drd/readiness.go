@@ -15,6 +15,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonconfig"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/daemonruntime"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/readiness"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/secretenv"
@@ -24,15 +25,19 @@ import (
 func printReadinessUsage() {
 	fmt.Fprintln(os.Stderr, `usage: artio-drd readiness <command> [options]
 
-  check      --readiness-url URL [--readiness-url URL ...] [--dataset NAME ...] [--json]
+  check      --readiness-url URL [--readiness-url URL ...] [--dataset NAME ...] [--json] [--allow-empty]
+             [--token-file FILE] [--ca-file FILE] [--cert-file FILE --key-file FILE]
              exit 0 when the active daemon's stream is caught up and every critical
-             dataset (or every --dataset named) is ready; 1 otherwise, with reasons
+             dataset (or every --dataset named) is ready; 1 otherwise, with reasons.
+             No declared dataset is NOT READY unless --allow-empty.
   reconcile  <config.yaml> [--dataset NAME ...] [--by WHO] [--settle 10s]
              compare each dataset on DR with the primary and record the result
   attest     <config.yaml> --dataset NAME --status restored|not-restored --by WHO --note TEXT [--reference REF]
              record what the operator states about the dataset's authorization policies on DR
-  waive      <config.yaml> --dataset NAME --condition COND --by WHO --reason TEXT [--expires 72h]
-             COND is unsupported:<EVENT_TYPE>, excluded, reconciliation or authorization
+  waive      <config.yaml> --dataset NAME --condition COND --by WHO --reason TEXT --expires 72h
+             COND is unsupported:<EVENT_TYPE>, excluded, reconciliation or authorization;
+             --expires is required, at most 2160h (90 days); the waiver covers what is on
+             record now (events, tables, the reconciliation run, the attestation) and no later
   unwaive    <config.yaml> --id WAIVER_ID --by WHO --reason TEXT`)
 }
 
@@ -51,6 +56,10 @@ func runReadiness(args []string) int {
 	}
 	rest, err := secretenv.Flags(args[1:])
 	if err != nil {
+		fmt.Fprintln(os.Stderr, "artio-drd:", err)
+		return 2
+	}
+	if rest, err = linkpolicy.Flags(rest); err != nil {
 		fmt.Fprintln(os.Stderr, "artio-drd:", err)
 		return 2
 	}
@@ -253,6 +262,15 @@ func runReadinessReconcile(dr daemonconfig.DRConfig, args []string, out io.Write
 	})
 }
 
+// skippedNote qualifies a verdict whose run skipped tables: they were not
+// compared, and each blocks readiness as an excluded table.
+func skippedNote(result readiness.Reconciliation) string {
+	if len(result.Skipped) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d table(s) not compared, each blocking readiness until waived)", len(result.Skipped))
+}
+
 // reconcileAndRecord reconciles each dataset and records each result, so the
 // report and the gate see it. It returns 1 when any dataset failed.
 func reconcileAndRecord(ctx context.Context, reconciler readiness.Reconciler, store readiness.Store,
@@ -271,7 +289,7 @@ func reconcileAndRecord(ctx context.Context, reconciler readiness.Reconciler, st
 		}
 		fmt.Fprintf(out, "%s: reconciliation %s — %d table(s) compared; partitions %d/%d, files %d/%d "+
 			"(primary/DR, %d table(s) file-counted), %d Iceberg snapshot(s) compared\n",
-			dataset.Name, verdict, result.TablesCompared, result.Totals.PrimaryPartitions, result.Totals.DRPartitions,
+			dataset.Name, verdict+skippedNote(result), result.TablesCompared, result.Totals.PrimaryPartitions, result.Totals.DRPartitions,
 			result.Totals.PrimaryFiles, result.Totals.DRFiles, result.Totals.FilesCompared, result.Totals.SnapshotsCompared)
 		if result.Error != "" {
 			fmt.Fprintf(out, "  error: %s\n", result.Error)
@@ -284,7 +302,7 @@ func reconcileAndRecord(ctx context.Context, reconciler readiness.Reconciler, st
 			fmt.Fprintf(out, "  ... %d more mismatch(es)\n", result.MismatchCount-len(result.Mismatches))
 		}
 		for _, skipped := range result.Skipped {
-			fmt.Fprintf(out, "  not compared: %s\n", skipped)
+			fmt.Fprintf(out, "  not compared, blocks readiness until waived: %s (%s)\n", skipped.Object, skipped.Reason)
 		}
 		for _, note := range result.Notes {
 			fmt.Fprintf(out, "  note: %s\n", note)
@@ -325,7 +343,7 @@ func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []s
 	condition := flags.String("condition", "", "unsupported:<EVENT_TYPE>, excluded, reconciliation or authorization")
 	by := flags.String("by", "", "who is waiving")
 	reason := flags.String("reason", "", "why the dataset may be promoted despite this")
-	expires := flags.Duration("expires", 0, "optional lifetime, such as 72h; omitted, the waiver lasts until revoked")
+	expires := flags.Duration("expires", 0, "required lifetime, such as 72h; at most 2160h (90 days)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -338,19 +356,24 @@ func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []s
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	if *expires < 0 {
-		fmt.Fprintln(os.Stderr, "--expires must be positive")
+	if *expires <= 0 {
+		fmt.Fprintf(os.Stderr, "--expires is required: every waiver expires, at most %s (90 days) after it is given\n",
+			readiness.MaxWaiverLifetime)
+		return 2
+	}
+	if *expires > readiness.MaxWaiverLifetime {
+		fmt.Fprintf(os.Stderr, "--expires %s is longer than the %s (90 days) a waiver may last; for a standing "+
+			"exception, change the dataset's declared requirements\n", *expires, readiness.MaxWaiverLifetime)
 		return 2
 	}
 	now := time.Now().UTC()
-	waiver := readiness.Waiver{Dataset: *datasetName, Condition: *condition, By: *by, Reason: *reason, At: now}
-	if *expires > 0 {
-		expiresAt := now.Add(*expires)
-		waiver.ExpiresAt = &expiresAt
-	}
+	expiresAt := now.Add(*expires)
+	waiver := readiness.Waiver{Dataset: *datasetName, Condition: *condition, By: *by, Reason: *reason, At: now,
+		ExpiresAt: &expiresAt}
 
-	// Event-based waivers are pinned to what is on record now, so a later
-	// skipped event or a newly excluded table blocks again.
+	// Every waiver is pinned to what is on record now, so a later skipped
+	// event, a newly excluded table, a new reconciliation run or a new
+	// attestation is judged on its own.
 	state, err := readiness.LoadState(store)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -387,14 +410,42 @@ func runReadinessWaive(dr daemonconfig.DRConfig, store readiness.Store, args []s
 			waiver.Items = append(waiver.Items, item.Object)
 		}
 	}
+	if *condition == readiness.ConditionReconciliation || *condition == readiness.ConditionAuthorization {
+		if !blocking(current, *condition) {
+			fmt.Fprintf(os.Stderr, "%s does not block %s now, so there is nothing to waive\n", *condition, *datasetName)
+			return 2
+		}
+		if *condition == readiness.ConditionReconciliation {
+			run := readiness.RecordKey(current.Reconciliation)
+			waiver.ReconciliationID = &run
+		} else {
+			attestation := readiness.AttestationKey(current.Authorization.Latest)
+			waiver.AttestationID = &attestation
+		}
+	}
 	recorded, err := readiness.AddWaiver(store, waiver)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	fmt.Fprintf(out, "recorded waiver %s: %s waives %s for %s\n", recorded.ID, recorded.By, recorded.Condition,
-		recorded.Dataset)
+	fmt.Fprintf(out, "recorded waiver %s: %s waives %s for %s until %s\n", recorded.ID, recorded.By,
+		recorded.Condition, recorded.Dataset, recorded.ExpiresAt.Format(time.RFC3339))
 	return 0
+}
+
+// blocking reports whether a condition blocks the dataset now, waived or not.
+func blocking(dataset readiness.DatasetReport, condition string) bool {
+	for _, blocker := range dataset.Blockers {
+		if blocker.Condition == condition {
+			return true
+		}
+	}
+	for _, waived := range dataset.Waived {
+		if waived.Condition == condition {
+			return true
+		}
+	}
+	return false
 }
 
 func runReadinessUnwaive(store readiness.Store, args []string, out io.Writer) int {
@@ -424,6 +475,9 @@ func runReadinessCheck(args []string, out io.Writer) int {
 	flags.Var(&urls, "readiness-url", "a daemon's /admin/readiness endpoint; repeat for each instance")
 	flags.Var(&names, "dataset", "gate on this dataset, critical or not; repeat for several")
 	asJSON := flags.Bool("json", false, "print the active daemon's report as JSON instead of text")
+	allowEmpty := flags.Bool("allow-empty", false,
+		"accept a daemon with no declared datasets, gating on the stream alone (otherwise NOT READY)")
+	access := addAdminFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -431,7 +485,11 @@ func runReadinessCheck(args []string, out io.Writer) int {
 		fmt.Fprintln(os.Stderr, "--readiness-url is required")
 		return 2
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
+	client, err := access.client(urls)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	var active *readiness.Report
 	var raw []byte
 	for _, url := range urls {
@@ -449,7 +507,7 @@ func runReadinessCheck(args []string, out io.Writer) int {
 		fmt.Fprintln(os.Stderr, "NOT READY: no instance reported itself ACTIVE")
 		return 1
 	}
-	ready, reasons := verdict(*active, names)
+	ready, reasons := verdict(*active, names, *allowEmpty)
 	if *asJSON {
 		// The report alone, for a script; the exit status is the verdict.
 		_, _ = out.Write(raw)
@@ -492,10 +550,25 @@ func fetchReadiness(client *http.Client, url string) (readiness.Report, []byte, 
 }
 
 // verdict decides the gate. Named datasets replace the critical set: an
-// operator promoting one workload gates on that workload.
-func verdict(report readiness.Report, names []string) (bool, []string) {
+// operator promoting one workload gates on that workload. A daemon with no
+// declared dataset is not ready unless allowEmpty, and then gates on the
+// stream alone.
+func verdict(report readiness.Report, names []string, allowEmpty bool) (bool, []string) {
 	if len(names) == 0 {
-		return report.Ready, report.Reasons
+		if len(report.Datasets) > 0 {
+			return report.Ready, report.Reasons
+		}
+		if !allowEmpty {
+			reasons := report.Reasons
+			if !contains(reasons, readiness.NoDatasetsReason) {
+				reasons = append(reasons, readiness.NoDatasetsReason)
+			}
+			return false, reasons
+		}
+		if !report.Stream.CaughtUp {
+			return false, []string{"replication stream is not caught up: " + report.Stream.Detail}
+		}
+		return true, nil
 	}
 	var reasons []string
 	if !report.Stream.CaughtUp {

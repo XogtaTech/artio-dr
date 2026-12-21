@@ -252,9 +252,11 @@ For clusters above 100 M files, also:
   `ARTIO_DR_ADMIN_TOKEN` variable is refused unless the daemon is started
   with `-allow-env-secrets` or `ARTIO_ALLOW_ENV_SECRETS=1`; see
   "Secrets" in the top-level README.
-- The admin HTTP port exposes a `POST /admin/resign` endpoint. In
-  production, firewall it so only the operations network can reach it,
-  or front it with a reverse proxy that handles auth.
+- The admin HTTP port exposes a `POST /admin/resign` endpoint. It binds
+  loopback by default; to bind another address the daemon requires TLS
+  (`admin.tls.keyStore`, a PKCS#12 store) and client authentication (the
+  admin token, or mutual TLS with `admin.tls.trustStore`), and refuses to
+  start otherwise. With a token set, every endpoint requires it.
 
 ---
 

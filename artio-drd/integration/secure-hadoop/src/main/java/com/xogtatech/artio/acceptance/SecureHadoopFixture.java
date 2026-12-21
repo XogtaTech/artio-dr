@@ -453,6 +453,9 @@ public final class SecureHadoopFixture {
                 "/opt/artio/secure-hadoop-acceptance",
                 "--namenode", namenode,
                 "--kms-url", kms.getKMSUrl().toExternalForm(),
+                // MiniKMS serves plain http on localhost: a development
+                // loopback, which the KMS client refuses unless told.
+                "--allow-loopback-http",
                 "--krb5-conf", kdc.getKrb5conf().getAbsolutePath(),
                 "--keytab", keytab.getAbsolutePath(),
                 "--realm", kdc.getRealm(),

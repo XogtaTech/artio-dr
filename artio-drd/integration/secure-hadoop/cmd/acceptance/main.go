@@ -18,6 +18,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hdfsclient"
 	hmsstream "github.com/xogtatech/artio-dr/artio-drd/internal/hmsstream"
 	hmsthrift "github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
@@ -64,7 +65,13 @@ func run() error {
 	delegationToken := flag.String("delegation-token", "",
 		"Hadoop delegation token to exercise the DIGEST-MD5 path with")
 	dataQop := flag.String("data-qop", "", "dfs.data.transfer.protection level (defaults to -qop)")
+	// MiniKMS serves plain http on localhost; the KMS client refuses that
+	// unless told it is a development loopback.
+	allowLoopbackHTTP := flag.Bool(linkpolicy.Flag, false, "accept a plain-http KMS on a loopback address (MiniKMS)")
 	flag.Parse()
+	if *allowLoopbackHTTP {
+		linkpolicy.Allow()
+	}
 	if *dataQop == "" {
 		*dataQop = *qop
 	}

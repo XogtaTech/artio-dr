@@ -18,7 +18,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * The admin server is a control plane: /admin/resign stops a live leader and
  * /admin/watermark/hms rewrites the position both daemons resume from. These
  * tests pin its posture — loopback by default, mutations refused without a
- * token, mutations gated by the token when one is set, reads always open.
+ * token, every endpoint gated by the token when one is set, reads open on
+ * loopback when none is. AdminSecurityTest covers the listener off loopback.
  */
 class AdminHttpServerTest {
 
@@ -55,7 +56,7 @@ class AdminHttpServerTest {
         return server.getPortForTest();
     }
 
-    // ── reads are always open ──────────────────────────────────────────────
+    // ── reads are open on loopback without a token ─────────────────────────
 
     @Test
     void healthIsOpenWithoutToken() throws Exception {

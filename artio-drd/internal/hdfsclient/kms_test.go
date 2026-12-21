@@ -3,16 +3,19 @@ package hdfsclient
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/third_party/hdfs"
 )
 
 func TestKMSClientDecryptsNameNodeEDEK(t *testing.T) {
 	wantKey := []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			t.Errorf("method %s, want POST", request.Method)
 		}
@@ -60,7 +63,7 @@ func TestNewKMSClientRejectsCredentialURL(t *testing.T) {
 }
 
 func TestKMSClientRejectsInvalidKeyLength(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(writer).Encode(map[string]string{"material": base64.StdEncoding.EncodeToString([]byte("short"))})
 	}))
@@ -80,7 +83,7 @@ func TestKMSClientRejectsInvalidKeyLength(t *testing.T) {
 // move the request to another KMS resource.
 func TestKMSClientEscapesKeyVersionName(t *testing.T) {
 	var gotPath string
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		gotPath = request.URL.EscapedPath()
 		writer.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(writer).Encode(map[string]string{"material": base64.StdEncoding.EncodeToString(make([]byte, 16))})
@@ -101,7 +104,7 @@ func TestKMSClientEscapesKeyVersionName(t *testing.T) {
 
 func TestKMSClientRejectsKeyVersionNameThatIsNotOneSegment(t *testing.T) {
 	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
 	defer server.Close()
 
 	client, err := NewKMSClient(server.URL+"/kms", server.Client())
@@ -116,5 +119,49 @@ func TestKMSClientRejectsKeyVersionNameThatIsNotOneSegment(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatalf("%d requests reached the KMS, want 0", requests)
+	}
+}
+
+// The KMS answers with data encryption keys, so plain http would send them in
+// clear. It is refused, except to loopback when the development switch is on.
+func TestNewKMSClientRefusesPlainHTTP(t *testing.T) {
+	linkpolicy.Reset()
+	t.Setenv(linkpolicy.Env, "")
+	for _, raw := range []string{"http://kms.internal:16000/kms", "http://10.0.0.5:16000/kms",
+		"http://127.0.0.1:16000/kms", "http://localhost:16000/kms", "ftp://kms.internal/kms"} {
+		if _, err := NewKMSClient(raw, http.DefaultClient); err == nil || !strings.Contains(err.Error(), "https") {
+			t.Errorf("%s: err = %v, want a refusal naming https", raw, err)
+		}
+	}
+	t.Setenv(linkpolicy.Env, "1")
+	if _, err := NewKMSClient("http://kms.internal:16000/kms", http.DefaultClient); err == nil {
+		t.Error("the development switch must not allow plain http to a remote KMS")
+	}
+	for _, raw := range []string{"http://127.0.0.1:16000/kms", "http://localhost:16000/kms", "http://[::1]:16000/kms"} {
+		if _, err := NewKMSClient(raw, http.DefaultClient); err != nil {
+			t.Errorf("%s with %s=1: %v", raw, linkpolicy.Env, err)
+		}
+	}
+}
+
+func TestKMSRedirectFromHTTPSToHTTPIsRefused(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		t.Error("the key request reached the plain-http server")
+	}))
+	defer plain.Close()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		http.Redirect(writer, request, plain.URL+request.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	httpClient := server.Client()
+	httpClient.CheckRedirect = linkpolicy.NoDowngrade
+	client, err := NewKMSClient(server.URL+"/kms", httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.DecryptEDEK(hdfs.FileEncryptionInfo{KeyName: "k", KeyVersionName: "k@1",
+		IV: []byte("0123456789abcdef"), EncryptedDataKey: []byte("e")})
+	if err == nil || !errors.Is(err, linkpolicy.ErrDowngrade) {
+		t.Fatalf("err = %v, want a refused downgrade", err)
 	}
 }

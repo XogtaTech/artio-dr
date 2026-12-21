@@ -5,6 +5,42 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- Recovery readiness fails closed. A daemon with no dataset declared is NOT
+  READY ("no datasets declared"); `artio-drd readiness check --allow-empty`
+  gates on the stream alone when that is deliberate. A table reconciliation
+  does not compare — a Hive ACID table, one outside the filter, one dropped
+  while it ran — now blocks the dataset as `excluded` until it is brought
+  into scope or waived, so a pre-existing ACID table missing on DR no longer
+  passes on a mismatch count of zero.
+- Waivers must expire: `--expires` is required, at most 90 days, and a
+  stored waiver without an expiry, or longer, does not apply. Every waiver
+  is pinned to what it covers: reconciliation waivers to the reconciliation
+  run (runs now carry an ID), authorization waivers to the attestation
+  (attestations now carry an ID), as skipped-event and excluded-table
+  waivers already were. `waive` refuses a condition that does not block.
+- The admin API refuses to listen on an address other than loopback unless
+  it is served over TLS and clients authenticate, with a bearer token from
+  an owner-only file or a client certificate (mutual TLS). Go daemon:
+  `admin.tokenFile` (or `ARTIO_DR_ADMIN_TOKEN_FILE`) and `admin.tls`
+  (`certFile`, `keyFile`, `clientCaFile`); Java daemon: the same token and
+  `admin.tls` (`keyStore`, `keyStorePasswordFile`, `trustStore`,
+  `trustStorePasswordFile`, PKCS#12). With a token set, every endpoint
+  requires it, reads included. `readiness check` and `verify` take
+  `--token-file`, `--ca-file`, `--cert-file`/`--key-file` and refuse plain
+  http off loopback. The Java daemon's inline `admin.token` is gone; the
+  token comes from a file.
+- DR's Hadoop KMS link must be https (`primary.kmsUrl`, each sink's
+  `copy.kmsUrl`): plain http, which sent data encryption keys in clear, is
+  refused at load and by the KMS client, and a redirect from https to http
+  is refused. Plain http to a loopback address is accepted only for
+  development with `ARTIO_ALLOW_LOOPBACK_HTTP=1` or `--allow-loopback-http`,
+  with a warning. The Java daemon applies the same rule to `vault.addr` and
+  follows no redirect.
+- Configuration is decoded strictly. The Go daemon's YAML and `artio-drd
+  iceberg` configs refuse unknown keys (yaml.v3 KnownFields) and a second
+  document; the Java daemon refuses any key its loader did not read. The
+  error names the key, so a misspelt `readiness:` or `requireEncryption:`
+  can no longer leave the setting silently off.
 - artio-drd moves to `github.com/xogtatech/avro/v2` v2.31.0-artio.2. The
   fork's own manifest now requires klauspost/compress 1.20.2 (artio-drd
   already resolved 1.20.2, so its build is unchanged there), and its date
@@ -37,7 +73,7 @@ Earlier releases are described on the GitHub releases page.
   the stream skipped (by type, with its last occurrence), a table excluded as
   Hive ACID or by the filter, a failed, missing or stale reconciliation, or a
   missing operator attestation that authorization (Ranger) was restored.
-  Waivers record who and why, may expire, and never hide the blocker; a
+  Waivers record who and why, expire, and never hide the blocker; a
   waiver of skipped events or excluded tables covers only what was on record
   when it was given. Skips are persisted in ZooKeeper before the HMS
   checkpoint passes them. Streaming is unchanged.

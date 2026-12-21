@@ -6,9 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -22,6 +23,7 @@ import (
 	"github.com/xogtatech/artio-dr/artio-drd/internal/governance"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsstream"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/hmsthrift"
+	"github.com/xogtatech/artio-dr/artio-drd/internal/linkpolicy"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/metrics"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/readiness"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/replication"
@@ -114,8 +116,12 @@ func runDaemon(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "artio-drd:", err)
 		return 2
 	}
+	if args, err = linkpolicy.Flags(args); err != nil {
+		fmt.Fprintln(os.Stderr, "artio-drd:", err)
+		return 2
+	}
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: artio-drd run <config.yaml> [-allow-env-secrets]")
+		fmt.Fprintln(os.Stderr, "usage: artio-drd run <config.yaml> [-allow-env-secrets] [--allow-loopback-http]")
 		return 2
 	}
 	config, err := daemonconfig.Load(args[0])
@@ -423,15 +429,21 @@ func runDaemon(ctx context.Context, args []string) int {
 
 	// The admin listener binds loopback unless the config says otherwise —
 	// a daemon started with defaults is not reachable from the network.
-	server, err := admin.StartWithMetrics(
-		fmt.Sprintf("%s:%d", dr.Admin.BindAddress, dr.Admin.HTTPPort),
-		daemonSnapshots{state: state, phase: &phase, acid: acidGuard, readiness: readinessService}, registry)
+	adminOptions, err := adminSecurity(dr.Admin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "admin API:", err)
+		return 2
+	}
+	server, err := admin.StartWithOptions(
+		net.JoinHostPort(dr.Admin.BindAddress, strconv.Itoa(dr.Admin.HTTPPort)),
+		daemonSnapshots{state: state, phase: &phase, acid: acidGuard, readiness: readinessService}, registry,
+		adminOptions)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start admin server:", err)
 		return 1
 	}
 	defer server.Close()
-	fmt.Printf("Artio DR daemon listening on http://%s\n", server.Address())
+	fmt.Printf("Artio DR daemon listening on %s\n", server.URL())
 	select {
 	case <-ctx.Done():
 		return 0
@@ -684,11 +696,17 @@ func runVerify(args []string) int {
 		"evidence bundle output path; requires --artio-orchestra-context")
 	var healthURLs repeatedStrings
 	flags.Var(&healthURLs, "health-url", "Artio DR /health endpoint; repeat for each instance")
+	access := addAdminFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if len(healthURLs) == 0 {
 		fmt.Fprintln(os.Stderr, "--health-url is required")
+		return 2
+	}
+	client, err := access.client(healthURLs)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	// A bundle needs both a context to stamp and somewhere to write it, so the
@@ -713,7 +731,6 @@ func runVerify(args []string) int {
 		fmt.Fprintln(os.Stderr, "generate run ID:", err)
 		return 2
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
 	result := governance.Check(context.Background(), client, healthURLs, time.Now())
 	if emitEvidence {
 		if err := governance.WriteBundle(*evidencePath, execContext, runID, result); err != nil {
