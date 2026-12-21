@@ -70,6 +70,7 @@ class MetricsHttpServerSecurityTest {
         // Before, the endpoint bound 0.0.0.0: it answered on every interface.
         String external = nonLoopbackAddress();
         if (external != null) {
+            // nosemgrep: java.lang.security.audit.crypto.unencrypted-socket.unencrypted-socket -- a bare TCP connect that must fail: it proves the port is not open off loopback; nothing is sent
             try (Socket socket = new Socket()) {
                 assertThatThrownBy(() -> socket.connect(new InetSocketAddress(external, port), 1000))
                         .isInstanceOf(IOException.class);
@@ -164,6 +165,7 @@ class MetricsHttpServerSecurityTest {
         List<String> command = new java.util.ArrayList<>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "keytool").toString());
         command.addAll(List.of(args));
+        // nosemgrep: java.lang.security.audit.command-injection-process-builder.command-injection-process-builder -- the JDK's own keytool from java.home, with argument lists fixed in this test; an argv list, no shell
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes());
         assertThat(process.waitFor()).as(output).isZero();
@@ -177,7 +179,7 @@ class MetricsHttpServerSecurityTest {
         }
         TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(load(trustStore));
-        SSLContext context = SSLContext.getInstance("TLS");
+        SSLContext context = SSLContext.getInstance("TLSv1.3");
         context.init(kmf == null ? null : kmf.getKeyManagers(), tmf.getTrustManagers(), null);
         return context;
     }

@@ -150,7 +150,7 @@ func TestKMSRedirectFromHTTPSToHTTPIsRefused(t *testing.T) {
 	}))
 	defer plain.Close()
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		http.Redirect(writer, request, plain.URL+request.URL.Path, http.StatusTemporaryRedirect)
+		http.Redirect(writer, request, plain.URL+"/kms", http.StatusTemporaryRedirect)
 	}))
 	defer server.Close()
 	httpClient := server.Client()
