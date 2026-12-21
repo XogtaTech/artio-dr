@@ -16,9 +16,15 @@ RUN CGO_ENABLED=0 go build -mod=vendor \
 FROM maven:3.9.9-eclipse-temurin-21 AS hms-server
 
 WORKDIR /hms-server
+# Maven fetches from Maven Central here. Its local repository is the BuildKit
+# cache "artio-m2", shared by every Maven stage (named file locks keep the
+# concurrent stages apart) and carried between CI runs by ci/m2-cache.sh. The
+# resolver retries 429 and 5xx answers, waiting as Retry-After asks: Maven
+# reads MAVEN_ARGS, and an ARG is in the environment of the stage's RUNs only.
+ARG MAVEN_ARGS="-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
 COPY artio-drd/integration/secure-hadoop/hms-server/pom.xml ./pom.xml
 COPY artio-drd/integration/secure-hadoop/hms-server/src ./src
-RUN mvn -B -DskipTests package dependency:copy-dependencies
+RUN --mount=type=cache,id=artio-m2,target=/root/.m2/repository mvn -B -DskipTests package dependency:copy-dependencies
 
 # MiniDFS/KMS fixture — Hadoop 3.4.3 classpath
 FROM maven:3.9.9-eclipse-temurin-17 AS fixture
@@ -26,9 +32,10 @@ FROM maven:3.9.9-eclipse-temurin-17 AS fixture
 # checkov:skip=CKV_DOCKER_3: test fixture only; MiniKdc, MiniDFS and the KMS write under root-owned build directories inside this throwaway container, which is never shipped.
 
 WORKDIR /fixture
+ARG MAVEN_ARGS="-Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav"
 COPY artio-drd/integration/secure-hadoop/pom.xml ./pom.xml
 COPY artio-drd/integration/secure-hadoop/src ./src
-RUN mvn -B -DskipTests package dependency:copy-dependencies
+RUN --mount=type=cache,id=artio-m2,target=/root/.m2/repository mvn -B -DskipTests package dependency:copy-dependencies
 
 COPY --from=hms-server /hms-server/target /hms-server/target
 COPY --from=hms-server /opt/java/openjdk /opt/jdk21

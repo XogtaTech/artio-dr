@@ -29,10 +29,21 @@ case "${1:-}" in
     ;;
 esac
 
+# ARTIO_M2_DIR names a directory that carries Maven's local repository for the
+# build between runs (CI restores and keeps it with actions/cache): it is
+# loaded into the build's Maven cache first and the cache saved back after.
+if [ -n "${ARTIO_M2_DIR:-}" ]; then
+  "$root/ci/m2-cache.sh" load "$ARTIO_M2_DIR"
+fi
+
 docker build \
   --file "$dockerfile" \
   --tag "$image" \
   "$root"
+
+if [ -n "${ARTIO_M2_DIR:-}" ]; then
+  "$root/ci/m2-cache.sh" save "$ARTIO_M2_DIR"
+fi
 
 # ARTIO_KEEP_IMAGE=1 keeps the image for another run; by default it goes.
 if [ -z "${ARTIO_KEEP_IMAGE:-}" ]; then
