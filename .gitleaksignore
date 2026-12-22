@@ -1,0 +1,11 @@
+# gitleaks findings reviewed and accepted. Each line is a finding's fingerprint
+# (commit:path:rule:line); a finding not listed here still fails the scan.
+
+# The WORM journal tests' HMAC key, the fixed fixture
+# "artio-dr-journal-test-key-0123456789abcdef", in commit 0b5d7eb (PR #38's
+# branch, before the squash merge; main writes the literal in two halves). It
+# signs test journals only: it appears in test sources and nowhere else (no
+# config, deploy file, doc or main source), and a real deployment's journal
+# key comes from its own key file.
+0b5d7ebb88f22a2b86edd01d3fca114d157f47d3:artio-dr-common/src/test/java/com/xogtatech/artio/dr/common/WormJournalChainTest.java:generic-api-key:19
+0b5d7ebb88f22a2b86edd01d3fca114d157f47d3:artio-dr-spark/src/test/scala/com/xogtatech/artio/dr/spark/sink/WormJournalKeyTest.scala:generic-api-key:24
