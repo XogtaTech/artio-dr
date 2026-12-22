@@ -5,6 +5,11 @@ Earlier releases are described on the GitHub releases page.
 ## Unreleased
 
 ### Security
+- The metastore test fixture's held httpclient5 is 5.6.6 and httpcore5 /
+  httpcore5-h2 5.4.4 (were 5.6.3 / 5.4.3; GHSA-72q8-9rgw-5g6j, async
+  hostname verification). They are excluded from libthrift and never
+  resolved; the pins exist so a scanner that ignores exclusions reads a
+  fixed release.
 - Paths from the primary are segment lists, checked and never cleaned
   (pentest 2026-12-21, E-3/E-4). Go daemon (`internal/safepath`) and Java
   engine (`SafePath`) refuse the same inputs: a `..`, `.` or empty segment, a
