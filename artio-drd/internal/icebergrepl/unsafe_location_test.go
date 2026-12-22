@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
 	"github.com/xogtatech/artio-dr/artio-drd/internal/iceberg"
+	"github.com/xogtatech/avro/v2"
+	"github.com/xogtatech/avro/v2/ocf"
 )
 
 // The pentest of 2026-12-21 (E-4), through the replicator: a table whose

@@ -3,7 +3,7 @@
 ## Supported versions
 
 `main` is where fixes land. This package is pre-1.0; the current release is
-v0.2.0. Pin a release tag and read the diff before moving.
+v0.2.1. Pin a release tag and read the diff before moving.
 
 ## Reporting a vulnerability
 
@@ -40,9 +40,9 @@ because it is larger than a limit the caller chose is the package working.
 ## The advisories, and govulncheck
 
 Against plain hamba v2.31.0, `govulncheck` reports GO-2026-5046/5047/5048
-as reachable, and they are: this package calls hamba's decoder, after it has
-checked the block. This module's `go.mod` replaces hamba with
-`github.com/xogtatech/avro/v2` v2.31.0-artio.2, which carries the backported
-fixes, so the CI `govulncheck` job is clean and fails on any reachable
+as reachable, and they are: a decoder built on it is called after the block
+is checked. This module requires `github.com/xogtatech/avro/v2` v2.32.0, the
+fork with the backported fixes under its own module path (no `replace`, so
+consumers get it too), so the CI `govulncheck` job is clean and fails on any reachable
 vulnerability. See the README for which check answers which advisory, and for
 when this package should be dropped.

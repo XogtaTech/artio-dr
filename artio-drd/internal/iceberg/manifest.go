@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
+	"github.com/xogtatech/avro/v2"
+	"github.com/xogtatech/avro/v2/ocf"
 
 	"github.com/xogtatech/avroguard"
 )

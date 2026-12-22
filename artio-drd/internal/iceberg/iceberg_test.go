@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
+	"github.com/xogtatech/avro/v2"
+	"github.com/xogtatech/avro/v2/ocf"
 )
 
 const metadataFixture = `{"format-version":2,"table-uuid":"u","location":"s3://src/warehouse/raw/t","current-snapshot-id":2,"current-schema-id":0,

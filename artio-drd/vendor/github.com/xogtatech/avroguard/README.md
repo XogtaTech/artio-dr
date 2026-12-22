@@ -27,7 +27,7 @@ before hamba sees it. When hamba ships the fixes, you should stop using it
 [5047]: https://pkg.go.dev/vuln/GO-2026-5047
 [5048]: https://pkg.go.dev/vuln/GO-2026-5048
 
-**Status:** pre-1.0; the latest release is v0.2.0 (`go get github.com/xogtatech/avroguard@v0.2.0`). Go 1.25 or newer.
+**Status:** pre-1.0; the latest release is v0.2.1 (`go get github.com/xogtatech/avroguard@v0.2.1`). Go 1.25 or newer.
 Used by Artio's custody file reader, its file extractor and its DR
 replicator's Iceberg manifest reader.
 
@@ -179,19 +179,12 @@ Drop this package when all of these are true:
 
 ### The XogtaTech fork
 
-This module's own builds and tests decode with
-[`github.com/xogtatech/avro/v2`][xfork] `v2.31.0-artio.2`: upstream v2.31.0
-plus the three advisory fixes backported from the fork above, module path
-unchanged. `go.mod` selects it with
-
-```
-replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.2
-```
-
-and `govulncheck` is clean. A `replace` applies only in the main module, so
-it does not reach you through `go get`: add the same line to your own
-`go.mod` to decode with the fixed code. avroguard still compiles and works
-against plain hamba v2.31.0; the guard does not depend on the fork.
+This module decodes with [`github.com/xogtatech/avro/v2`][xfork] v2.32.0:
+upstream hamba/avro v2.31.0 plus the three advisory fixes backported from the
+fork above, under its own module path. `go.mod` requires it like any module
+(no `replace`), so `go get github.com/xogtatech/avroguard` and
+`go install` of any module built on it pick up the fixed decoder, and
+`govulncheck` is clean. `Decoder.Schema` returns that module's `avro.Schema`.
 
 [fork]: https://github.com/iskorotkov/avro
 [xfork]: https://github.com/XogtaTech/avro
@@ -226,5 +219,5 @@ gofmt, vet, build, `go test -race` and a short fuzz run. It prints, on
 success, the list of things it does not cover. CI runs it on the oldest Go
 `go.mod` allows and on the current release, and runs `govulncheck`
 separately; any reachable vulnerability fails the job. GO-2026-5046/5047/5048
-are closed by the fork's `replace` (see [The XogtaTech
+are closed by decoding with the fork (see [The XogtaTech
 fork](#the-xogtatech-fork)).
