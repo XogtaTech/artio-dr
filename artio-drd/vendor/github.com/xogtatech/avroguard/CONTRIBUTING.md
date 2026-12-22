@@ -16,6 +16,10 @@ Run the gate:
 ci/check.sh
 ```
 
+`ci/check.sh` needs network access to the Go module proxy (the modules
+`go.mod` pins); for an air-gapped run, fill the module cache first and run
+it with `GOPROXY=off`.
+
 It is the same one CI runs, and it prints what it does *not* cover at the end.
 Read that list: a change inside it needs a test that a reviewer can point at.
 

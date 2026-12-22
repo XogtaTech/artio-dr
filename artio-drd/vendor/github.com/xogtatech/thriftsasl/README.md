@@ -18,7 +18,7 @@ It implements the **transport**, not Thrift. Bring your own generated code and
 [gosasl]: https://github.com/beltran/gosasl
 [gokrb5]: https://github.com/jcmturner/gokrb5
 
-**Status:** v1.0.2 (`go get github.com/xogtatech/thriftsasl@v1.0.2`). Client side only,
+**Status:** v1.1.0 (`go get github.com/xogtatech/thriftsasl@v1.1.0`). Client side only,
 GSSAPI and DIGEST-MD5, all three protection levels. Go 1.26 or newer.
 Exercised against a kerberized Hive Metastore fixture alongside a Java client
 (see [Status and limits](#status-and-limits)); used by Artio DR's `artio-drd`.
@@ -183,6 +183,17 @@ receive, because MIT and Java do not both choose `RRC = 0`.
 Not everything here is about getting a call through. These are the failures
 that show up later, in production, on someone else's cluster:
 
+- **The server cannot end the negotiation early.** Each mechanism is a state
+  machine: `COMPLETE` is accepted only once the exchange has finished — for
+  GSSAPI, after the server's security-layer proposal (wrapped under the
+  session key, which is also its proof of holding the service key) has been
+  verified and answered; for DIGEST-MD5, after the challenge, the response and
+  a verified `rspauth`. A `COMPLETE` sent any earlier, a second proposal, or a
+  message after the layer was agreed fails the handshake with
+  `ErrNegotiationIncomplete`, and the agreed layer must be one `Allowed`
+  permits. Without this, a fake server answering the client's first token with
+  a bare `COMPLETE` got an unauthenticated, unprotected connection whatever
+  the caller required.
 - **Replayed and reordered frames are rejected.** A verified checksum proves a
   frame came from the peer; it does not prove the frame belongs *here*.
   Without a sequence check, anyone able to reorder or replay TCP segments can
@@ -286,6 +297,10 @@ Report vulnerabilities to security@xogtatech.com; see [SECURITY.md](SECURITY.md)
 ```bash
 ci/check.sh
 ```
+
+`ci/check.sh` needs network access to the Go module proxy (the modules
+`go.mod` pins); for an air-gapped run, fill the module cache first and run
+it with `GOPROXY=off`.
 
 gofmt, vet, build and `go test -race` over every module in the repository,
 plus what the repository has beyond Go. It prints, on success, the list of

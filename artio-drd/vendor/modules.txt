@@ -100,10 +100,10 @@ github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/security
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
-# github.com/xogtatech/avroguard v0.1.1
+# github.com/xogtatech/avroguard v0.2.0
 ## explicit; go 1.25.0
 github.com/xogtatech/avroguard
-# github.com/xogtatech/thriftsasl v1.0.2
+# github.com/xogtatech/thriftsasl v1.1.0
 ## explicit; go 1.26.0
 github.com/xogtatech/thriftsasl
 # golang.org/x/crypto v0.61.0
