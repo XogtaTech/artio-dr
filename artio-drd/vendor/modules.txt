@@ -8,12 +8,6 @@ github.com/go-zookeeper/zk
 # github.com/golang/snappy v1.0.0
 ## explicit
 github.com/golang/snappy
-# github.com/hamba/avro/v2 v2.31.0 => github.com/xogtatech/avro/v2 v2.31.0-artio.2
-## explicit; go 1.25.0
-github.com/hamba/avro/v2
-github.com/hamba/avro/v2/internal/bytesx
-github.com/hamba/avro/v2/ocf
-github.com/hamba/avro/v2/pkg/crc64
 # github.com/hashicorp/go-uuid v1.0.4
 ## explicit; go 1.25.13
 github.com/hashicorp/go-uuid
@@ -100,7 +94,13 @@ github.com/xogtatech/artio-dr/third_party/hdfs/internal/rpc
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/sasl
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/security
 github.com/xogtatech/artio-dr/third_party/hdfs/internal/transfer
-# github.com/xogtatech/avroguard v0.2.0
+# github.com/xogtatech/avro/v2 v2.32.0
+## explicit; go 1.25.0
+github.com/xogtatech/avro/v2
+github.com/xogtatech/avro/v2/internal/bytesx
+github.com/xogtatech/avro/v2/ocf
+github.com/xogtatech/avro/v2/pkg/crc64
+# github.com/xogtatech/avroguard v0.2.1
 ## explicit; go 1.25.0
 github.com/xogtatech/avroguard
 # github.com/xogtatech/thriftsasl v1.1.0
@@ -145,4 +145,3 @@ google.golang.org/protobuf/runtime/protoimpl
 # gopkg.in/yaml.v3 v3.0.1
 ## explicit
 gopkg.in/yaml.v3
-# github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.2

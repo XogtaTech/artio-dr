@@ -86,8 +86,8 @@ import (
 	"math"
 
 	"github.com/golang/snappy"
-	"github.com/hamba/avro/v2"
 	"github.com/klauspost/compress/zstd"
+	"github.com/xogtatech/avro/v2"
 )
 
 // ErrLimit marks a file refused because it exceeds a Limits ceiling, as

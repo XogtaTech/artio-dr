@@ -4,24 +4,32 @@
   <img alt="Logo" src="http://svg.wiersma.co.za/hamba/project?title=avro&tag=A%20fast%20Go%20avro%20codec">
 </picture>
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/hamba/avro/v2)](https://goreportcard.com/report/github.com/hamba/avro/v2)
-[![Build Status](https://github.com/hamba/avro/actions/workflows/test.yml/badge.svg)](https://github.com/hamba/avro/actions)
+[![Go Report Card](https://goreportcard.com/badge/github.com/xogtatech/avro/v2)](https://goreportcard.com/report/github.com/xogtatech/avro/v2)
+[![Build Status](https://github.com/xogtatech/avro/actions/workflows/test.yml/badge.svg)](https://github.com/xogtatech/avro/actions)
 [![Coverage Status](https://coveralls.io/repos/github/hamba/avro/badge.svg?branch=main)](https://coveralls.io/github/hamba/avro?branch=main)
-[![Go Reference](https://pkg.go.dev/badge/github.com/hamba/avro/v2.svg)](https://pkg.go.dev/github.com/hamba/avro/v2)
-[![GitHub release](https://img.shields.io/github/release/hamba/avro.svg)](https://github.com/hamba/avro/releases)
+[![Go Reference](https://pkg.go.dev/badge/github.com/xogtatech/avro/v2.svg)](https://pkg.go.dev/github.com/xogtatech/avro/v2)
+[![GitHub release](https://img.shields.io/github/release/hamba/avro.svg)](https://github.com/xogtatech/avro/releases)
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://raw.githubusercontent.com/hamba/avro/master/LICENSE)
 
 A fast Go avro codec
 
-> **XogtaTech fork.** This branch is upstream `hamba/avro` v2.31.0 plus backported
-> decoder hardening for GO-2026-5046 (CVE-2026-46385, CPU exhaustion),
-> GO-2026-5047 (CVE-2026-46384, integer overflow and panic) and GO-2026-5048
-> (GHSA-mx64-mj3q-7prj, unbounded map allocation). Upstream is archived and has no
-> fixed release. The fixes are taken from `iskorotkov/avro` v2.33.0 (commits
+> **XogtaTech fork.** Module `github.com/xogtatech/avro/v2`: upstream `hamba/avro`
+> v2.31.0 plus backported decoder hardening for GO-2026-5046 (CVE-2026-46385, CPU
+> exhaustion), GO-2026-5047 (CVE-2026-46384, integer overflow and panic) and
+> GO-2026-5048 (GHSA-mx64-mj3q-7prj, unbounded map allocation). Upstream is archived
+> and has no fixed release. The fixes are taken from `iskorotkov/avro` v2.33.0 (commits
 > b124caa, 2ce4242, 5192df9, 534c751, bed99b3, e1a570f), reviewed line by line,
-> with nothing else from that fork. The module path stays `github.com/hamba/avro/v2`;
-> Artio consumes it with
-> `replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.1`.
+> with nothing else from that fork. The date and time-millis encoders refuse values
+> outside int32.
+>
+> From v2.32.0 the fork has its own module path, so it is required like any module
+> (`go get github.com/xogtatech/avro/v2@v2.32.0`) and reaches consumers of the modules
+> that require it, including `go install …@version`. Imports change from
+> `github.com/hamba/avro/v2` to `github.com/xogtatech/avro/v2`; the API is unchanged.
+> The earlier `v2.31.0-artio.N` tags kept the upstream module path and were usable
+> only through a `replace`. Tags `v2.31.0` and older are upstream's and declare the
+> upstream module path.
+>
 > `Config.MaxMapAllocSize` is new and, like `MaxSliceAllocSize`, defaults to the
 > platform allocation limit; set it when decoding untrusted input.
 >
@@ -34,7 +42,7 @@ A fast Go avro codec
 Install with:
 
 ```shell
-go get github.com/hamba/avro/v2
+go get github.com/xogtatech/avro/v2
 ```
 
 **Note:** This project has renamed the default branch from `master` to `main`. You will need to update your local environment.
@@ -80,7 +88,7 @@ fmt.Println(out)
 // Outputs: {27 foo}
 ```
 
-More examples in the [godoc](https://pkg.go.dev/github.com/hamba/avro/v2).
+More examples in the [godoc](https://pkg.go.dev/github.com/xogtatech/avro/v2).
 
 #### Types Conversions
 
@@ -248,7 +256,7 @@ You can use the avrogen command line tool to generate the structs, or use it as 
 Install the struct generator with:
 
 ```shell
-go install github.com/hamba/avro/v2/cmd/avrogen@<version>
+go install github.com/xogtatech/avro/v2/cmd/avrogen@<version>
 ```
 
 Example usage assuming there's a valid schema in `in.avsc`:
@@ -295,7 +303,7 @@ schemas to the console. It can be used in CI/CD pipelines to validate schema cha
 Install the Avro schema validator with:
 
 ```shell
-go install github.com/hamba/avro/v2/cmd/avrosv@<version>
+go install github.com/xogtatech/avro/v2/cmd/avrosv@<version>
 ```
 
 Example usage assuming there's a valid schema in `in.avsc` (exit status code is `0`):

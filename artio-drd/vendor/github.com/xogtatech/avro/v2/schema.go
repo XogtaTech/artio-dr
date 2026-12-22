@@ -14,8 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/hamba/avro/v2/pkg/crc64"
 	jsoniter "github.com/json-iterator/go"
+	"github.com/xogtatech/avro/v2/pkg/crc64"
 )
 
 var jsoniterAPI = jsoniter.Config{

@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.1 — 2026-12-22
+
+### Fixed
+
+- `go install` and `go get` of a module that requires avroguard now get the
+  advisory fixes, with no `replace` (iteration-17 low "avro replace blocks
+  `go install @version`"). avroguard decodes with
+  `github.com/xogtatech/avro/v2` v2.32.0, the XogtaTech fork of hamba/avro
+  under its own module path, required like any module. Upstream hamba/avro is
+  archived with no fixed release. `Decoder.Schema` now returns
+  `github.com/xogtatech/avro/v2`'s `Schema`; a caller that names the type
+  changes its import from `github.com/hamba/avro/v2`. Nothing else changes.
+
 ## v0.2.0 — 2026-12-21
 
 ### Security

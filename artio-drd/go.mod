@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/go-zookeeper/zk v1.0.4
-	github.com/hamba/avro/v2 v2.31.0
 	github.com/jcmturner/gokrb5/v8 v8.4.4
 	// The HDFS client is a fork of github.com/colinmarc/hdfs/v2 v2.12.0 (inotify
 	// edit-log streaming, Kerberos integrity/privacy, sealed GSSAPI wrap
@@ -13,6 +12,10 @@ require (
 	// the commit that holds it. CI fails when ../third_party/hdfs differs from
 	// that commit. See third_party/hdfs/PATCHES.md.
 	github.com/xogtatech/artio-dr/third_party/hdfs v0.12.0-artio.1
+	// The XogtaTech hamba/avro fork (GO-2026-5046/5047/5048 fixed; upstream
+	// is archived), under its own module path.
+	github.com/xogtatech/avro/v2 v2.32.0
+	github.com/xogtatech/avroguard v0.2.1
 	github.com/xogtatech/thriftsasl v1.1.0
 	gopkg.in/yaml.v3 v3.0.1
 )
@@ -26,8 +29,6 @@ require (
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 )
 
-require github.com/xogtatech/avroguard v0.2.0
-
 require (
 	github.com/hashicorp/go-uuid v1.0.4 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
@@ -40,5 +41,3 @@ require (
 	golang.org/x/net v0.65.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/hamba/avro/v2 => github.com/xogtatech/avro/v2 v2.31.0-artio.2

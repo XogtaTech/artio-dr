@@ -54,7 +54,6 @@ is where the source of every module, as built, can be obtained.
 | `github.com/go-viper/mapstructure/v2` | MIT | Copyright (c) 2013 Mitchell Hashimoto |
 | `github.com/go-zookeeper/zk` | BSD-3-Clause | Copyright (c) 2013, Samuel Stauffer |
 | `github.com/golang/snappy` | BSD-3-Clause | Copyright (c) 2011 The Snappy-Go Authors |
-| `github.com/hamba/avro/v2` | MIT | Copyright (c) 2025 Nicholas Wiersma |
 | `github.com/hashicorp/go-uuid` | MPL-2.0 | Copyright IBM Corp. 2015, 2025 |
 | `github.com/jcmturner/aescts/v2` | Apache-2.0 | none stated in its LICENSE |
 | `github.com/jcmturner/dnsutils/v2` | Apache-2.0 | none stated in its LICENSE |
@@ -67,6 +66,7 @@ is where the source of every module, as built, can be obtained.
 | `github.com/modern-go/concurrent` | Apache-2.0 | none stated in its LICENSE |
 | `github.com/modern-go/reflect2` | Apache-2.0 | none stated in its LICENSE |
 | `github.com/pkg/errors` | BSD-2-Clause | Copyright (c) 2015, Dave Cheney |
+| `github.com/xogtatech/avro/v2` (fork of `github.com/hamba/avro/v2`) | MIT | Copyright (c) 2025 Nicholas Wiersma |
 | `github.com/xogtatech/avroguard` | Apache-2.0 | Copyright 2026 Xogta Technologies Limited |
 | `github.com/xogtatech/thriftsasl` | Apache-2.0 | Copyright 2026 Xogta Technologies Limited |
 | `golang.org/x/crypto` | BSD-3-Clause | Copyright 2009 The Go Authors |
@@ -109,7 +109,7 @@ This product includes software developed at Xogta Technologies Limited.
 avroguard is an independent implementation of the Avro object container
 framing and binary encoding checks, written from the Apache Avro
 specification. No source from hamba/avro or Apache Avro was used or copied.
-It links hamba/avro, golang/snappy and klauspost/compress as ordinary
+It links hamba/avro (as the XogtaTech fork), golang/snappy and klauspost/compress as ordinary
 dependencies; see THIRD_PARTY_NOTICES.md.
 ```
 

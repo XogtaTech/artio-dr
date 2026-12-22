@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hamba/avro/v2"
-	"github.com/hamba/avro/v2/ocf"
+	"github.com/xogtatech/avro/v2"
+	"github.com/xogtatech/avro/v2/ocf"
 )
 
 // The pentest of 2026-12-21 (E-4), applied to Iceberg: a location a rewrite

@@ -4,7 +4,7 @@
 
 | Module | Version | Licence |
 |---|---|---|
-| `github.com/hamba/avro/v2` | v2.31.0, replaced by `github.com/xogtatech/avro/v2` v2.31.0-artio.2 | MIT |
+| `github.com/xogtatech/avro/v2` | v2.32.0 (fork of `github.com/hamba/avro/v2` v2.31.0 with the advisory fixes) | MIT |
 | `github.com/golang/snappy` | v1.0.0 | BSD-3-Clause |
 | `github.com/klauspost/compress` | v1.20.2 | BSD-3-Clause (zstd), Apache-2.0 and others per package |
 

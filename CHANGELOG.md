@@ -2,6 +2,16 @@
 
 Earlier releases are described on the GitHub releases page.
 
+## v1.6.1
+
+### Fixed
+- `go install github.com/xogtatech/artio-dr/artio-drd/cmd/artio-drd@v1.6.1`
+  works; artio-drd was checkout-only (iteration-17 low "avro replace blocks
+  `go install @version`"). `artio-drd/go.mod` no longer replaces
+  hamba/avro: it requires `github.com/xogtatech/avro/v2` v2.32.0, the
+  XogtaTech fork with the GO-2026-5046/5047/5048 fixes under its own module
+  path, and avroguard v0.2.1. The release tags `artio-drd/v1.6.1`.
+
 ## v1.6.0
 
 ### Security
