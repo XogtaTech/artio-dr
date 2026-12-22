@@ -3,7 +3,7 @@
 ## Supported versions
 
 `main` is where fixes land. This package is pre-1.0; the current release is
-v0.1.1. Pin a release tag and read the diff before moving.
+v0.2.0. Pin a release tag and read the diff before moving.
 
 ## Reporting a vulnerability
 

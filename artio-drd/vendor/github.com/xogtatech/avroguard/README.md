@@ -27,7 +27,7 @@ before hamba sees it. When hamba ships the fixes, you should stop using it
 [5047]: https://pkg.go.dev/vuln/GO-2026-5047
 [5048]: https://pkg.go.dev/vuln/GO-2026-5048
 
-**Status:** pre-1.0; the latest release is v0.1.1 (`go get github.com/xogtatech/avroguard@v0.1.1`). Go 1.25 or newer.
+**Status:** pre-1.0; the latest release is v0.2.0 (`go get github.com/xogtatech/avroguard@v0.2.0`). Go 1.25 or newer.
 Used by Artio's custody file reader, its file extractor and its DR
 replicator's Iceberg manifest reader.
 
@@ -128,8 +128,10 @@ A zero field in `Limits` takes its default from `DefaultLimits()`:
 | `MaxDepth` | 128 | nesting of one datum (a recursive schema is legal; unbounded recursive data is how a stack is exhausted) |
 | `MaxSchemaDepth` | 512 | JSON nesting of the schema text |
 | `MaxZeroWidth` | 1,048,576 | values per block that occupy no bytes |
+| `MaxEmptyBlocks` | 1,024 | blocks in the whole file that declare no records (they bypass every per-record bound; an endless run of them would keep `HasNext` reading) |
+| `MaxBlocks` | unlimited | blocks in the whole file, empty or not |
 | `MaxRecords` | unlimited | records in the whole file |
-| `MaxTotalBytes` | unlimited | decompressed bytes in the whole file — set it if you keep every record in memory |
+| `MaxTotalBytes` | unlimited | decompressed bytes in the whole file, plus the stored bytes of empty blocks — set it if you keep every record in memory |
 
 The defaults are generous for real files: Iceberg targets 8 MiB manifests,
 Avro writers cut blocks at 16 KiB to 1 MiB, and a tabular extract has

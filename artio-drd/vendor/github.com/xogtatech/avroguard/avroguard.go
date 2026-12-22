@@ -133,7 +133,16 @@ type Limits struct {
 	MaxRecords int64
 	// MaxTotalBytes bounds the decompressed bytes of the whole file. Zero is
 	// unlimited. A caller that keeps every record in memory should set it.
+	// An empty block's stored bytes count too: they are read all the same.
 	MaxTotalBytes int64
+	// MaxEmptyBlocks bounds the blocks in the whole file that declare no
+	// records. Writers do not emit them, and they bypass every per-record
+	// bound: without this, an endless run of them keeps HasNext reading
+	// forever without yielding a record.
+	MaxEmptyBlocks int64
+	// MaxBlocks bounds the blocks in the whole file, empty or not. Zero is
+	// unlimited.
+	MaxBlocks int64
 }
 
 // DefaultLimits are generous for real files: an Iceberg manifest targets
@@ -149,6 +158,8 @@ type Limits struct {
 //	MaxDepth         128
 //	MaxSchemaDepth   512
 //	MaxZeroWidth     1,048,576 per block
+//	MaxEmptyBlocks   1,024 per file
+//	MaxBlocks        unlimited
 //	MaxRecords       unlimited
 //	MaxTotalBytes    unlimited
 func DefaultLimits() Limits {
@@ -162,6 +173,7 @@ func DefaultLimits() Limits {
 		MaxDepth:        128,
 		MaxSchemaDepth:  512,
 		MaxZeroWidth:    1 << 20,
+		MaxEmptyBlocks:  1024,
 	}
 }
 
@@ -194,6 +206,9 @@ func (l Limits) withDefaults() Limits {
 	if l.MaxZeroWidth <= 0 {
 		l.MaxZeroWidth = d.MaxZeroWidth
 	}
+	if l.MaxEmptyBlocks <= 0 {
+		l.MaxEmptyBlocks = d.MaxEmptyBlocks
+	}
 	return l
 }
 
@@ -220,7 +235,9 @@ type Decoder struct {
 	dec     *avro.Decoder
 	left    int64 // records still to decode in the current block
 	records int64
-	total   int64
+	total   int64 // decompressed bytes, plus the stored bytes of empty blocks
+	blocks  int64
+	empty   int64
 	err     error
 	done    bool
 }
@@ -557,6 +574,23 @@ func (d *Decoder) nextBlock() error {
 	if count > d.lim.MaxBlockRecords {
 		return limitf("block declares %d records, limit %d", count, d.lim.MaxBlockRecords)
 	}
+	// Every block is counted, records or not, before its bytes are read: an
+	// empty block yields nothing, so the per-record bounds never see it, and
+	// HasNext would otherwise read them for as long as the source supplies
+	// them.
+	d.blocks++
+	if d.lim.MaxBlocks > 0 && d.blocks > d.lim.MaxBlocks {
+		return limitf("file has more than %d blocks", d.lim.MaxBlocks)
+	}
+	if count == 0 {
+		d.empty++
+		if d.empty > d.lim.MaxEmptyBlocks {
+			return limitf("file has more than %d empty blocks", d.lim.MaxEmptyBlocks)
+		}
+		if size > 0 && d.lim.MaxTotalBytes > 0 && size > d.lim.MaxTotalBytes-d.total {
+			return limitf("file reads more than %d bytes", d.lim.MaxTotalBytes)
+		}
+	}
 	s.what = "a block"
 	stored, err := s.bytes(size, d.lim.MaxBlockBytes)
 	if err != nil {
@@ -573,6 +607,7 @@ func (d *Decoder) nextBlock() error {
 		return malformedf("block sync marker does not match the header")
 	}
 	if count == 0 {
+		d.total += int64(len(stored))
 		return nil
 	}
 	if d.lim.MaxRecords > 0 && count > d.lim.MaxRecords-d.records {

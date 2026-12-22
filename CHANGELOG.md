@@ -2,7 +2,7 @@
 
 Earlier releases are described on the GitHub releases page.
 
-## Unreleased
+## v1.6.0
 
 ### Security
 - The metastore test fixture's held httpclient5 is 5.6.6 and httpcore5 /
@@ -138,6 +138,9 @@ Earlier releases are described on the GitHub releases page.
   does it with two clients.
 
 ### Changed
+- artio-drd requires thriftsasl v1.1.0 (a SASL `COMPLETE` before the
+  exchange has finished is refused, D-01) and avroguard v0.2.0 (empty Avro
+  blocks are counted and bounded, D-08); vendored.
 - One proxy rule: both daemons now follow artio-ingest's `docs/PROXY.md`
   and pass its test vectors, `docs/proxy-conformance.json` (129 cases),
   copied here and diff-checked by `ci/check.sh` against artio-ingest's
