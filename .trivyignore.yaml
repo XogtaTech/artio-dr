@@ -431,3 +431,8 @@ vulnerabilities:
       - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
       - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
     statement: "org.eclipse.jetty:jetty-xml 9.4.20.v20190813. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
+  - id: CVE-2026-93452
+    paths:
+      - "artio-drd/integration/secure-hadoop/cdp-floor/hms-server/pom.xml"
+      - "artio-drd/integration/secure-hadoop/cdp-floor/pom.xml"
+    statement: "org.xerial.snappy:snappy-java 1.0.5. Test fixture: the cdp-floor harness pins Cloudera 7.3.1 SP3's Hadoop 3.1 and Hive 3.1 releases to emulate the customer floor; never packaged (ci/daemon-jar.sh)."
