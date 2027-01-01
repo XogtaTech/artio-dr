@@ -1,0 +1,40 @@
+# OSV-Scanner: Spark 3.5.4 and what it brings, at these versions alone.
+#
+# It is the Spark of Cloudera 7.3.1 SP3, the oldest that Artio DR runs on, and
+# the cluster provides it: every library here has Maven's scope "provided" and
+# is in no file that is released.
+
+[[PackageOverrides]]
+name = "org.apache.spark:spark-core_2.12"
+version = "3.5.4"
+ecosystem = "Maven"
+vulnerability.ignore = true
+reason = "Scope provided: the customer's Spark 3.5.4 (Cloudera 7.3.1 SP3) brings it; never packaged."
+
+[[PackageOverrides]]
+name = "com.google.protobuf:protobuf-java"
+version = "3.19.6"
+ecosystem = "Maven"
+vulnerability.ignore = true
+reason = "Scope provided: the customer's Spark 3.5.4 (Cloudera 7.3.1 SP3) brings it; never packaged."
+
+[[PackageOverrides]]
+name = "org.apache.ivy:ivy"
+version = "2.5.1"
+ecosystem = "Maven"
+vulnerability.ignore = true
+reason = "Scope provided: the customer's Spark 3.5.4 (Cloudera 7.3.1 SP3) brings it; never packaged."
+
+[[PackageOverrides]]
+name = "org.lz4:lz4-java"
+version = "1.8.0"
+ecosystem = "Maven"
+vulnerability.ignore = true
+reason = "Scope provided: the customer's Spark 3.5.4 (Cloudera 7.3.1 SP3) brings it; never packaged."
+
+[[PackageOverrides]]
+name = "io.airlift:aircompressor"
+version = "0.27"
+ecosystem = "Maven"
+vulnerability.ignore = true
+reason = "Scope provided: the customer's Spark 3.5.4 (Cloudera 7.3.1 SP3) brings it; never packaged."
